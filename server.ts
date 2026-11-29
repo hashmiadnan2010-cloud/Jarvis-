@@ -171,6 +171,7 @@ function extractAppSearchServer(command: string): { appId: string; appLabel: str
   const hasYouTube = /\b(youtube|yt)\b/i.test(lower) || /यूट्यूब/.test(trimmed);
   const hasSpotify = /\b(spotify)\b/i.test(lower) || /स्पॉटिफाई/.test(trimmed);
   const hasGoogle = /\b(google)\b/i.test(lower) || /गूगल/.test(trimmed);
+  const hasChrome = /\b(chrome|browser)\b/i.test(lower);
   const hasMaps = /\b(google\s*maps?|maps?)\b/i.test(lower) || /मैप्स/.test(trimmed);
   const hasPlayStore = /\b(play\s*store)\b/i.test(lower) || /प्ले\s*स्टोर/.test(trimmed);
 
@@ -197,24 +198,27 @@ function extractAppSearchServer(command: string): { appId: string; appLabel: str
   } else if (hasPlayStore) {
     appId = 'playstore';
     appLabel = 'Play Store';
-  } else if (hasGoogle) {
+  } else if (hasGoogle || hasChrome || /\b(search|find|look\s*up|sarch)\b|सर्च|खोजो|ढूंढो/i.test(trimmed)) {
     appId = 'google';
-    appLabel = 'Google';
+    appLabel = hasChrome ? 'Chrome' : 'Google';
   } else {
     return null;
   }
 
   let query = trimmed
     .replace(/^(?:hey|hay|he|ok|hi|hello|हे)[,\s]+(?:jarvis|जार्विस|जर्विस|youtube|yt|यूट्यूब|google|गूगल|spotify|स्पॉटिफाई)[,\s:-]*/i, '')
-    .replace(/^(?:on|in|pe|par|mein|me|पर|में|पे|ऑन)?\s*(?:youtube|yt|यूट्यूब|google|गूगल|spotify|स्पॉटिफाई|google\s*maps?|maps?|play\s*store)[,\s:-]*/i, '')
-    .replace(/\s+(?:on|in|pe|par|mein|me|पर|में|पे|ऑन)\s*(?:youtube|yt|यूट्यूब|google|गूगल|spotify|स्पॉटिफाई|google\s*maps?|maps?|play\s*store)\b.*$/i, '')
-    .replace(/\b(?:youtube|yt|google|spotify|google\s*maps?|play\s*store)\b/gi, ' ')
+    .replace(/^(?:please|kindly)?\s*(?:open|launch|start|kholo)\s+(?:the\s+)?(?:app|application)?\s*(?:and\s+)?/i, '')
+    .replace(/^(?:on|in|pe|par|mein|me|पर|में|पे|ऑन)?\s*(?:youtube|yt|यूट्यूब|google|गूगल|chrome|browser|spotify|स्पॉटिफाई|google\s*maps?|maps?|play\s*store)[,\s:-]*/i, '')
+    .replace(/\s+(?:on|in|pe|par|mein|me|पर|में|पे|ऑन)\s*(?:youtube|yt|यूट्यूब|google|गूगल|chrome|browser|spotify|स्पॉटिफाई|google\s*maps?|maps?|play\s*store)\b.*$/i, '')
+    .replace(/\b(?:in\s+the\s+background|in\s+background|on\s+background|background\s+mein|background\s+me|background\s+pe|background)\b/gi, ' ')
+    .replace(/बैकग्राउंड\s*में|बैकग्राउंड/g, ' ')
+    .replace(/\b(?:youtube|yt|google|chrome|browser|spotify|google\s*maps?|play\s*store)\b/gi, ' ')
     .replace(/यूट्यूब|गूगल|स्पॉटिफाई|मैप्स|प्ले\s*स्टोर/g, ' ')
-    .replace(/^(?:please|kindly|search|find|watch|play|open|show|karo|sarch)\b[\s,:-]*/i, '')
+    .replace(/^(?:please|kindly|search|find|look\s*up|watch|play|open|show|karo|sarch)\b[\s,:-]*/i, '')
     .replace(/^(?:सर्च\s*करो|सर्च\s*कर\s*दो|सर्च|खोजो|ढूंढो|चलाओ|दिखाओ|खोलो|करो)(?=\s|$|[,.:-])[\s,:-]*/g, '')
     .replace(/\b(?:search|karo|kar\s*do|chalao|dikhao|please|for\s+me)\b[\s.!?,]*$/i, '')
     .replace(/(?:सर्च\s*करो|सर्च\s*कर\s*दो|सर्च|खोजो|ढूंढो|चलाओ|दिखाओ|करो|कर\s*दो)[\s।.!?,]*$/g, '')
-    .replace(/^(?:for|about|video|song|on|in)\s+/i, '')
+    .replace(/^(?:for|about|video|song|on|in|the\s+app)\s+/i, '')
     .replace(/^(?:ऑन|पर|में|पे)\s+/g, '')
     .replace(/^[,.\s:-]+|[,.\s:-]+$/g, '')
     .replace(/\s+/g, ' ')
@@ -628,16 +632,48 @@ function parseCommandLocally(
 
   const lockPinToSave = extractLockPinSetupServer(command);
   const wantsPhoneUnlock = isUnlockPhoneCommandServer(command);
+  const nameSetupMatch =
+    command.match(/\b(?:remember\s+(?:that\s+)?)?(?:my\s+name\s+is|i\s+am|call\s+me|mera\s+naam)\s+([a-zA-Z\u0900-\u097F][a-zA-Z\u0900-\u097F\s'.-]{1,35}?)(?:\s+hai)?[.!?]*$/i) ||
+    command.match(/मेरा\s*नाम\s+([^\s।!?]+(?:\s+[^\s।!?]+)?)\s*(?:है|रखो|याद\s*रखो)?[।.!?]*$/);
+  const extractedUserNameRaw = nameSetupMatch && nameSetupMatch[1]
+    ? nameSetupMatch[1].replace(/\b(?:hai|sir|jarvis|please|now|is)\b/gi, ' ').replace(/\s+/g, ' ').trim()
+    : '';
+  const userNameToSave =
+    extractedUserNameRaw.length >= 2 &&
+    !/^(?:hungry|tired|bored|sad|happy|fine|good|ok|okay|ready|busy|here|asking|telling|batman|iron man|human|boy|girl|kya|what|who)$/i.test(
+      extractedUserNameRaw
+    )
+      ? extractedUserNameRaw
+          .split(' ')
+          .map((w: string) => w.charAt(0).toUpperCase() + w.slice(1))
+          .join(' ')
+      : '';
+  const wantsOverlayPermission =
+    /\b(?:display\s+over\s+other\s+apps|appear\s+on\s+top|draw\s+over\s+apps|overlay\s+permission|floating\s+overlay\s+permission|floating\s+logo\s+permission)\b/i.test(
+      lower
+    ) || /डिस्प्ले\s*ओवर\s*अदर\s*ऐप्स|ओवरले\s*परमिशन/.test(command);
+  const wantsAccessibilityAutoSend =
+    /\b(?:enable|open|turn\s+on|allow|grant)\s+(?:whatsapp\s+)?(?:auto[\s-]?send|accessibility(?:\s+service)?)\b/i.test(lower) ||
+    /\b(?:whatsapp\s+auto[\s-]?send\s+permission|accessibility\s+permission)\b/i.test(lower) ||
+    /ऑटो\s*सेंड\s*(?:चालू|ऑन|परमिशन)|एक्सेसिबिलिटी\s*परमिशन/.test(command);
 
   let mediaAction: 'play' | 'pause' | 'next' | 'previous' | undefined;
   let pinCode: string | undefined;
+  let userNamePayload: string | undefined;
 
-  // 0. Lock unlock, Lock PIN setup, Standby, or Device Settings / Hardware Controls
+  // 0. Lock unlock, Lock PIN setup, Permissions, Name setup, Standby, or Device Settings
   if (lockPinToSave) {
     intent = 'SET_LOCK_PIN';
     pinCode = lockPinToSave;
   } else if (wantsPhoneUnlock) {
     intent = 'UNLOCK_PHONE';
+  } else if (wantsOverlayPermission) {
+    intent = 'OPEN_OVERLAY_PERMISSION';
+  } else if (wantsAccessibilityAutoSend) {
+    intent = 'OPEN_ACCESSIBILITY_PERMISSION';
+  } else if (userNameToSave) {
+    intent = 'SET_USER_NAME';
+    userNamePayload = userNameToSave;
   } else if (isStandbyRequest) {
     intent = 'STANDBY_BACKGROUND';
   } else if (matchedSetting) {
@@ -791,6 +827,21 @@ function parseCommandLocally(
   } else if (intent === 'UNLOCK_PHONE') {
     englishText = 'Yes sir, unlocking your phone screen now.';
     spokenText = isHindiMode ? 'जी सर, फोन का लॉक खोल रहा हूँ।' : englishText;
+  } else if (intent === 'OPEN_OVERLAY_PERMISSION') {
+    englishText = 'Yes sir, opening Display Over Other Apps permission for JARVIS so the floating orb works over every app.';
+    spokenText = isHindiMode
+      ? 'जी सर, मैं डिस्प्ले ओवर अदर ऐप्स की परमिशन खोल रहा हूँ।'
+      : englishText;
+  } else if (intent === 'OPEN_ACCESSIBILITY_PERMISSION') {
+    englishText = 'Yes sir, opening Accessibility settings so you can enable JARVIS Direct Auto-Send for WhatsApp.';
+    spokenText = isHindiMode
+      ? 'जी सर, व्हाट्सएप डायरेक्ट ऑटो-सेंड चालू करने के लिए एक्सेसिबिलिटी सेटिंग्स खोल रहा हूँ।'
+      : englishText;
+  } else if (intent === 'SET_USER_NAME') {
+    englishText = `Nice to meet you, ${userNamePayload}! I will remember your name.`;
+    spokenText = isHindiMode
+      ? `जी सर ${userNamePayload}, मैंने आपका नाम याद रख लिया है।`
+      : englishText;
   } else if (intent === 'STANDBY_BACKGROUND') {
     englishText = 'Yes sir, moving to cool background standby. Say "Hey Jarvis" whenever you need me.';
     spokenText = isHindiMode
@@ -1009,6 +1060,26 @@ function parseCommandLocally(
           ? 'शीर्ष इसेकाई एनीमे नाम: टेंसूरा (स्लाइम), मुशोकु तेंसेई, री:ज़ीरो, ओवरलॉर्ड, कोनोसुबा, नो गेम नो लाइफ, एमिनेंस इन शैडो, शील्ड हीरो, स्वॉर्ड आर्ट ऑनलाइन और सोलो लेवलिंग।'
           : 'शीर्ष एनीमे नाम: अटैक ऑन टाइटन, डेथ नोट, फुलमेटल अल्केमिस्ट, डीमन स्लेयर, जुजुत्सु काइसेन, सोलो लेवलिंग, वन पीस, नारुतो शिपूडेन, विनलैंड सागा और स्टाइन्स गेट।'
         : englishText;
+    } else if (
+      /\b(?:what(?:'s| is)\s+my\s+name|who\s+am\s+i|tell\s+me\s+my\s+name|mera\s+naam\s+kya|main\s+kaun\s+hu)\b/i.test(lower) ||
+      /मेरा\s*नाम\s*क्या\s*है|मैं\s*कौन\s*हूँ/.test(command)
+    ) {
+      const savedName = String(deviceContext?.userName || '').trim();
+      if (savedName) {
+        englishText = `Your name is ${savedName}, sir.`;
+        spokenText = isHindiMode ? `सर, आपका नाम ${savedName} है।` : englishText;
+      } else {
+        englishText = 'You haven\'t told me your name yet, sir. Just say "My name is ..." and I will remember it.';
+        spokenText = isHindiMode
+          ? 'सर, आपने अभी तक मुझे अपना नाम नहीं बताया है। बस "मेरा नाम ... है" बोलें, मैं याद रख लूँगा।'
+          : englishText;
+      }
+    } else if (
+      /\b(?:what(?:'s| is)\s+your\s+name|tumhara\s+naam\s+kya|aapka\s+naam\s+kya)\b/i.test(lower) ||
+      /तुम्हारा\s*नाम\s*क्या\s*है|आपका\s*नाम\s*क्या\s*है/.test(command)
+    ) {
+      englishText = 'I am J.A.R.V.I.S., your personal AI assistant.';
+      spokenText = isHindiMode ? 'मेरा नाम जार्विस है, आपका पर्सनल एआई असिस्टेंट।' : englishText;
     } else {
       const hasQuotaHit = Object.values(modelCooldownUntil).some((until) => Date.now() < until);
       englishText = hasQuotaHit
@@ -1049,6 +1120,7 @@ function parseCommandLocally(
       settingAction: settingAction || undefined,
       ringerMode,
       pinCode,
+      userName: userNamePayload || undefined,
       terminalCommand: intent === 'SYSTEM_TERMINAL' ? 'status --report' : undefined,
     },
     quickFollowUps: ['Call Mom', 'Search on YouTube', 'Turn on Wi-Fi'],
@@ -1109,6 +1181,7 @@ app.post('/api/jarvis/process', async (req, res) => {
       deviceModel: deviceContext?.deviceModel || 'Android / Web Client',
       androidVersion: deviceContext?.androidVersion,
       memoryUsagePercent: deviceContext?.memoryUsagePercent ?? currentSystemState?.memoryUsage,
+      userName: typeof deviceContext?.userName === 'string' ? deviceContext.userName.trim() : '',
     };
 
     // Immediate deterministic handling for explicit language-switch commands
@@ -1197,13 +1270,16 @@ TASK CLASSIFICATION:
 - LAUNCH_APP: When asked to open/launch/play ANY app installed on the user's phone ("open Instagram", "open Insta", "open Calendar", "open Call", "open Phone", "open Truecaller", "open Google", "open Free Fire", "open Spotify", "open YouTube", "open WhatsApp", "open Paytm", "open Snapchat", etc.) without a specific search query. Set actionPayload.target to the clean human-readable app name and actionPayload.appId to a canonical id or lowercase name.
 - SYSTEM_VOLUME: Adjust volume (0-100, mute, unmute).
 - SYSTEM_BRIGHTNESS: Adjust display brightness (10-100).
+- SET_USER_NAME: When the user tells you their name (e.g. "my name is Ali", "call me Zaid", "मेरा नाम राहुल है"). Set actionPayload.userName to their clean name and confirm warmly.
+- OPEN_OVERLAY_PERMISSION: When the user asks to enable "Display over other apps", "floating logo permission", or "appear on top".
+- OPEN_ACCESSIBILITY_PERMISSION: When the user asks to enable "WhatsApp auto send", "auto send permission", or "accessibility service".
 - SYSTEM_DIAGNOSTIC: Check phone battery level, charging state, network status, or system diagnostics using LIVE DEVICE CLOCK & TELEMETRY.
 - SYSTEM_TERMINAL: Run bash/diagnostics/ping commands.
-- GENERAL_CONVERSATION: Answer any knowledge question, today's date/day/time, math, coding, advice, joke, or friendly chat completely!
+- GENERAL_CONVERSATION: Answer any knowledge question, today's date/day/time, math, coding, advice, joke, or friendly chat completely! If asked "what is my name", check LIVE DEVICE CLOCK & TELEMETRY userName (${resolvedDeviceContext?.userName || 'not saved yet'}).
 
 Produce pure structured JSON conforming to the schema.`;
 
-    const userMessage = `User command: "${command}"\nActive language: "${activeLanguage}" (${activeLanguageCode})\nConfigured wake word: "${customWakeWord}"\nCurrent user local date/day/time: ${resolvedDeviceContext.localDate}, ${resolvedDeviceContext.localTime} (${resolvedDeviceContext.timezone})`;
+    const userMessage = `User command: "${command}"\nActive language: "${activeLanguage}" (${activeLanguageCode})\nConfigured wake word: "${customWakeWord}"\nSaved user name: "${resolvedDeviceContext?.userName || ''}"\nCurrent user local date/day/time: ${resolvedDeviceContext.localDate}, ${resolvedDeviceContext.localTime} (${resolvedDeviceContext.timezone})`;
 
     let parsed: any;
     const jsonSchemaConfig = {
@@ -1215,7 +1291,7 @@ Produce pure structured JSON conforming to the schema.`;
         properties: {
           intent: {
             type: Type.STRING,
-            description: 'Primary intent (SET_LANGUAGE, DEVICE_SETTING, CALL_CONTACT, INSTAGRAM_SEND, PLAY_MUSIC, WHATSAPP_SEND, SEARCH_WEB, LAUNCH_APP, SYSTEM_VOLUME, SYSTEM_BRIGHTNESS, SYSTEM_TERMINAL, SYSTEM_DIAGNOSTIC, GENERAL_CONVERSATION)',
+            description: 'Primary intent (SET_LANGUAGE, SET_USER_NAME, OPEN_OVERLAY_PERMISSION, OPEN_ACCESSIBILITY_PERMISSION, DEVICE_SETTING, CALL_CONTACT, INSTAGRAM_SEND, PLAY_MUSIC, WHATSAPP_SEND, SEARCH_WEB, LAUNCH_APP, SYSTEM_VOLUME, SYSTEM_BRIGHTNESS, SYSTEM_TERMINAL, SYSTEM_DIAGNOSTIC, GENERAL_CONVERSATION)',
           },
           englishActionSummary: {
             type: Type.STRING,
@@ -1247,6 +1323,7 @@ Produce pure structured JSON conforming to the schema.`;
               searchQuery: { type: Type.STRING, description: 'Search query' },
               targetLanguage: { type: Type.STRING, description: 'Target language label when intent is SET_LANGUAGE (e.g. Hindi, English, Spanish)' },
               targetLanguageCode: { type: Type.STRING, description: 'BCP-47 language code when intent is SET_LANGUAGE (e.g. hi-IN, en-US, es-ES)' },
+              userName: { type: Type.STRING, description: 'User name when intent is SET_USER_NAME' },
             },
           },
           quickFollowUps: {
@@ -1332,6 +1409,9 @@ Produce pure structured JSON conforming to the schema.`;
       const actionableIntents = new Set([
         'UNLOCK_PHONE',
         'SET_LOCK_PIN',
+        'SET_USER_NAME',
+        'OPEN_OVERLAY_PERMISSION',
+        'OPEN_ACCESSIBILITY_PERMISSION',
         'STANDBY_BACKGROUND',
         'CALL_CONTACT',
         'INSTAGRAM_SEND',

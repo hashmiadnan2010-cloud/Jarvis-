@@ -44,11 +44,13 @@ import {
   parseCommandLocallyClient,
 } from './utils/localCommandParser';
 import {
+  AndroidBackgroundStatus,
   consumeNativePendingWakeCommand,
   controlNativeMusicPlayback,
   controlPhoneSetting,
   dispatchNativeInstagram,
   dispatchNativeWhatsApp,
+  getAndroidBackgroundStatus,
   getLiveDeviceContext,
   isAndroidNativeApp,
   loadDevicePhoneContacts,
@@ -58,7 +60,10 @@ import {
   openAnyPhoneApp,
   openExternalWebOrApp,
   refreshWebBatteryTelemetry,
+  requestAccessibilityAutoSendPermission,
+  requestOverlayDisplayPermission,
   saveDeviceLockPin,
+  saveStoredUserName,
   searchInsidePhoneApp,
   setDeviceHardwareBrightness,
   setDeviceHardwareVolume,
@@ -67,7 +72,7 @@ import {
   toggleBackgroundKeepAlive,
   unlockDeviceScreen,
 } from './utils/androidBridge';
-import { resolveLiveKnowledgeAnswer } from './utils/knowledgeEngine';
+import { resolveInstantKnowledgeAnswer, resolveLiveKnowledgeAnswer } from './utils/knowledgeEngine';
 
 function evaluateMathExpression(expr: string): number {
   const sanitized = expr.replace(/\s+/g, '');
@@ -412,6 +417,7 @@ export default function App() {
   // Low Battery Warning dismissal state
   const [isLowBatteryDismissed, setIsLowBatteryDismissed] = useState<boolean>(false);
   const prevBatteryRef = useRef<number>(94);
+  const [bgStatus, setBgStatus] = useState<AndroidBackgroundStatus>(() => getAndroidBackgroundStatus());
 
   // Data Collections (persisted + device contacts sync on Android)
   const [contacts, setContacts] = useState<Contact[]>(() => {
@@ -561,6 +567,7 @@ export default function App() {
           return discovered.length > 0 ? [...prev, ...discovered] : prev;
         });
       }
+      setBgStatus(getAndroidBackgroundStatus());
     };
 
     syncNativeDirectory();
@@ -677,13 +684,13 @@ export default function App() {
             if (now - lastWakeAckAtRef.current < 1200) return;
             lastWakeAckAtRef.current = now;
             const isHindi = (voiceSettings.language || 'English') === 'Hindi';
-            const ackSpeech = isHindi ? 'जी सर, क्या हुक्म है?' : 'What is your command?';
+            const ackSpeech = isHindi ? 'जी सर!' : 'Yes sir!';
             jarvisSpeech.openCommandWindow(15000);
             setWakeWordDetected(true);
             jarvisAudio.playWakeWordDetected();
             setHudStatus(`${ackSpeech} (Listening...)`);
             setLatestHindiVoice(ackSpeech);
-            speakHindiVoiceRef.current(ackSpeech, undefined, Math.max(voiceSettings.speechRate || 1, 1.32));
+            speakHindiVoiceRef.current(ackSpeech, undefined, Math.max(voiceSettings.speechRate || 1, 1.35));
           }
         }
       }
@@ -977,14 +984,24 @@ export default function App() {
         );
 
         let data: any = null;
+        const instantFact = resolveInstantKnowledgeAnswer(commandText, activeLangCode, liveDeviceContext.userName);
         if (isHighConfidenceFastAction(commandText, localCandidate)) {
           // Execute clear phone/device/clock/language actions instantaneously (0ms network wait)
           data = localCandidate;
+        } else if (instantFact?.answer) {
+          data = {
+            intent: 'GENERAL_CONVERSATION',
+            englishActionSummary: instantFact.answer,
+            hindiVoiceReply: instantFact.answer,
+            wakeWordDetected: wakeTriggered,
+            actionPayload: {},
+            quickFollowUps: ['What time is it?', 'Play song', 'Call Mom'],
+          };
         } else {
-          // Race server API + local live knowledge in parallel on Android APK for ultra-fast responses
+          // Race server API (strict 700ms on APK) + local live knowledge in parallel for fast, accurate answers
           const candidateBases = getJarvisApiBaseUrls();
-          const fetchTimeoutMs = isAndroidNativeApp() ? 1100 : 6500;
-          const livePromise = resolveLiveKnowledgeAnswer(commandText, activeLangCode);
+          const fetchTimeoutMs = isAndroidNativeApp() ? 700 : 5000;
+          const livePromise = resolveLiveKnowledgeAnswer(commandText, activeLangCode, liveDeviceContext.userName);
           const apiPromise = (async () => {
             for (const apiBase of candidateBases) {
               const controller = new AbortController();
@@ -1026,26 +1043,46 @@ export default function App() {
             return null;
           })();
 
-          data = await apiPromise;
+          type RaceOutcome = { kind: 'api'; res: any } | { kind: 'live'; live: { answer: string } };
+          const firstResolved: RaceOutcome = await Promise.race<RaceOutcome>([
+            apiPromise.then((res): RaceOutcome => ({ kind: 'api', res })),
+            livePromise.then((live): Promise<RaceOutcome> | RaceOutcome =>
+              live?.answer
+                ? { kind: 'live', live }
+                : apiPromise.then((res): RaceOutcome => ({ kind: 'api', res }))
+            ),
+          ]);
 
-          const isGenericOfflineReply =
-            !data ||
-            (data.intent === 'GENERAL_CONVERSATION' &&
-              /local mode is active|quota limit|ऑफलाइन लोकल मोड|एआई कोटा/i.test(
-                `${data.englishActionSummary || ''} ${data.hindiVoiceReply || ''}`
-              ));
+          if (firstResolved.kind === 'live' && firstResolved.live?.answer) {
+            data = {
+              intent: 'GENERAL_CONVERSATION',
+              englishActionSummary: firstResolved.live.answer,
+              hindiVoiceReply: firstResolved.live.answer,
+              wakeWordDetected: wakeTriggered,
+              actionPayload: {},
+              quickFollowUps: ['What time is it?', 'Play song', 'Call Mom'],
+            };
+          } else {
+            data = firstResolved.kind === 'api' ? firstResolved.res : await apiPromise;
+            const isGenericOfflineReply =
+              !data ||
+              (data.intent === 'GENERAL_CONVERSATION' &&
+                /local mode is active|quota limit|ऑफलाइन लोकल मोड|एआई कोटा/i.test(
+                  `${data.englishActionSummary || ''} ${data.hindiVoiceReply || ''}`
+                ));
 
-          if (isGenericOfflineReply) {
-            const liveAnswer = await livePromise;
-            if (liveAnswer?.answer) {
-              data = {
-                intent: 'GENERAL_CONVERSATION',
-                englishActionSummary: liveAnswer.answer,
-                hindiVoiceReply: liveAnswer.answer,
-                wakeWordDetected: wakeTriggered,
-                actionPayload: {},
-                quickFollowUps: ['What time is it?', 'Play song', 'Call Mom'],
-              };
+            if (isGenericOfflineReply) {
+              const liveAnswer = await livePromise;
+              if (liveAnswer?.answer) {
+                data = {
+                  intent: 'GENERAL_CONVERSATION',
+                  englishActionSummary: liveAnswer.answer,
+                  hindiVoiceReply: liveAnswer.answer,
+                  wakeWordDetected: wakeTriggered,
+                  actionPayload: {},
+                  quickFollowUps: ['What time is it?', 'Play song', 'Call Mom'],
+                };
+              }
             }
           }
         }
@@ -1304,6 +1341,18 @@ export default function App() {
             saveDeviceLockPin(rawPin);
             setHudStatus('Device Lock PIN Saved On Phone');
           }
+        } else if (intent === 'SET_USER_NAME') {
+          const cleanName = String(actionPayload.userName || '').trim();
+          if (cleanName) {
+            saveStoredUserName(cleanName);
+            setHudStatus(`User Name Saved: ${cleanName}`);
+          }
+        } else if (intent === 'OPEN_OVERLAY_PERMISSION') {
+          requestOverlayDisplayPermission();
+          setHudStatus('Opening Display Over Other Apps Settings...');
+        } else if (intent === 'OPEN_ACCESSIBILITY_PERMISSION') {
+          requestAccessibilityAutoSendPermission();
+          setHudStatus('Opening Accessibility Settings for Auto-Send...');
         } else if (intent === 'UNLOCK_PHONE') {
           const unlockRes = unlockDeviceScreen();
           if (unlockRes === 'no_pin_set') {
@@ -1326,15 +1375,19 @@ export default function App() {
           const appIdHint = String(actionPayload.appId || '').trim();
           const appTarget = String(actionPayload.target || '').trim();
           const query = appIdHint || appTarget;
-          const normHint = query.toLowerCase().replace(/[^a-z0-9]/g, '');
-          const matchApp = apps.find(
-            (a) =>
-              a.id.toLowerCase() === query.toLowerCase() ||
-              a.name.toLowerCase() === appTarget.toLowerCase() ||
-              a.name.toLowerCase().replace(/[^a-z0-9]/g, '') === normHint ||
-              (normHint.length >= 3 && a.name.toLowerCase().replace(/[^a-z0-9]/g, '').includes(normHint))
-          );
-          handleLaunchApp(matchApp ? matchApp.id : query, appTarget || matchApp?.name || query);
+          if (query.toLowerCase() === 'jarvis') {
+            setActiveTab('hud');
+          } else {
+            const normHint = query.toLowerCase().replace(/[^a-z0-9]/g, '');
+            const matchApp = apps.find(
+              (a) =>
+                a.id.toLowerCase() === query.toLowerCase() ||
+                a.name.toLowerCase() === appTarget.toLowerCase() ||
+                a.name.toLowerCase().replace(/[^a-z0-9]/g, '') === normHint ||
+                (normHint.length >= 3 && a.name.toLowerCase().replace(/[^a-z0-9]/g, '').includes(normHint))
+            );
+            handleLaunchApp(matchApp ? matchApp.id : query, appTarget || matchApp?.name || query);
+          }
         } else if (intent === 'SYSTEM_TERMINAL') {
           setActiveTab('terminal');
           setTerminalLogs((prev) => [
@@ -1419,20 +1472,20 @@ export default function App() {
           }
         }
 
-        // If the user ONLY said "Hey Jarvis" / "Jarvis" without a task: instant "What is your command?" + 15s fast-command window
+        // If the user ONLY said "Hey Jarvis" / "Jarvis" without a task: instant "Yes sir!" + 15s fast-command window
         if (!cleanCommand) {
           const now = Date.now();
           if (now - lastWakeAckAtRef.current < 1000) return;
           lastWakeAckAtRef.current = now;
           const isHindi = (voiceSettings.language || 'English') === 'Hindi';
-          const ackSpeech = isHindi ? 'जी सर, क्या हुक्म है?' : 'What is your command?';
+          const ackSpeech = isHindi ? 'जी सर!' : 'Yes sir!';
           setWakeWordDetected(true);
           jarvisAudio.playWakeWordDetected();
           setHudStatus(`${ackSpeech} (Listening...)`);
           setLatestHindiVoice(ackSpeech);
-          setLatestEnglishAction(`Jarvis active: "${ackSpeech}". Speak your command...`);
+          setLatestEnglishAction(`Jarvis active: "${ackSpeech}"`);
 
-          speakHindiVoiceRef.current(ackSpeech, undefined, Math.max(voiceSettings.speechRate || 1, 1.32));
+          speakHindiVoiceRef.current(ackSpeech, undefined, Math.max(voiceSettings.speechRate || 1, 1.35));
           return;
         }
 
@@ -1915,6 +1968,39 @@ export default function App() {
                 activeLanguage={voiceSettings.language || 'English'}
               />
 
+              {/* Android Permissions Quick Setup Banner */}
+              {bgStatus.isNativeAndroid && (!bgStatus.canDrawOverlays || !bgStatus.accessibilityEnabled) && (
+                <div className="p-3.5 rounded-xl border border-amber-500/40 bg-amber-950/25 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                  <div className="space-y-0.5">
+                    <div className="text-amber-300 font-semibold flex items-center gap-1.5">
+                      <Shield className="w-3.5 h-3.5" />
+                      <span>Android Background & Auto-Send Permissions Needed</span>
+                    </div>
+                    <p className="text-slate-300 text-[11px]">
+                      Enable both permissions below once so the floating orb appears over other apps and WhatsApp sends directly without tapping Send.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2 shrink-0">
+                    {!bgStatus.canDrawOverlays && (
+                      <button
+                        onClick={() => requestOverlayDisplayPermission()}
+                        className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-semibold text-[11px] transition-colors cursor-pointer"
+                      >
+                        Enable Display Over Other Apps
+                      </button>
+                    )}
+                    {!bgStatus.accessibilityEnabled && (
+                      <button
+                        onClick={() => requestAccessibilityAutoSendPermission()}
+                        className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-black font-semibold text-[11px] transition-colors cursor-pointer"
+                      >
+                        Enable WhatsApp Auto-Send
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* Hardware Quick Ticker */}
               <div className="p-4 rounded-xl border border-cyan-500/20 bg-black/60 flex items-center justify-between text-xs font-mono">
                 <div className="flex items-center gap-4">
@@ -2274,24 +2360,38 @@ export default function App() {
           }}
         />
       )}
-      {/* Compact Circular Siri-style Floating JARVIS Mini-Logo Orb at Bottom Center */}
-      {(wakeWordDetected || isProcessing || isSpeaking) && (
-        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 pointer-events-none flex flex-col items-center gap-1.5">
-          <div
-            className={`relative w-14 h-14 rounded-full p-[3px] flex items-center justify-center transition-transform duration-200 ${
-              isProcessing
-                ? 'bg-gradient-to-tr from-cyan-400 via-sky-500 to-violet-500 shadow-[0_0_28px_rgba(56,189,248,0.75)] scale-105'
-                : 'bg-gradient-to-tr from-cyan-300 via-blue-500 to-indigo-500 shadow-[0_0_24px_rgba(0,240,255,0.65)] animate-pulse'
+      {/* Compact Circular Siri-style Animated Floating JARVIS Mini-Logo Orb at Bottom Center */}
+      <button
+        type="button"
+        onClick={toggleListening}
+        aria-label="Toggle JARVIS voice command"
+        className="fixed bottom-[76px] left-1/2 -translate-x-1/2 z-40 group focus:outline-none cursor-pointer"
+      >
+        <div
+          className={`relative w-14 h-14 rounded-full flex items-center justify-center transition-all duration-300 ${
+            wakeWordDetected || isProcessing || isSpeaking
+              ? 'scale-110 shadow-[0_0_34px_rgba(0,240,255,0.85)]'
+              : 'scale-95 opacity-85 hover:opacity-100 hover:scale-105 shadow-[0_0_20px_rgba(0,240,255,0.45)]'
+          }`}
+        >
+          {/* Outer rotating Siri aurora ring */}
+          <span
+            className={`absolute inset-0 rounded-full p-[2.5px] ${
+              wakeWordDetected || isProcessing || isSpeaking
+                ? 'bg-gradient-to-tr from-cyan-300 via-blue-500 to-violet-500 animate-spin-fast'
+                : 'bg-gradient-to-tr from-cyan-400/70 via-sky-500/60 to-indigo-500/70 animate-spin-slow'
             }`}
-          >
-            <div className="w-full h-full rounded-full bg-[#030917]/95 flex items-center justify-center border border-cyan-300/40">
-              <span className="font-orbitron font-extrabold text-base text-cyan-200 drop-shadow-[0_0_8px_rgba(0,240,255,0.9)]">
-                J
-              </span>
-            </div>
-          </div>
+          />
+          {/* Inner counter-rotating ring */}
+          <span className="absolute inset-[4px] rounded-full border border-cyan-300/60 border-t-transparent animate-spin-reverse-slow" />
+          {/* Core monogram */}
+          <span className="relative w-11 h-11 rounded-full bg-[#030917]/95 flex items-center justify-center border border-cyan-300/40 animate-pulse-glow">
+            <span className="font-orbitron font-extrabold text-base text-cyan-200 drop-shadow-[0_0_8px_rgba(0,240,255,0.95)]">
+              J
+            </span>
+          </span>
         </div>
-      )}
+      </button>
 
       {/* Offline Indicator Banner */}
       <OfflineIndicator />

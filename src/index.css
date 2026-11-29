@@ -56,6 +56,10 @@
   100% { transform: translateY(1000%); }
 }
 
+.animate-spin-fast {
+  animation: spin-slow 1.2s linear infinite;
+}
+
 .animate-spin-slow {
   animation: spin-slow 24s linear infinite;
 }

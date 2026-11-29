@@ -225,6 +225,19 @@ export class JarvisSpeechEngine {
     this.onCommandHeard?.(text, wakeMatched);
   }
 
+  private isIncompleteTrailingPhrase(text: string): boolean {
+    const clean = text.trim().toLowerCase();
+    if (!clean) return true;
+    const words = clean.split(/\s+/).filter(Boolean);
+    if (words.length <= 2 && /^(?:what|who|where|when|why|how|which|tell|send|call|open|play|search|my|your|set|turn|enable|क्या|कौन|कहाँ|कब|क्यों|कैसे|मेरा|मेरी|भेजो|खोलो)$/i.test(words[0])) {
+      return true;
+    }
+    const lastWord = words[words.length - 1] || '';
+    return /^(?:is|are|was|were|am|the|a|an|my|your|our|their|his|her|to|for|from|with|on|in|at|of|that|ki|ko|ka|ke|se|me|mein|and|or|saying|है|हैं|का|की|के|को|से|में|पर|कि)$/.test(
+      lastWord
+    );
+  }
+
   private processRecognizedText(finalTranscript: string, interimTranscript: string) {
     const candidate = (finalTranscript || interimTranscript).trim();
     if (!candidate || candidate.length < 2) return;
@@ -244,7 +257,7 @@ export class JarvisSpeechEngine {
         return;
       }
 
-      // Ultra-fast interim wake reaction: ack "Yes sir!" in 80ms if standalone wake, or 280ms for inline command
+      // Wait calmly if the user only started with "Hey Jarvis" so trailing commands are never interrupted by "Yes sir!"
       const stripped = this.stripWakePrefix(interimTranscript);
       clearTimeout(this.interimCommitTimer);
       clearTimeout(this.wakeAckTimer);
@@ -253,24 +266,38 @@ export class JarvisSpeechEngine {
           if (!this.isSpeaking) {
             this.emitCommandDeduped(interimTranscript, true);
           }
-        }, 80);
+        }, 700);
       } else {
+        const isDictation = /\b(?:send|whatsapp|message|msg|text|that|saying|ki)\b|व्हाट्सएप|मैसेज|संदेश|भेजो/i.test(stripped);
+        const waitMs = this.isIncompleteTrailingPhrase(stripped)
+          ? 2400
+          : isDictation
+          ? 2000
+          : 1650;
         this.interimCommitTimer = setTimeout(() => {
           if (!this.isSpeaking) {
             this.emitCommandDeduped(interimTranscript, true);
           }
-        }, 280);
+        }, waitMs);
       }
     } else if (this.isCommandWindowOpen()) {
       if (interimTranscript && !finalTranscript) {
         this.scheduleSilenceClose(15000);
         clearTimeout(this.interimCommitTimer);
         if (interimTranscript.trim().length >= 3) {
+          const isDictation = /\b(?:send|whatsapp|message|msg|text|that|saying|ki)\b|व्हाट्सएप|मैसेज|संदेश|भेजो/i.test(
+            interimTranscript
+          );
+          const waitMs = this.isIncompleteTrailingPhrase(interimTranscript)
+            ? 2400
+            : isDictation
+            ? 2000
+            : 1650;
           this.interimCommitTimer = setTimeout(() => {
             if (!this.isSpeaking && this.isCommandWindowOpen()) {
               this.emitCommandDeduped(interimTranscript, false);
             }
-          }, 320);
+          }, waitMs);
         }
         return;
       }
@@ -631,6 +658,7 @@ export class JarvisSpeechEngine {
     utterance.lang = langCode;
     utterance.rate = rate;
     utterance.pitch = pitch;
+    utterance.volume = 1.0;
 
     const voices = window.speechSynthesis.getVoices();
     let selectedVoice: SpeechSynthesisVoice | undefined;

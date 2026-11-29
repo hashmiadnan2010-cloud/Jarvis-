@@ -3,6 +3,9 @@ export type IntentType =
   | 'INSTAGRAM_SEND'
   | 'CALL_CONTACT'
   | 'SET_LANGUAGE'
+  | 'SET_USER_NAME'
+  | 'OPEN_OVERLAY_PERMISSION'
+  | 'OPEN_ACCESSIBILITY_PERMISSION'
   | 'DEVICE_SETTING'
   | 'SYSTEM_VOLUME'
   | 'SYSTEM_BRIGHTNESS'
@@ -104,6 +107,7 @@ export interface CommandLog {
     settingAction?: string;
     ringerMode?: 'normal' | 'vibrate' | 'silent';
     pinCode?: string;
+    userName?: string;
   };
   quickFollowUps?: string[];
 }

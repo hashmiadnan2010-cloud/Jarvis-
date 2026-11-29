@@ -48,7 +48,10 @@ export function isHighConfidenceFastAction(command: string, parsedLocal: { inten
     intent === 'INSTAGRAM_SEND' ||
     intent === 'STANDBY_BACKGROUND' ||
     intent === 'UNLOCK_PHONE' ||
-    intent === 'SET_LOCK_PIN'
+    intent === 'SET_LOCK_PIN' ||
+    intent === 'SET_USER_NAME' ||
+    intent === 'OPEN_OVERLAY_PERMISSION' ||
+    intent === 'OPEN_ACCESSIBILITY_PERMISSION'
   ) {
     return true;
   }
@@ -72,7 +75,10 @@ export function isHighConfidenceFastAction(command: string, parsedLocal: { inten
     return !/\b(why|explain|how\s+does|definition|meaning)\b/.test(lower);
   }
   if (intent === 'GENERAL_CONVERSATION') {
-    return isDirectClockQuery(command);
+    return (
+      isDirectClockQuery(command) ||
+      /\b(?:what(?:'s| is)\s+(?:my|your)\s+name|who\s+am\s+i|mera\s+naam\s+kya|tumhara\s+naam\s+kya)\b/i.test(lower)
+    );
   }
   return false;
 }
@@ -275,6 +281,7 @@ function extractAppSearchClient(command: string): { appId: string; appLabel: str
   const hasYouTube = /\b(youtube|yt)\b/i.test(lower) || /यूट्यूब/.test(trimmed);
   const hasSpotify = /\b(spotify)\b/i.test(lower) || /स्पॉटिफाई/.test(trimmed);
   const hasGoogle = /\b(google)\b/i.test(lower) || /गूगल/.test(trimmed);
+  const hasChrome = /\b(chrome|browser)\b/i.test(lower);
   const hasMaps = /\b(google\s*maps?|maps?)\b/i.test(lower) || /मैप्स/.test(trimmed);
   const hasPlayStore = /\b(play\s*store)\b/i.test(lower) || /प्ले\s*स्टोर/.test(trimmed);
 
@@ -301,24 +308,27 @@ function extractAppSearchClient(command: string): { appId: string; appLabel: str
   } else if (hasPlayStore) {
     appId = 'playstore';
     appLabel = 'Play Store';
-  } else if (hasGoogle) {
+  } else if (hasGoogle || hasChrome || /\b(search|find|look\s*up|sarch)\b|सर्च|खोजो|ढूंढो/i.test(trimmed)) {
     appId = 'google';
-    appLabel = 'Google';
+    appLabel = hasChrome ? 'Chrome' : 'Google';
   } else {
     return null;
   }
 
   let query = trimmed
     .replace(/^(?:hey|hay|he|ok|hi|hello|हे)[,\s]+(?:jarvis|जार्विस|जर्विस|youtube|yt|यूट्यूब|google|गूगल|spotify|स्पॉटिफाई)[,\s:-]*/i, '')
-    .replace(/^(?:on|in|pe|par|mein|me|पर|में|पे|ऑन)?\s*(?:youtube|yt|यूट्यूब|google|गूगल|spotify|स्पॉटिफाई|google\s*maps?|maps?|play\s*store)[,\s:-]*/i, '')
-    .replace(/\s+(?:on|in|pe|par|mein|me|पर|में|पे|ऑन)\s*(?:youtube|yt|यूट्यूब|google|गूगल|spotify|स्पॉटिफाई|google\s*maps?|maps?|play\s*store)\b.*$/i, '')
-    .replace(/\b(?:youtube|yt|google|spotify|google\s*maps?|play\s*store)\b/gi, ' ')
+    .replace(/^(?:please|kindly)?\s*(?:open|launch|start|kholo)\s+(?:the\s+)?(?:app|application)?\s*(?:and\s+)?/i, '')
+    .replace(/^(?:on|in|pe|par|mein|me|पर|में|पे|ऑन)?\s*(?:youtube|yt|यूट्यूब|google|गूगल|chrome|browser|spotify|स्पॉटिफाई|google\s*maps?|maps?|play\s*store)[,\s:-]*/i, '')
+    .replace(/\s+(?:on|in|pe|par|mein|me|पर|में|पे|ऑन)\s*(?:youtube|yt|यूट्यूब|google|गूगल|chrome|browser|spotify|स्पॉटिफाई|google\s*maps?|maps?|play\s*store)\b.*$/i, '')
+    .replace(/\b(?:in\s+the\s+background|in\s+background|on\s+background|background\s+mein|background\s+me|background\s+pe|background)\b/gi, ' ')
+    .replace(/बैकग्राउंड\s*में|बैकग्राउंड/g, ' ')
+    .replace(/\b(?:youtube|yt|google|chrome|browser|spotify|google\s*maps?|play\s*store)\b/gi, ' ')
     .replace(/यूट्यूब|गूगल|स्पॉटिफाई|मैप्स|प्ले\s*स्टोर/g, ' ')
-    .replace(/^(?:please|kindly|search|find|watch|play|open|show|karo|sarch)\b[\s,:-]*/i, '')
+    .replace(/^(?:please|kindly|search|find|look\s*up|watch|play|open|show|karo|sarch)\b[\s,:-]*/i, '')
     .replace(/^(?:सर्च\s*करो|सर्च\s*कर\s*दो|सर्च|खोजो|ढूंढो|चलाओ|दिखाओ|खोलो|करो)(?=\s|$|[,.:-])[\s,:-]*/g, '')
     .replace(/\b(?:search|karo|kar\s*do|chalao|dikhao|please|for\s+me)\b[\s.!?,]*$/i, '')
     .replace(/(?:सर्च\s*करो|सर्च\s*कर\s*दो|सर्च|खोजो|ढूंढो|चलाओ|दिखाओ|करो|कर\s*दो)[\s।.!?,]*$/g, '')
-    .replace(/^(?:for|about|video|song|on|in)\s+/i, '')
+    .replace(/^(?:for|about|video|song|on|in|the\s+app)\s+/i, '')
     .replace(/^(?:ऑन|पर|में|पे)\s+/g, '')
     .replace(/^[,.\s:-]+|[,.\s:-]+$/g, '')
     .replace(/\s+/g, ' ')
@@ -475,6 +485,10 @@ function resolveRequestedAppClient(command: string): { appId: string; appLabel: 
     };
   }
 
+  if (/\bthe\s+app\b|\bthis\s+app\b|\bjarvis\b/i.test(lower)) {
+    return { appId: 'jarvis', appLabel: 'J.A.R.V.I.S.' };
+  }
+
   return { appId: 'google', appLabel: 'Google' };
 }
 
@@ -572,6 +586,48 @@ function isUnlockPhoneCommandClient(command: string): boolean {
   );
 }
 
+function extractUserNameSetupClient(command: string): string | null {
+  const m =
+    command.match(/\b(?:remember\s+(?:that\s+)?)?(?:my\s+name\s+is|i\s+am|call\s+me|mera\s+naam)\s+([a-zA-Z\u0900-\u097F][a-zA-Z\u0900-\u097F\s'.-]{1,35}?)(?:\s+hai)?[.!?]*$/i) ||
+    command.match(/मेरा\s*नाम\s+([^\s।!?]+(?:\s+[^\s।!?]+)?)\s*(?:है|रखो|याद\s*रखो)?[।.!?]*$/);
+  if (!m || !m[1]) return null;
+  const candidate = m[1]
+    .replace(/\b(?:hai|sir|jarvis|please|now|is)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (
+    !candidate ||
+    candidate.length < 2 ||
+    /^(?:hungry|tired|bored|sad|happy|fine|good|ok|okay|ready|busy|here|asking|telling|batman|iron man|human|boy|girl|kya|what|who)$/i.test(
+      candidate
+    )
+  ) {
+    return null;
+  }
+  return candidate
+    .split(' ')
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ');
+}
+
+function isOverlayPermissionCommandClient(command: string): boolean {
+  const lower = command.toLowerCase();
+  return (
+    /\b(?:display\s+over\s+other\s+apps|appear\s+on\s+top|draw\s+over\s+apps|overlay\s+permission|floating\s+overlay\s+permission|floating\s+logo\s+permission)\b/i.test(
+      lower
+    ) || /डिस्प्ले\s*ओवर\s*अदर\s*ऐप्स|ओवरले\s*परमिशन/.test(command)
+  );
+}
+
+function isAccessibilityAutoSendCommandClient(command: string): boolean {
+  const lower = command.toLowerCase();
+  return (
+    /\b(?:enable|open|turn\s+on|allow|grant)\s+(?:whatsapp\s+)?(?:auto[\s-]?send|accessibility(?:\s+service)?)\b/i.test(lower) ||
+    /\b(?:whatsapp\s+auto[\s-]?send\s+permission|accessibility\s+permission)\b/i.test(lower) ||
+    /ऑटो\s*सेंड\s*(?:चालू|ऑन|परमिशन)|एक्सेसिबिलिटी\s*परमिशन/.test(command)
+  );
+}
+
 export function parseCommandLocallyClient(
   command: string,
   customWakeWord: string = 'Jarvis',
@@ -588,6 +644,7 @@ export function parseCommandLocallyClient(
     wifiEnabled?: boolean;
     networkConnected?: boolean;
     networkType?: string;
+    userName?: string;
   }
 ) {
   const lower = command.toLowerCase().trim();
@@ -696,15 +753,26 @@ export function parseCommandLocallyClient(
 
   const lockPinToSave = extractLockPinSetupClient(command);
   const wantsPhoneUnlock = isUnlockPhoneCommandClient(command);
+  const userNameToSave = extractUserNameSetupClient(command);
+  const wantsOverlayPermission = isOverlayPermissionCommandClient(command);
+  const wantsAccessibilityAutoSend = isAccessibilityAutoSendCommandClient(command);
 
   let mediaAction: 'play' | 'pause' | 'next' | 'previous' | undefined;
   let pinCode: string | undefined;
+  let userNamePayload: string | undefined;
 
   if (lockPinToSave) {
     intent = 'SET_LOCK_PIN';
     pinCode = lockPinToSave;
   } else if (wantsPhoneUnlock) {
     intent = 'UNLOCK_PHONE';
+  } else if (wantsOverlayPermission) {
+    intent = 'OPEN_OVERLAY_PERMISSION';
+  } else if (wantsAccessibilityAutoSend) {
+    intent = 'OPEN_ACCESSIBILITY_PERMISSION';
+  } else if (userNameToSave) {
+    intent = 'SET_USER_NAME';
+    userNamePayload = userNameToSave;
   } else if (isStandbyRequest) {
     intent = 'STANDBY_BACKGROUND';
   } else if (matchedSetting) {
@@ -804,6 +872,21 @@ export function parseCommandLocallyClient(
   } else if (intent === 'UNLOCK_PHONE') {
     englishActionSummary = 'Yes sir, unlocking your phone screen now.';
     hindiVoiceReply = isHindiMode ? 'जी सर, फोन का लॉक खोल रहा हूँ।' : englishActionSummary;
+  } else if (intent === 'OPEN_OVERLAY_PERMISSION') {
+    englishActionSummary = 'Yes sir, opening Display Over Other Apps permission for JARVIS so the floating orb works over every app.';
+    hindiVoiceReply = isHindiMode
+      ? 'जी सर, मैं डिस्प्ले ओवर अदर ऐप्स की परमिशन खोल रहा हूँ ताकि जार्विस का लोगो हर ऐप के ऊपर दिख सके।'
+      : englishActionSummary;
+  } else if (intent === 'OPEN_ACCESSIBILITY_PERMISSION') {
+    englishActionSummary = 'Yes sir, opening Accessibility settings so you can enable JARVIS Direct Auto-Send for WhatsApp.';
+    hindiVoiceReply = isHindiMode
+      ? 'जी सर, व्हाट्सएप डायरेक्ट ऑटो-सेंड चालू करने के लिए एक्सेसिबिलिटी सेटिंग्स खोल रहा हूँ।'
+      : englishActionSummary;
+  } else if (intent === 'SET_USER_NAME') {
+    englishActionSummary = `Nice to meet you, ${userNamePayload}! I will remember your name.`;
+    hindiVoiceReply = isHindiMode
+      ? `जी सर ${userNamePayload}, मैंने आपका नाम याद रख लिया है।`
+      : englishActionSummary;
   } else if (intent === 'STANDBY_BACKGROUND') {
     englishActionSummary = 'Yes sir, moving to cool background standby. Say "Hey Jarvis" whenever you need me.';
     hindiVoiceReply = isHindiMode
@@ -1015,6 +1098,26 @@ export function parseCommandLocallyClient(
           ? 'शीर्ष इसेकाई एनीमे नाम: टेंसूरा (स्लाइम), मुशोकु तेंसेई, री:ज़ीरो, ओवरलॉर्ड, कोनोसुबा, नो गेम नो लाइफ, एमिनेंस इन शैडो, शील्ड हीरो, स्वॉर्ड आर्ट ऑनलाइन और सोलो लेवलिंग।'
           : 'शीर्ष एनीमे नाम: अटैक ऑन टाइटन, डेथ नोट, फुलमेटल अल्केमिस्ट, डीमन स्लेयर, जुजुत्सु काइसेन, सोलो लेवलिंग, वन पीस, नारुतो शिपूडेन, विनलैंड सागा और स्टाइन्स गेट।'
         : englishActionSummary;
+    } else if (
+      /\b(?:what(?:'s| is)\s+my\s+name|who\s+am\s+i|tell\s+me\s+my\s+name|mera\s+naam\s+kya|main\s+kaun\s+hu)\b/i.test(lower) ||
+      /मेरा\s*नाम\s*क्या\s*है|मैं\s*कौन\s*हूँ/.test(command)
+    ) {
+      const savedName = (deviceContext?.userName || '').trim();
+      if (savedName) {
+        englishActionSummary = `Your name is ${savedName}, sir.`;
+        hindiVoiceReply = isHindiMode ? `सर, आपका नाम ${savedName} है।` : englishActionSummary;
+      } else {
+        englishActionSummary = 'You haven\'t told me your name yet, sir. Just say "My name is ..." and I will remember it.';
+        hindiVoiceReply = isHindiMode
+          ? 'सर, आपने अभी तक मुझे अपना नाम नहीं बताया है। बस "मेरा नाम ... है" बोलें, मैं याद रख लूँगा।'
+          : englishActionSummary;
+      }
+    } else if (
+      /\b(?:what(?:'s| is)\s+your\s+name|tumhara\s+naam\s+kya|aapka\s+naam\s+kya)\b/i.test(lower) ||
+      /तुम्हारा\s*नाम\s*क्या\s*है|आपका\s*नाम\s*क्या\s*है/.test(command)
+    ) {
+      englishActionSummary = 'I am J.A.R.V.I.S., your personal AI assistant.';
+      hindiVoiceReply = isHindiMode ? 'मेरा नाम जार्विस है, आपका पर्सनल एआई असिस्टेंट।' : englishActionSummary;
     } else {
       englishActionSummary = isFriendTone
         ? `Hey buddy, I heard "${command}"! Offline local mode is active right now—full answers resume when online.`
@@ -1050,6 +1153,7 @@ export function parseCommandLocallyClient(
       settingAction: settingAction || undefined,
       ringerMode,
       pinCode,
+      userName: userNamePayload,
     },
     quickFollowUps: ['Call Mom', 'Search on YouTube', 'Turn on Wi-Fi'],
   };

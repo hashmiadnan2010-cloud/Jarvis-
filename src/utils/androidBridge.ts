@@ -32,6 +32,8 @@ interface JarvisAndroidInterface {
   saveDeviceLockPin?: (pin: string) => boolean;
   hasDeviceLockPin?: () => boolean;
   unlockPhoneScreen?: () => string;
+  saveUserName?: (name: string) => boolean;
+  getUserName?: () => string;
   openDefaultAssistantSettings?: () => boolean;
   setTtsSpeakingState?: (speaking: boolean) => void;
   consumePendingWakeCommand?: () => string;
@@ -417,6 +419,34 @@ export function unlockDeviceScreen(): string {
   }
 }
 
+export function saveStoredUserName(name: string): string {
+  const clean = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 50);
+  if (!clean || typeof window === 'undefined') return '';
+  try {
+    localStorage.setItem('jarvis_user_name', clean);
+  } catch {}
+  try {
+    window.JarvisAndroid?.saveUserName?.(clean);
+  } catch {}
+  return clean;
+}
+
+export function getStoredUserName(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const nativeName = String(window.JarvisAndroid?.getUserName?.() || '').trim();
+    if (nativeName) {
+      localStorage.setItem('jarvis_user_name', nativeName);
+      return nativeName;
+    }
+  } catch {}
+  try {
+    return String(localStorage.getItem('jarvis_user_name') || '').trim();
+  } catch {
+    return '';
+  }
+}
+
 export function consumeNativePendingWakeCommand(): string {
   if (typeof window === 'undefined' || !window.JarvisAndroid?.consumePendingWakeCommand) return '';
   try {
@@ -729,6 +759,7 @@ export interface LiveDeviceContext {
   volumePercent?: number;
   hasDndAccess?: boolean;
   canWriteSettings?: boolean;
+  userName?: string;
 }
 
 let cachedWebBattery: { level: number; charging: boolean } | null = null;
@@ -857,6 +888,11 @@ export function getLiveDeviceContext(): LiveDeviceContext {
       if (typeof parsed.hasDndAccess === 'boolean') ctx.hasDndAccess = parsed.hasDndAccess;
       if (typeof parsed.canWriteSettings === 'boolean') ctx.canWriteSettings = parsed.canWriteSettings;
     } catch {}
+  }
+
+  const storedName = getStoredUserName();
+  if (storedName) {
+    ctx.userName = storedName;
   }
 
   return ctx;

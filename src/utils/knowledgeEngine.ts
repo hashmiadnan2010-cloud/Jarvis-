@@ -89,15 +89,66 @@ async function fetchJsonWithTimeout(url: string, timeoutMs: number = 2800): Prom
   }
 }
 
-export async function resolveLiveKnowledgeAnswer(
+function isPersonalOrIncompleteQuery(raw: string, strippedSubject: string): boolean {
+  const lower = raw.toLowerCase().trim();
+  const subjLower = strippedSubject.toLowerCase().trim();
+  if (!subjLower || subjLower.length < 2) return true;
+  if (/^(?:what|what\s+is|who|who\s+is|where|when|why|how|tell\s+me|my|your|name|is|are|the|a|an)$/i.test(lower)) {
+    return true;
+  }
+  if (/^(?:name|my\s+name|your\s+name|me|i)$/i.test(subjLower)) {
+    return true;
+  }
+  if (/\b(my|mine|me|am\s+i|your|yours)\b/i.test(lower) || /(?:मेरा|मेरी|मेरे|तुम्हारा|तुम्हारी|आपका|मैं\s+कौन)/.test(raw)) {
+    return true;
+  }
+  return false;
+}
+
+export function resolveInstantKnowledgeAnswer(
   question: string,
-  langCode: string = 'en-US'
-): Promise<KnowledgeAnswer | null> {
+  langCode: string = 'en-US',
+  userName: string = ''
+): KnowledgeAnswer | null {
   const cleanQ = question.trim();
   if (!cleanQ || cleanQ.length < 3) return null;
+  const lower = cleanQ.toLowerCase();
   const isHindi = langCode.toLowerCase().startsWith('hi') || /[\u0900-\u097F]/.test(cleanQ);
+  const savedName = (
+    userName ||
+    (typeof window !== 'undefined' ? (window as any).JarvisAndroid?.getUserName?.() || localStorage.getItem('jarvis_user_name') || '' : '')
+  ).trim();
 
-  // 1. Instant deterministic factual answers (0ms, works even offline)
+  if (
+    /\b(?:what(?:'s|\s+is)?\s+my\s+name|tell\s+me\s+my\s+name|do\s+you\s+know\s+my\s+name|who\s+am\s+i|mera\s+(?:naam|name)\s+kya)\b/i.test(lower) ||
+    /मेरा\s*नाम\s*क्या|मैं\s*कौन\s*हूँ/.test(cleanQ)
+  ) {
+    if (savedName) {
+      return {
+        answer: isHindi ? `जी सर, आपका नाम ${savedName} है।` : `Your name is ${savedName}, sir.`,
+        source: 'curated',
+      };
+    }
+    return {
+      answer: isHindi
+        ? 'सर, आपने अभी तक मुझे अपना नाम नहीं बताया है। कृपया बोलें "मेरा नाम ... है", मैं याद रखूँगा।'
+        : 'I do not know your name yet, sir. Say "My name is ..." and I will remember it.',
+      source: 'curated',
+    };
+  }
+
+  if (
+    /\b(?:what(?:'s|\s+is)?\s+your\s+name|who\s+are\s+you|tumhara\s+(?:naam|name)\s+kya|aap\s+kaun\s+ho)\b/i.test(lower) ||
+    /तुम्हारा\s*नाम\s*क्या|आप\s*कौन\s*हैं/.test(cleanQ)
+  ) {
+    return {
+      answer: isHindi
+        ? 'मैं जार्विस हूँ, आपका पर्सनल AI असिस्टेंट और दोस्त।'
+        : 'I am J.A.R.V.I.S., your personal AI assistant.',
+      source: 'curated',
+    };
+  }
+
   for (const item of INSTANT_FACTS) {
     if (item.patterns.some((re) => re.test(cleanQ))) {
       return {
@@ -106,9 +157,28 @@ export async function resolveLiveKnowledgeAnswer(
       };
     }
   }
+  return null;
+}
+
+export async function resolveLiveKnowledgeAnswer(
+  question: string,
+  langCode: string = 'en-US',
+  userName: string = ''
+): Promise<KnowledgeAnswer | null> {
+  const cleanQ = question.trim();
+  if (!cleanQ || cleanQ.length < 3) return null;
+  const isHindi = langCode.toLowerCase().startsWith('hi') || /[\u0900-\u097F]/.test(cleanQ);
+
+  // 1. Instant deterministic factual & personal answers (0ms, works even offline)
+  const instant = resolveInstantKnowledgeAnswer(cleanQ, langCode, userName);
+  if (instant) return instant;
 
   // 2. Live Wikipedia + Infobox Incumbent + DuckDuckGo Instant Answer (when internet is active)
-  const subject = stripQuestionFiller(cleanQ) || cleanQ;
+  const subject = stripQuestionFiller(cleanQ);
+  if (isPersonalOrIncompleteQuery(cleanQ, subject)) {
+    return null;
+  }
+
   const wikiHost = isHindi ? 'hi.wikipedia.org' : 'en.wikipedia.org';
   const encodedSubj = encodeURIComponent(subject);
   const encodedFull = encodeURIComponent(cleanQ);
@@ -121,11 +191,11 @@ export async function resolveLiveKnowledgeAnswer(
     const [ddgData, wikiSearchData] = await Promise.all([
       fetchJsonWithTimeout(
         `https://api.duckduckgo.com/?q=${encodedFull}&format=json&no_html=1&skip_disambig=1`,
-        1600
+        1200
       ),
       fetchJsonWithTimeout(
         `https://${wikiHost}/w/api.php?action=query&list=search&srsearch=${encodedSubj}&utf8=&format=json&origin=*&srlimit=2`,
-        1750
+        1350
       ),
     ]);
 
