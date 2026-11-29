@@ -105,6 +105,11 @@ function isPersonalOrIncompleteQuery(raw: string, strippedSubject: string): bool
   return false;
 }
 
+function isHindiOrHinglishQuery(text: string, langCode: string): boolean {
+  if (langCode.toLowerCase().startsWith('hi') || /[\u0900-\u097F]/.test(text)) return true;
+  return /\b(?:mera|meri|tumhara|aapka|naam|kya|kaun|kahan|kab|kaise|batao|bataiye|kitne|baj|samay|hai|hain|ho|karo)\b/i.test(text);
+}
+
 export function resolveInstantKnowledgeAnswer(
   question: string,
   langCode: string = 'en-US',
@@ -113,7 +118,7 @@ export function resolveInstantKnowledgeAnswer(
   const cleanQ = question.trim();
   if (!cleanQ || cleanQ.length < 3) return null;
   const lower = cleanQ.toLowerCase();
-  const isHindi = langCode.toLowerCase().startsWith('hi') || /[\u0900-\u097F]/.test(cleanQ);
+  const isHindi = isHindiOrHinglishQuery(cleanQ, langCode);
   const savedName = (
     userName ||
     (typeof window !== 'undefined' ? (window as any).JarvisAndroid?.getUserName?.() || localStorage.getItem('jarvis_user_name') || '' : '')
@@ -167,7 +172,7 @@ export async function resolveLiveKnowledgeAnswer(
 ): Promise<KnowledgeAnswer | null> {
   const cleanQ = question.trim();
   if (!cleanQ || cleanQ.length < 3) return null;
-  const isHindi = langCode.toLowerCase().startsWith('hi') || /[\u0900-\u097F]/.test(cleanQ);
+  const isHindi = isHindiOrHinglishQuery(cleanQ, langCode);
 
   // 1. Instant deterministic factual & personal answers (0ms, works even offline)
   const instant = resolveInstantKnowledgeAnswer(cleanQ, langCode, userName);

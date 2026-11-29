@@ -24,6 +24,7 @@ export class JarvisSpeechEngine {
   private onListeningStateChanged?: (listening: boolean) => void;
   private onSpeechStart?: () => void;
   private onSpeechEnd?: () => void;
+  private onBargeStop?: () => void;
   private autoRestart: boolean = true;
   private isSpeaking: boolean = false;
   private wakeWordActiveUntil: number = 0;
@@ -37,6 +38,7 @@ export class JarvisSpeechEngine {
   private wakeAckTimer: any = null;
   private lastWakeGlowTime: number = 0;
   private recognitionLang: string = 'en-IN';
+  private lastSpokenTextLower: string = '';
   private activeTtsCallbacks: { onEnd?: () => void } = {};
 
   constructor() {
@@ -158,9 +160,14 @@ export class JarvisSpeechEngine {
           this.onListeningStateChanged?.(Boolean(detail.listening));
         }
       } else if (detail.type === 'result') {
-        if (this.isSpeaking) return;
         const transcript = String(detail.transcript || '').trim();
         const isFinal = Boolean(detail.isFinal);
+        if (this.isSpeaking) {
+          if (this.isBargeInStopPhrase(transcript)) {
+            this.stopSpeaking();
+          }
+          return;
+        }
         this.processRecognizedText(isFinal ? transcript : '', isFinal ? '' : transcript);
       }
     });
@@ -181,6 +188,18 @@ export class JarvisSpeechEngine {
         this.onWakeWordTriggered?.();
         this.onCommandHeard?.(`hey ${this.wakeWord}`, true);
       }
+    });
+
+    window.addEventListener('jarvis-barge-stop', () => {
+      clearTimeout(this.speechFallbackTimer);
+      clearTimeout(this.interimCommitTimer);
+      clearTimeout(this.wakeAckTimer);
+      this.isSpeaking = false;
+      this.lastProcessedTranscript = '';
+      this.lastProcessedTime = 0;
+      this.activeTtsCallbacks = {};
+      this.onSpeechEnd?.();
+      this.onBargeStop?.();
     });
 
     window.addEventListener('jarvis-native-tts', (ev: Event) => {
@@ -225,6 +244,51 @@ export class JarvisSpeechEngine {
     this.onCommandHeard?.(text, wakeMatched);
   }
 
+  public isBargeInStopPhrase(text: string): boolean {
+    const trimmedRaw = text.trim();
+    const clean = trimmedRaw.toLowerCase().replace(/[.,!?।]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!clean) return false;
+    const words = clean.split(' ').filter(Boolean);
+
+    if (words.length <= 4) {
+      if (this.lastSpokenTextLower && this.lastSpokenTextLower.includes(clean) && words.length >= 2) {
+        return false;
+      }
+      if (
+        /^(?:(?:hey\s+)?jarvis\s+)?(?:stop(?:\s+please|\s+it|\s+now|\s+speaking|\s+talking)?|please\s+stop|shut\s*up|be\s+quiet|quiet|cancel|enough|stop\s+jarvis)$/i.test(clean) ||
+        /^(?:(?:हे\s+)?जार्विस\s+)?(?:ruko|ruk\s*jao|bas|bas\s*karo|chup|band\s*karo|stop\s*karo)$/i.test(clean) ||
+        /^(?:स्टॉप|रुको|रुक\s*जाओ|बस|बस\s*करो|चुप|चुप\s*हो\s*जाओ|बंद\s*करो)(?:\s+प्लीज)?$/.test(trimmedRaw)
+      ) {
+        if (words.length === 1 && /^(?:stop|cancel|quiet|enough|bas)$/.test(clean) && this.lastSpokenTextLower) {
+          const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          if (new RegExp(`\\b${escaped}\\b`, 'i').test(this.lastSpokenTextLower)) {
+            return false;
+          }
+        }
+        return true;
+      }
+      return false;
+    }
+
+    // When TTS leaks into partialResults before the user speaks ("...capital is delhi stop please")
+    const tail2 = words.slice(-2).join(' ');
+    const tail3 = words.slice(-3).join(' ');
+    if (
+      /^(?:stop\s+please|please\s+stop|stop\s+it|stop\s+now|stop\s+speaking|stop\s+talking|shut\s*up|be\s+quiet|jarvis\s+stop|ruk\s*jao|bas\s*karo|band\s*karo|stop\s*karo|रुक\s*जाओ|बस\s*करो|बंद\s*करो|स्टॉप\s*प्लीज|प्लीज\s*स्टॉप)$/i.test(tail2) ||
+      /^(?:hey\s+jarvis\s+stop|jarvis\s+stop\s+please|please\s+stop\s+jarvis)$/i.test(tail3)
+    ) {
+      return true;
+    }
+    const lastWord = words[words.length - 1];
+    if (/^(?:stop|ruko|chup|स्टॉप|रुको|चुप)$/i.test(lastWord)) {
+      if (lastWord === 'stop' && this.lastSpokenTextLower && /\bstop\b/i.test(this.lastSpokenTextLower)) {
+        return false;
+      }
+      return true;
+    }
+    return false;
+  }
+
   private isIncompleteTrailingPhrase(text: string): boolean {
     const clean = text.trim().toLowerCase();
     if (!clean) return true;
@@ -257,7 +321,7 @@ export class JarvisSpeechEngine {
         return;
       }
 
-      // Wait calmly if the user only started with "Hey Jarvis" so trailing commands are never interrupted by "Yes sir!"
+      // Wait calmly so trailing commands are never interrupted mid-sentence by "Yes sir!"
       const stripped = this.stripWakePrefix(interimTranscript);
       clearTimeout(this.interimCommitTimer);
       clearTimeout(this.wakeAckTimer);
@@ -266,14 +330,14 @@ export class JarvisSpeechEngine {
           if (!this.isSpeaking) {
             this.emitCommandDeduped(interimTranscript, true);
           }
-        }, 700);
+        }, 1150);
       } else {
         const isDictation = /\b(?:send|whatsapp|message|msg|text|that|saying|ki)\b|व्हाट्सएप|मैसेज|संदेश|भेजो/i.test(stripped);
         const waitMs = this.isIncompleteTrailingPhrase(stripped)
-          ? 2400
+          ? 3400
           : isDictation
-          ? 2000
-          : 1650;
+          ? 3100
+          : 2800;
         this.interimCommitTimer = setTimeout(() => {
           if (!this.isSpeaking) {
             this.emitCommandDeduped(interimTranscript, true);
@@ -289,10 +353,10 @@ export class JarvisSpeechEngine {
             interimTranscript
           );
           const waitMs = this.isIncompleteTrailingPhrase(interimTranscript)
-            ? 2400
+            ? 3400
             : isDictation
-            ? 2000
-            : 1650;
+            ? 3100
+            : 2800;
           this.interimCommitTimer = setTimeout(() => {
             if (!this.isSpeaking && this.isCommandWindowOpen()) {
               this.emitCommandDeduped(interimTranscript, false);
@@ -467,6 +531,7 @@ export class JarvisSpeechEngine {
     onListeningStateChanged,
     onSpeechStart,
     onSpeechEnd,
+    onBargeStop,
   }: {
     onWakeWordTriggered?: () => void;
     onCommandHeard?: (command: string, wakeWordMatched: boolean) => void;
@@ -474,6 +539,7 @@ export class JarvisSpeechEngine {
     onListeningStateChanged?: (listening: boolean) => void;
     onSpeechStart?: () => void;
     onSpeechEnd?: () => void;
+    onBargeStop?: () => void;
   }) {
     this.onWakeWordTriggered = onWakeWordTriggered;
     this.onCommandHeard = onCommandHeard;
@@ -481,6 +547,7 @@ export class JarvisSpeechEngine {
     this.onListeningStateChanged = onListeningStateChanged;
     this.onSpeechStart = onSpeechStart;
     this.onSpeechEnd = onSpeechEnd;
+    this.onBargeStop = onBargeStop;
   }
 
   public setWakeWord(word: string) {
@@ -489,11 +556,12 @@ export class JarvisSpeechEngine {
 
   public setRecognitionLanguage(langCode: string) {
     if (langCode) {
-      this.recognitionLang = langCode;
+      const normalized = langCode.toLowerCase() === 'en-us' ? 'en-IN' : langCode;
+      this.recognitionLang = normalized;
     }
-    if (this.recognition && langCode) {
+    if (this.recognition && this.recognitionLang) {
       try {
-        this.recognition.lang = langCode;
+        this.recognition.lang = this.recognitionLang;
       } catch {}
     }
   }
@@ -597,6 +665,7 @@ export class JarvisSpeechEngine {
     const langPrefix = langCode.split('-')[0].toLowerCase();
     const rate = options.rate || 0.95;
     const pitch = options.pitch || 0.98;
+    this.lastSpokenTextLower = text.toLowerCase().trim();
 
     // Use native Android TTS when running inside APK
     if (window.JarvisAndroid?.speakNativeText || window.JarvisAndroid?.speakNativeHindi) {
@@ -740,6 +809,8 @@ export class JarvisSpeechEngine {
 
   public stopSpeaking() {
     clearTimeout(this.speechFallbackTimer);
+    clearTimeout(this.interimCommitTimer);
+    clearTimeout(this.wakeAckTimer);
     if (typeof window !== 'undefined' && window.JarvisAndroid?.stopNativeSpeaking) {
       window.JarvisAndroid.stopNativeSpeaking();
     }
@@ -747,6 +818,7 @@ export class JarvisSpeechEngine {
       window.speechSynthesis.cancel();
     }
     this.isSpeaking = false;
+    this.activeTtsCallbacks = {};
     this.onSpeechEnd?.();
   }
 

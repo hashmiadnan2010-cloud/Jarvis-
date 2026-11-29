@@ -447,10 +447,14 @@ function parseCommandLocally(
 ) {
   const lower = command.toLowerCase().trim();
   const isFriendTone = personalityMode === 'friend';
+  const hasHindiOrHinglishUtterance =
+    /[\u0900-\u097F]/.test(command) ||
+    /\b(?:kitne|baj\s*rahe|baje|kya\s+time|samay|tarikh|taarikh|karo|bhejo|kholo|chalao|bajao|mera\s+naam|tumhara\s+naam|aapka\s+naam|batao|bataiye|ruko|chup)\b/i.test(lower);
   const isHindiMode =
     activeLanguage.toLowerCase() === 'hindi' ||
     activeLanguage.toLowerCase() === 'hinglish' ||
-    activeLanguageCode.toLowerCase().startsWith('hi');
+    activeLanguageCode.toLowerCase().startsWith('hi') ||
+    hasHindiOrHinglishUtterance;
 
   // 0. Language Switch Intent (Explicitly requested by user)
   const switchedLang = detectLanguageSwitch(command);
@@ -661,8 +665,17 @@ function parseCommandLocally(
   let pinCode: string | undefined;
   let userNamePayload: string | undefined;
 
-  // 0. Lock unlock, Lock PIN setup, Permissions, Name setup, Standby, or Device Settings
-  if (lockPinToSave) {
+  const cleanForStop = command.toLowerCase().replace(/[.,!?।]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const isStopSpeaking =
+    cleanForStop.split(' ').filter(Boolean).length <= 4 &&
+    (/^(?:(?:hey\s+)?jarvis\s+)?(?:stop(?:\s+please|\s+it|\s+now|\s+speaking|\s+talking)?|please\s+stop|shut\s*up|be\s+quiet|quiet|cancel|enough|stop\s+jarvis)$/i.test(cleanForStop) ||
+      /^(?:(?:हे\s+)?जार्विस\s+)?(?:ruko|ruk\s*jao|bas|bas\s*karo|chup|band\s*karo|stop\s*karo)$/i.test(cleanForStop) ||
+      /^(?:स्टॉप|रुको|रुक\s*जाओ|बस|बस\s*करो|चुप|चुप\s*हो\s*जाओ|बंद\s*करो)(?:\s+प्लीज)?$/.test(command.trim()));
+
+  // 0. Stop speaking, Lock unlock, Lock PIN setup, Permissions, Name setup, Standby, or Device Settings
+  if (isStopSpeaking) {
+    intent = 'STOP_SPEAKING';
+  } else if (lockPinToSave) {
     intent = 'SET_LOCK_PIN';
     pinCode = lockPinToSave;
   } else if (wantsPhoneUnlock) {
@@ -819,7 +832,10 @@ function parseCommandLocally(
   let spokenText = '';
   let englishText = '';
 
-  if (intent === 'SET_LOCK_PIN') {
+  if (intent === 'STOP_SPEAKING') {
+    englishText = 'Stopped speaking.';
+    spokenText = '';
+  } else if (intent === 'SET_LOCK_PIN') {
     englishText = 'Yes sir, your device lock PIN has been saved securely on this phone for voice unlock.';
     spokenText = isHindiMode
       ? 'जी सर, आपका लॉक पिन इस फोन पर सुरक्षित रूप से सेव हो गया है।'
@@ -1000,12 +1016,13 @@ function parseCommandLocally(
     } else if (
       /\b(date|day|today|time|clock)\b/.test(lower) ||
       lower.includes('samay') ||
-      lower.includes('baje') ||
+      /\bbaj(?:e|\s*rahe|\s*gaye)\b/.test(lower) ||
       lower.includes('baja') ||
       lower.includes('tarikh') ||
       lower.includes('taarikh') ||
       lower.includes('din') ||
-      lower.includes('aaj')
+      lower.includes('aaj') ||
+      /कितने\s*बज|क्या\s*टाइम|समय\s*क्या|बजे|तारीख|दिन/.test(command)
     ) {
       const now = new Date();
       const dateStrEn =
@@ -1015,13 +1032,19 @@ function parseCommandLocally(
       const timeStr =
         deviceContext?.localTime ||
         now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
-      const asksTime = /\b(time|clock)\b/.test(lower) || lower.includes('samay') || lower.includes('baje') || lower.includes('baja');
+      const asksTime =
+        /\b(time|clock)\b/.test(lower) ||
+        lower.includes('samay') ||
+        /\bbaj(?:e|\s*rahe|\s*gaye)\b/.test(lower) ||
+        lower.includes('baja') ||
+        /टाइम|बज|बजे|समय/.test(command);
       const asksDateOrDay =
         /\b(date|day|today)\b/.test(lower) ||
         lower.includes('tarikh') ||
         lower.includes('taarikh') ||
         lower.includes('din') ||
-        lower.includes('aaj');
+        lower.includes('aaj') ||
+        /तारीख|दिन|आज/.test(command);
 
       if (asksTime && asksDateOrDay) {
         englishText = `Yes sir, today is ${dateStrEn}, and the current time is ${timeStr}.`;
@@ -1233,9 +1256,9 @@ CURRENT ACTIVE LANGUAGE: "${activeLanguage}" (BCP-47: ${activeLanguageCode})
 
 CRITICAL LANGUAGE RULE (STRICT):
 1. DEFAULT LANGUAGE IS ENGLISH. Right now the active spoken language is "${activeLanguage}" (${activeLanguageCode}).
-2. "hindiVoiceReply" (the text spoken aloud by Jarvis TTS) MUST STRICTLY BE IN "${activeLanguage}"!
-   - Do NOT switch to Hindi or any other language on your own unless the user EXPLICITLY asks you to turn/switch/speak in that language (for example: "turn to Hindi", "speak in Hindi", "Hindi mein baat karo", "switch to Spanish", "turn back to English").
-   - If activeLanguage is "English": speak natural, crisp English! When opening an app (LAUNCH_APP), reply clearly like "Yes sir, <App Name> app is opening." When calling someone (CALL_CONTACT), reply like "Yes sir, calling <Contact>." When answering questions (GENERAL_CONVERSATION), give a COMPLETE, accurate, clear answer in natural spoken English (1-4 sentences).
+2. "hindiVoiceReply" (the text spoken aloud by Jarvis TTS) MUST match the user's spoken language if they explicitly spoke Hindi/Hinglish (e.g., "अरे कितने बज रहे?" -> reply in natural Hindi, "What time is it?" -> reply in English), otherwise use "${activeLanguage}"!
+   - Do NOT switch away from English on your own when spoken to in English, unless the user EXPLICITLY asks you to switch languages (SET_LANGUAGE).
+   - If activeLanguage is "English" and user spoke English: speak crisp English! When opening an app (LAUNCH_APP), reply clearly like "Yes sir, <App Name> app is opening." When answering questions (GENERAL_CONVERSATION), give a COMPLETE, accurate, clear answer in natural spoken text (1-4 sentences).
    - If the user EXPLICITLY commands to switch languages: classify intent as "SET_LANGUAGE", set actionPayload.targetLanguage (e.g. "Hindi", "English", "Spanish") and actionPayload.targetLanguageCode (e.g. "hi-IN", "en-US", "es-ES"), and write "hindiVoiceReply" in THAT newly requested language confirming the switch.
 3. "englishActionSummary": Always write a concise English summary/answer for the on-screen telemetry card.
 

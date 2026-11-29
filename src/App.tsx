@@ -41,10 +41,12 @@ import { jarvisAudio } from './utils/audioFx';
 import {
   getJarvisApiBaseUrls,
   isHighConfidenceFastAction,
+  isStopSpeakingCommandClient,
   parseCommandLocallyClient,
 } from './utils/localCommandParser';
 import {
   AndroidBackgroundStatus,
+  cancelAllNativeTasks,
   consumeNativePendingWakeCommand,
   controlNativeMusicPlayback,
   controlPhoneSetting,
@@ -494,10 +496,13 @@ export default function App() {
   const speakHindiVoice = useCallback(
     (spokenText: string, overrideLangCode?: string, overrideRate?: number) => {
       if (!voiceSettings.autoSpeakHindi || !spokenText) return;
+      const effectiveLangCode =
+        overrideLangCode ||
+        (/[\u0900-\u097F]/.test(spokenText) ? 'hi-IN' : voiceSettings.languageCode || 'en-US');
 
       setIsSpeaking(true);
       jarvisSpeech.speakText(spokenText, {
-        langCode: overrideLangCode || voiceSettings.languageCode || 'en-US',
+        langCode: effectiveLangCode,
         rate: overrideRate ?? voiceSettings.speechRate,
         pitch: voiceSettings.speechPitch,
         preferredVoiceName: voiceSettings.preferredHindiVoiceName,
@@ -940,15 +945,43 @@ export default function App() {
   );
 
   const isProcessingRef = useRef<boolean>(false);
+  const commandGenRef = useRef<number>(0);
+  const activeFetchControllerRef = useRef<AbortController | null>(null);
+  const standbyDelayTimerRef = useRef<number | null>(null);
   const commandLogsRef = useRef<CommandLog[]>(commandLogs);
   commandLogsRef.current = commandLogs;
+
+  const cancelAllActiveExecution = useCallback(() => {
+    commandGenRef.current += 1;
+    try {
+      activeFetchControllerRef.current?.abort();
+    } catch {}
+    activeFetchControllerRef.current = null;
+    if (standbyDelayTimerRef.current !== null) {
+      window.clearTimeout(standbyDelayTimerRef.current);
+      standbyDelayTimerRef.current = null;
+    }
+    jarvisSpeech.stopSpeaking();
+    cancelAllNativeTasks();
+    isProcessingRef.current = false;
+    setIsSpeaking(false);
+    setIsProcessing(false);
+    setHudStatus('Stopped // Standby');
+  }, []);
 
   // Process command through Gemini API endpoint (or offline fallback)
   const processJarvisCommand = useCallback(
     async (commandText: string, wakeTriggered: boolean = false) => {
       const clean = commandText.trim();
-      if (!clean || isProcessingRef.current) return;
+      if (!clean) return;
+      if (isStopSpeakingCommandClient(clean)) {
+        cancelAllActiveExecution();
+        setLatestEnglishAction('Stopped speaking and cancelled active tasks.');
+        return;
+      }
+      if (isProcessingRef.current) return;
 
+      const myGen = ++commandGenRef.current;
       isProcessingRef.current = true;
       setIsProcessing(true);
       setHudStatus(`Executing: "${clean}"`);
@@ -1005,6 +1038,7 @@ export default function App() {
           const apiPromise = (async () => {
             for (const apiBase of candidateBases) {
               const controller = new AbortController();
+              activeFetchControllerRef.current = controller;
               const timeoutId = window.setTimeout(() => controller.abort(), fetchTimeoutMs);
               try {
                 const res = await fetch(`${apiBase}/api/jarvis/process`, {
@@ -1089,6 +1123,10 @@ export default function App() {
 
         if (!data) {
           data = localCandidate;
+        }
+
+        if (commandGenRef.current !== myGen) {
+          return;
         }
 
         const {
@@ -1180,6 +1218,12 @@ export default function App() {
               }
             }
           }
+        }
+
+        if (intent === 'STOP_SPEAKING') {
+          cancelAllActiveExecution();
+          setLatestEnglishAction('Stopped speaking and cancelled active tasks.');
+          return;
         }
 
         setLatestEnglishAction(finalEnglishSummary);
@@ -1368,8 +1412,14 @@ export default function App() {
           }
         } else if (intent === 'STANDBY_BACKGROUND') {
           setHudStatus('Cool Standby Mode Active // Listening in Background');
-          window.setTimeout(() => {
-            moveToBackgroundStandby();
+          if (standbyDelayTimerRef.current !== null) {
+            window.clearTimeout(standbyDelayTimerRef.current);
+          }
+          standbyDelayTimerRef.current = window.setTimeout(() => {
+            standbyDelayTimerRef.current = null;
+            if (commandGenRef.current === myGen) {
+              moveToBackgroundStandby();
+            }
           }, 1100);
         } else if (intent === 'LAUNCH_APP') {
           const appIdHint = String(actionPayload.appId || '').trim();
@@ -1423,6 +1473,7 @@ export default function App() {
       voiceSettings,
       apps,
       speakHindiVoice,
+      cancelAllActiveExecution,
       handleDispatchWhatsApp,
       handleMakePhoneCall,
       handleLaunchApp,
@@ -1434,6 +1485,9 @@ export default function App() {
   // Stable references for continuous speech callbacks to prevent auto on/off toggling
   const processJarvisCommandRef = useRef(processJarvisCommand);
   processJarvisCommandRef.current = processJarvisCommand;
+
+  const cancelAllRef = useRef(cancelAllActiveExecution);
+  cancelAllRef.current = cancelAllActiveExecution;
 
   const speakHindiVoiceRef = useRef(speakHindiVoice);
   speakHindiVoiceRef.current = speakHindiVoice;
@@ -1489,6 +1543,12 @@ export default function App() {
           return;
         }
 
+        // Immediate stop-speaking & task interrupt
+        if (isStopSpeakingCommandClient(cleanCommand)) {
+          cancelAllRef.current();
+          return;
+        }
+
         // User spoke their question or command!
         processJarvisCommandRef.current(cleanCommand, wakeMatched);
       },
@@ -1500,6 +1560,9 @@ export default function App() {
       },
       onListeningStateChanged: (listening: boolean) => {
         setIsListening(listening);
+      },
+      onBargeStop: () => {
+        cancelAllRef.current();
       },
     });
 
@@ -1836,6 +1899,18 @@ export default function App() {
                 : 'BG OFF'}
             </span>
           </button>
+
+          {/* Instant Stop Speaking / Cancel Task Button (visible when speaking or running) */}
+          {(isSpeaking || isProcessing) && (
+            <button
+              onClick={cancelAllActiveExecution}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-400 bg-red-500/20 hover:bg-red-500/35 text-red-200 text-xs font-mono font-bold transition-all cursor-pointer"
+              title="Stop speaking & cancel active task"
+            >
+              <X className="w-3.5 h-3.5 text-red-300" />
+              <span>STOP</span>
+            </button>
+          )}
 
           {/* Hands-Free Mic Quick Toggle */}
           <button

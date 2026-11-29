@@ -20,6 +20,7 @@ export type IntentType =
   | 'CREATE_REMINDER'
   | 'SYSTEM_DIAGNOSTIC'
   | 'SEARCH_WEB'
+  | 'STOP_SPEAKING'
   | 'GENERAL_CONVERSATION';
 
 export interface Contact {

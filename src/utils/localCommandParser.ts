@@ -33,8 +33,22 @@ export function isDirectClockQuery(command: string): boolean {
   if (hasTopicSuffix) return false;
   return (
     /\b(what(?:'s| is)\s+(?:the\s+)?(?:current\s+)?(?:time|date|day)|tell\s+me\s+(?:the\s+)?(?:date|day|time)|date\s+(?:and|&)\s+day|day\s+(?:and|&)\s+date|today(?:'s)?\s+(?:date|day)|current\s+time)\b/.test(lower) ||
-    /^(?:date|day|time|today|aaj\s+(?:kya\s+)?(?:tarikh|taarikh|din)|abhi\s+(?:kya\s+)?(?:time|samay)|kitne\s+baje)/.test(lower) ||
-    /(?:tarikh|taarikh|kaun\s+sa\s+din|kya\s+din|samay\s+kya|baje\s+hai)/.test(lower)
+    /\b(?:aaj\s+(?:kya\s+)?(?:tarikh|taarikh|din)|abhi\s+(?:kya\s+)?(?:time|samay)|kitne\s+baj(?:e|\s*rahe|\s*gaye)|kya\s+time\s+(?:hua|ho\s+raha))\b/.test(lower) ||
+    /^(?:date|day|time|today)\b/.test(lower) ||
+    /(?:tarikh|taarikh|kaun\s+sa\s+din|kya\s+din|samay\s+kya|baje\s+hai|baj\s*rahe)/.test(lower) ||
+    /कितने\s*बज|क्या\s*टाइम|समय\s*क्या|आज\s*(?:कौन\s*सा\s*दिन|क्या\s*तारीख)/.test(command)
+  );
+}
+
+export function isStopSpeakingCommandClient(command: string): boolean {
+  const clean = command.toLowerCase().replace(/[.,!?।]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!clean) return false;
+  const words = clean.split(' ').filter(Boolean);
+  if (words.length > 4) return false;
+  return (
+    /^(?:(?:hey\s+)?jarvis\s+)?(?:stop(?:\s+please|\s+it|\s+now|\s+speaking|\s+talking)?|please\s+stop|shut\s*up|be\s+quiet|quiet|cancel|enough|stop\s+jarvis)$/i.test(clean) ||
+    /^(?:(?:हे\s+)?जार्विस\s+)?(?:ruko|ruk\s*jao|bas|bas\s*karo|chup|band\s*karo|stop\s*karo)$/i.test(clean) ||
+    /^(?:स्टॉप|रुको|रुक\s*जाओ|बस|बस\s*करो|चुप|चुप\s*हो\s*जाओ|बंद\s*करो)(?:\s+प्लीज)?$/.test(command.trim())
   );
 }
 
@@ -42,6 +56,7 @@ export function isHighConfidenceFastAction(command: string, parsedLocal: { inten
   const lower = command.toLowerCase().trim();
   const intent = parsedLocal?.intent || 'GENERAL_CONVERSATION';
   if (
+    intent === 'STOP_SPEAKING' ||
     intent === 'SET_LANGUAGE' ||
     intent === 'DEVICE_SETTING' ||
     intent === 'PLAY_MUSIC' ||
@@ -649,10 +664,14 @@ export function parseCommandLocallyClient(
 ) {
   const lower = command.toLowerCase().trim();
   const isFriendTone = personalityMode === 'friend';
+  const hasHindiOrHinglishUtterance =
+    /[\u0900-\u097F]/.test(command) ||
+    /\b(?:kitne|baj\s*rahe|baje|kya\s+time|samay|tarikh|taarikh|karo|bhejo|kholo|chalao|bajao|mera\s+naam|tumhara\s+naam|aapka\s+naam|batao|bataiye|ruko|chup)\b/i.test(lower);
   const isHindiMode =
     activeLanguage.toLowerCase() === 'hindi' ||
     activeLanguage.toLowerCase() === 'hinglish' ||
-    activeLanguageCode.toLowerCase().startsWith('hi');
+    activeLanguageCode.toLowerCase().startsWith('hi') ||
+    hasHindiOrHinglishUtterance;
 
   const switchedLang = detectLanguageSwitchClient(command);
   if (switchedLang) {
@@ -761,7 +780,9 @@ export function parseCommandLocallyClient(
   let pinCode: string | undefined;
   let userNamePayload: string | undefined;
 
-  if (lockPinToSave) {
+  if (isStopSpeakingCommandClient(command)) {
+    intent = 'STOP_SPEAKING';
+  } else if (lockPinToSave) {
     intent = 'SET_LOCK_PIN';
     pinCode = lockPinToSave;
   } else if (wantsPhoneUnlock) {
@@ -864,7 +885,10 @@ export function parseCommandLocallyClient(
   let hindiVoiceReply = '';
   let englishActionSummary = '';
 
-  if (intent === 'SET_LOCK_PIN') {
+  if (intent === 'STOP_SPEAKING') {
+    englishActionSummary = 'Stopped speaking.';
+    hindiVoiceReply = '';
+  } else if (intent === 'SET_LOCK_PIN') {
     englishActionSummary = 'Yes sir, your device lock PIN has been saved securely on this phone for voice unlock.';
     hindiVoiceReply = isHindiMode
       ? 'जी सर, आपका लॉक पिन इस फोन पर सुरक्षित रूप से सेव हो गया है।'
@@ -1054,13 +1078,18 @@ export function parseCommandLocallyClient(
           minute: '2-digit',
           hour12: true,
         });
-      const asksTime = /\b(time|clock)\b/.test(lower) || lower.includes('samay') || lower.includes('baje');
+      const asksTime =
+        /\b(time|clock)\b/.test(lower) ||
+        lower.includes('samay') ||
+        /\bbaj(?:e|\s*rahe|\s*gaye)\b/.test(lower) ||
+        /टाइम|बज|बजे|समय/.test(command);
       const asksDateOrDay =
         /\b(date|day|today)\b/.test(lower) ||
         lower.includes('tarikh') ||
         lower.includes('taarikh') ||
         lower.includes('din') ||
-        lower.includes('aaj');
+        lower.includes('aaj') ||
+        /तारीख|दिन|आज/.test(command);
 
       if (asksTime && asksDateOrDay) {
         englishActionSummary = `Yes sir, today is ${dateStrEn}, and the current time is ${timeStr}.`;

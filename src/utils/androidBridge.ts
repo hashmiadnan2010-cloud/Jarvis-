@@ -42,6 +42,7 @@ interface JarvisAndroidInterface {
   speakNativeText: (text: string, langCode: string, rate: number, pitch: number) => boolean;
   speakNativeHindi: (text: string, rate: number, pitch: number) => boolean;
   stopNativeSpeaking: () => boolean;
+  cancelAllTasks?: () => boolean;
 }
 
 export interface InstalledPhoneApp {
@@ -454,6 +455,19 @@ export function consumeNativePendingWakeCommand(): string {
   } catch {
     return '';
   }
+}
+
+export function cancelAllNativeTasks(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (window.JarvisAndroid?.cancelAllTasks) {
+      return Boolean(window.JarvisAndroid.cancelAllTasks());
+    }
+    if (window.JarvisAndroid?.stopNativeSpeaking) {
+      return Boolean(window.JarvisAndroid.stopNativeSpeaking());
+    }
+  } catch {}
+  return false;
 }
 
 export function openExternalWebOrApp(url: string): void {
