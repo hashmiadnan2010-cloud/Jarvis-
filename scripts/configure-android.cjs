@@ -2527,6 +2527,13 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
     }
 
+    public static void triggerImmediateUnlock() {
+        JarvisAccessibilityService svc = instance;
+        if (svc != null && pendingPhoneUnlock) {
+            svc.handler.post(svc::tryUnlockKeyguard);
+        }
+    }
+
     public static boolean isEnabled(Context ctx) {
         if (isServiceConnected) return true;
         try {

@@ -1338,7 +1338,7 @@ export default function App() {
               timestamp: new Date().toLocaleTimeString(),
               command: actionPayload.terminalCommand || commandText,
               output: `[AUTOMATED BASH] Process PID #${Math.floor(Math.random() * 8000 + 1000)} executed.\nStatus: 0 (OK)\nTelemetry: ${finalEnglishSummary}`,
-              status: 'success',
+              status: 'success' as const,
             },
             ...prev,
           ].slice(0, 50));
