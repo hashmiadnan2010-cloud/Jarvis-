@@ -1532,8 +1532,8 @@ public class JarvisBackgroundService extends Service {
     private void initBackgroundTts() {
         try {
             bgTts = new TextToSpeech(this, status -> {
-                if (status == TextToSpeech.SUCCESS) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                if (status == TextToSpeech.SUCCESS && bgTts != null) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         bgTts.setAudioAttributes(new AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_ASSISTANT)
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
