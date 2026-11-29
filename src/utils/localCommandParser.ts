@@ -455,9 +455,10 @@ function resolveRequestedAppClient(command: string): { appId: string; appLabel: 
   }
 
   let extracted = command
-    .replace(/^(?:hey|hi|ok|please|kindly|jarvis)[,\s]+/gi, '')
+    .replace(/^(?:hey|hi|ok|please|kindly|jarvis|हे|जार्विस)[,\s]+/gi, '')
     .replace(/^.*?\b(?:open|launch|start|run|play|kholo|chalu\s*karo|chalu)\b\s*/i, '')
-    .replace(/\b(?:on\s+my\s+phone|in\s+my\s+phone|on\s+phone|my\s+phone|the\s+app|application|app|please|jarvis|kholo|karo|kar\s*do)\b/gi, '')
+    .replace(/\b(?:in\s+the\s+background|in\s+background|on\s+background|background\s+mein|background\s+me|background\s+pe|background|direct|directly|abhi|turant|on\s+my\s+phone|in\s+my\s+phone|on\s+phone|my\s+phone|the\s+app|application|app|please|pls|jarvis|kholo|karo|kar\s*do)\b/gi, ' ')
+    .replace(/बैकग्राउंड\s*में|बैकग्राउंड|डायरेक्ट|अभी|तुरंत|खोलो|करो|कर\s*दो|ऐप/g, ' ')
     .replace(/[^\w\s.-]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -662,9 +663,12 @@ export function parseCommandLocallyClient(
     /\b(open|launch|kholo|start|chalu)\b|खोलो|चलाओ|चालू/i.test(lower) ||
     /\bplay\s+(free\s*f\s*ire|freefire|bgmi|pubg)\b/i.test(lower);
   const hasPhoneNumber = /\d{4,}/.test(lower);
+  const hasOtherActionVerb =
+    /\b(open|launch|kholo|start|chalu|search|find|play|call|dial|send|message|msg|whatsapp|youtube|instagram|spotify)\b|खोलो|चलाओ|सर्च|कॉल|मैसेज|भेजो/i.test(lower);
   const isStandbyRequest =
-    /\b(standby|stand\s*by|go\s+to\s+background|background\s+mode|background\s+mein|minimize\s+(?:jarvis|app))\b/i.test(lower) ||
-    /(स्टैंडबाय|बैकग्राउंड\s*में\s*(?:जाओ|रखो|करो))/.test(command);
+    !hasOtherActionVerb &&
+    (/\b(standby|stand\s*by|go\s+to\s+background|background\s+mode|background\s+mein|minimize\s+(?:jarvis|app))\b/i.test(lower) ||
+      /(स्टैंडबाय|बैकग्राउंड\s*में\s*(?:जाओ|रखो|करो))/.test(command));
   const matchedSetting = resolveDeviceSettingClient(lower, command);
   const instaCmd = extractInstagramMessageCommandClient(command);
   const musicCmd = extractMusicCommandClient(command);

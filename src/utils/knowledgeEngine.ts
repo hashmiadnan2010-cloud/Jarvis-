@@ -121,11 +121,11 @@ export async function resolveLiveKnowledgeAnswer(
     const [ddgData, wikiSearchData] = await Promise.all([
       fetchJsonWithTimeout(
         `https://api.duckduckgo.com/?q=${encodedFull}&format=json&no_html=1&skip_disambig=1`,
-        2400
+        1600
       ),
       fetchJsonWithTimeout(
         `https://${wikiHost}/w/api.php?action=query&list=search&srsearch=${encodedSubj}&utf8=&format=json&origin=*&srlimit=2`,
-        2600
+        1750
       ),
     ]);
 
@@ -145,14 +145,14 @@ export async function resolveLiveKnowledgeAnswer(
       const [summaryData, revData] = await Promise.all([
         fetchJsonWithTimeout(
           `https://${wikiHost}/api/rest_v1/page/summary/${encodedTitle}`,
-          2400
+          1700
         ),
         isWhoIsOffice
           ? fetchJsonWithTimeout(
               `https://${wikiHost}/w/api.php?action=query&prop=revisions&rvprop=content&rvsection=0&titles=${encodeURIComponent(
                 targetTitle
               )}&format=json&origin=*&rvslots=main`,
-              2400
+              1700
             )
           : Promise.resolve(null),
       ]);

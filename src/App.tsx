@@ -981,47 +981,52 @@ export default function App() {
           // Execute clear phone/device/clock/language actions instantaneously (0ms network wait)
           data = localCandidate;
         } else {
-          // On native Android APK, use crisp 1.4s server probe + instant live Wikipedia/DuckDuckGo fallback
+          // Race server API + local live knowledge in parallel on Android APK for ultra-fast responses
           const candidateBases = getJarvisApiBaseUrls();
-          const fetchTimeoutMs = isAndroidNativeApp() ? 1400 : 7000;
-          for (const apiBase of candidateBases) {
-            const controller = new AbortController();
-            const timeoutId = window.setTimeout(() => controller.abort(), fetchTimeoutMs);
-            try {
-              const res = await fetch(`${apiBase}/api/jarvis/process`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                signal: controller.signal,
-                body: JSON.stringify({
-                  command: commandText,
-                  contacts,
-                  currentSystemState: {
-                    ...systemState,
-                    batteryLevel: liveDeviceContext.batteryLevel ?? systemState.batteryLevel,
-                    isCharging: liveDeviceContext.isCharging ?? systemState.isCharging,
-                    memoryUsage: liveDeviceContext.memoryUsagePercent ?? systemState.memoryUsage,
-                  },
-                  deviceContext: liveDeviceContext,
-                  customWakeWord: voiceSettings.wakeWord,
-                  personalityMode: voiceSettings.personalityMode || 'balanced',
-                  activeLanguage: activeLang,
-                  activeLanguageCode: activeLangCode,
-                  conversationHistory: recentHistory,
-                }),
-              });
-              window.clearTimeout(timeoutId);
-              const contentType = res.headers.get('content-type') || '';
-              if (res.ok && contentType.includes('application/json')) {
-                const json = await res.json();
-                if (json && json.intent) {
-                  data = json;
-                  break;
+          const fetchTimeoutMs = isAndroidNativeApp() ? 1100 : 6500;
+          const livePromise = resolveLiveKnowledgeAnswer(commandText, activeLangCode);
+          const apiPromise = (async () => {
+            for (const apiBase of candidateBases) {
+              const controller = new AbortController();
+              const timeoutId = window.setTimeout(() => controller.abort(), fetchTimeoutMs);
+              try {
+                const res = await fetch(`${apiBase}/api/jarvis/process`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  signal: controller.signal,
+                  body: JSON.stringify({
+                    command: commandText,
+                    contacts,
+                    currentSystemState: {
+                      ...systemState,
+                      batteryLevel: liveDeviceContext.batteryLevel ?? systemState.batteryLevel,
+                      isCharging: liveDeviceContext.isCharging ?? systemState.isCharging,
+                      memoryUsage: liveDeviceContext.memoryUsagePercent ?? systemState.memoryUsage,
+                    },
+                    deviceContext: liveDeviceContext,
+                    customWakeWord: voiceSettings.wakeWord,
+                    personalityMode: voiceSettings.personalityMode || 'balanced',
+                    activeLanguage: activeLang,
+                    activeLanguageCode: activeLangCode,
+                    conversationHistory: recentHistory,
+                  }),
+                });
+                window.clearTimeout(timeoutId);
+                const contentType = res.headers.get('content-type') || '';
+                if (res.ok && contentType.includes('application/json')) {
+                  const json = await res.json();
+                  if (json && json.intent) {
+                    return json;
+                  }
                 }
+              } catch {
+                window.clearTimeout(timeoutId);
               }
-            } catch {
-              window.clearTimeout(timeoutId);
             }
-          }
+            return null;
+          })();
+
+          data = await apiPromise;
 
           const isGenericOfflineReply =
             !data ||
@@ -1031,7 +1036,7 @@ export default function App() {
               ));
 
           if (isGenericOfflineReply) {
-            const liveAnswer = await resolveLiveKnowledgeAnswer(commandText, activeLangCode);
+            const liveAnswer = await livePromise;
             if (liveAnswer?.answer) {
               data = {
                 intent: 'GENERAL_CONVERSATION',
@@ -2269,26 +2274,20 @@ export default function App() {
           }}
         />
       )}
-      {/* Compact Siri-style Floating JARVIS Mini-Logo Pill when awake / processing / speaking */}
+      {/* Compact Circular Siri-style Floating JARVIS Mini-Logo Orb at Bottom Center */}
       {(wakeWordDetected || isProcessing || isSpeaking) && (
-        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 pointer-events-none">
-          <div className="pointer-events-auto flex items-center gap-2.5 pl-2 pr-4 py-1.5 rounded-full bg-[#040b1a]/95 border border-cyan-400/70 shadow-[0_0_24px_rgba(0,240,255,0.45)]">
-            <div className="relative w-8 h-8 rounded-full bg-gradient-to-br from-cyan-400 via-sky-600 to-indigo-900 p-[2px] flex items-center justify-center">
-              <div className="w-full h-full rounded-full bg-[#030712] flex items-center justify-center">
-                <span className="font-orbitron font-extrabold text-xs text-cyan-300">J</span>
-              </div>
-            </div>
-            <div className="max-w-[220px]">
-              <div className="text-[10px] font-orbitron font-bold tracking-wider text-cyan-300 uppercase">
-                {isProcessing ? 'EXECUTING' : isSpeaking ? 'JARVIS' : 'LISTENING'}
-              </div>
-              <div className="text-xs font-mono text-white truncate">
-                {isProcessing
-                  ? hudStatus
-                  : wakeWordDetected
-                  ? 'What is your command?'
-                  : latestHindiVoice}
-              </div>
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 pointer-events-none flex flex-col items-center gap-1.5">
+          <div
+            className={`relative w-14 h-14 rounded-full p-[3px] flex items-center justify-center transition-transform duration-200 ${
+              isProcessing
+                ? 'bg-gradient-to-tr from-cyan-400 via-sky-500 to-violet-500 shadow-[0_0_28px_rgba(56,189,248,0.75)] scale-105'
+                : 'bg-gradient-to-tr from-cyan-300 via-blue-500 to-indigo-500 shadow-[0_0_24px_rgba(0,240,255,0.65)] animate-pulse'
+            }`}
+          >
+            <div className="w-full h-full rounded-full bg-[#030917]/95 flex items-center justify-center border border-cyan-300/40">
+              <span className="font-orbitron font-extrabold text-base text-cyan-200 drop-shadow-[0_0_8px_rgba(0,240,255,0.9)]">
+                J
+              </span>
             </div>
           </div>
         </div>

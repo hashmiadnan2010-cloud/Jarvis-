@@ -591,13 +591,16 @@ function parseCommandLocally(
     matchedSetting = { settingType: 'settings', settingAction: 'open', label: 'Phone Settings' };
   }
 
-  const isStandbyRequest =
-    /\b(standby|stand\s*by|go\s+to\s+background|background\s+mode|background\s+mein|minimize\s+(?:jarvis|app))\b/i.test(lower) ||
-    /(स्टैंडबाय|बैकग्राउंड\s*में\s*(?:जाओ|रखो|करो))/.test(command);
-
   const isAppLaunchCommand =
     /\b(open|launch|kholo|start|chalu)\b|खोलो|चलाओ|चालू/i.test(lower) ||
     /\bplay\s+(free\s*f\s*ire|freefire|bgmi|pubg)\b/i.test(lower);
+
+  const hasOtherActionVerb =
+    /\b(open|launch|kholo|start|chalu|search|find|play|call|dial|send|message|msg|whatsapp|youtube|instagram|spotify)\b|खोलो|चलाओ|सर्च|कॉल|मैसेज|भेजो/i.test(lower);
+  const isStandbyRequest =
+    !hasOtherActionVerb &&
+    (/\b(standby|stand\s*by|go\s+to\s+background|background\s+mode|background\s+mein|minimize\s+(?:jarvis|app))\b/i.test(lower) ||
+      /(स्टैंडबाय|बैकग्राउंड\s*में\s*(?:जाओ|रखो|करो))/.test(command));
   const hasPhoneNumber = /\d{4,}/.test(lower);
   const instaCmd = extractInstagramMessageCommandServer(command);
   const musicCmd = extractMusicCommandServer(command);
