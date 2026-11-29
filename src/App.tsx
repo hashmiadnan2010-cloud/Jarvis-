@@ -677,13 +677,13 @@ export default function App() {
             if (now - lastWakeAckAtRef.current < 1200) return;
             lastWakeAckAtRef.current = now;
             const isHindi = (voiceSettings.language || 'English') === 'Hindi';
-            const ackSpeech = isHindi ? 'जी सर!' : 'Yes sir!';
+            const ackSpeech = isHindi ? 'जी सर, क्या हुक्म है?' : 'What is your command?';
             jarvisSpeech.openCommandWindow(15000);
             setWakeWordDetected(true);
             jarvisAudio.playWakeWordDetected();
-            setHudStatus(`${ackSpeech} (Listening for fast command...)`);
+            setHudStatus(`${ackSpeech} (Listening...)`);
             setLatestHindiVoice(ackSpeech);
-            speakHindiVoiceRef.current(ackSpeech, undefined, Math.max(voiceSettings.speechRate || 1, 1.24));
+            speakHindiVoiceRef.current(ackSpeech, undefined, Math.max(voiceSettings.speechRate || 1, 1.32));
           }
         }
       }
@@ -1414,20 +1414,20 @@ export default function App() {
           }
         }
 
-        // If the user ONLY said "Hey Jarvis" / "Jarvis" without a task: instant "Yes sir!" + 15s fast-command window
+        // If the user ONLY said "Hey Jarvis" / "Jarvis" without a task: instant "What is your command?" + 15s fast-command window
         if (!cleanCommand) {
           const now = Date.now();
-          if (now - lastWakeAckAtRef.current < 1200) return;
+          if (now - lastWakeAckAtRef.current < 1000) return;
           lastWakeAckAtRef.current = now;
           const isHindi = (voiceSettings.language || 'English') === 'Hindi';
-          const ackSpeech = isHindi ? 'जी सर!' : 'Yes sir!';
+          const ackSpeech = isHindi ? 'जी सर, क्या हुक्म है?' : 'What is your command?';
           setWakeWordDetected(true);
           jarvisAudio.playWakeWordDetected();
-          setHudStatus(`${ackSpeech} (Listening for fast command...)`);
+          setHudStatus(`${ackSpeech} (Listening...)`);
           setLatestHindiVoice(ackSpeech);
           setLatestEnglishAction(`Jarvis active: "${ackSpeech}". Speak your command...`);
 
-          speakHindiVoiceRef.current(ackSpeech, undefined, Math.max(voiceSettings.speechRate || 1, 1.24));
+          speakHindiVoiceRef.current(ackSpeech, undefined, Math.max(voiceSettings.speechRate || 1, 1.32));
           return;
         }
 
@@ -2269,6 +2269,31 @@ export default function App() {
           }}
         />
       )}
+      {/* Compact Siri-style Floating JARVIS Mini-Logo Pill when awake / processing / speaking */}
+      {(wakeWordDetected || isProcessing || isSpeaking) && (
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 pointer-events-none">
+          <div className="pointer-events-auto flex items-center gap-2.5 pl-2 pr-4 py-1.5 rounded-full bg-[#040b1a]/95 border border-cyan-400/70 shadow-[0_0_24px_rgba(0,240,255,0.45)]">
+            <div className="relative w-8 h-8 rounded-full bg-gradient-to-br from-cyan-400 via-sky-600 to-indigo-900 p-[2px] flex items-center justify-center">
+              <div className="w-full h-full rounded-full bg-[#030712] flex items-center justify-center">
+                <span className="font-orbitron font-extrabold text-xs text-cyan-300">J</span>
+              </div>
+            </div>
+            <div className="max-w-[220px]">
+              <div className="text-[10px] font-orbitron font-bold tracking-wider text-cyan-300 uppercase">
+                {isProcessing ? 'EXECUTING' : isSpeaking ? 'JARVIS' : 'LISTENING'}
+              </div>
+              <div className="text-xs font-mono text-white truncate">
+                {isProcessing
+                  ? hudStatus
+                  : wakeWordDetected
+                  ? 'What is your command?'
+                  : latestHindiVoice}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Offline Indicator Banner */}
       <OfflineIndicator />
     </div>

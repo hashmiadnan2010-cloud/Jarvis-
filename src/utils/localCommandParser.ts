@@ -531,18 +531,20 @@ function extractMusicCommandClient(command: string): { mediaAction: 'play' | 'pa
       (/\b(play|connect|song|songs|music|gaana|gana|chalao|bajao)\b|चलाओ|बजाओ|सॉन्ग|गाना/i.test(command))) &&
     !/\b(search|find)\b|सर्च/i.test(command);
 
+  const isNonMusicPlay = /\b(play\s*store|playstore|game|games|video|youtube|yt|instagram|whatsapp|pubg|bgmi|free\s*fire)\b/i.test(lower);
   const hasPlaySong =
     hasSpotifyPlay ||
-    /\b(play|resume|start|bajao|chalao)\s+(?:(?:a|the|some|this|my)\s+)?(?:[\w\u0900-\u097F'&-]+\s+){0,5}?(?:song|songs|music|track|gaana|gana)\b/i.test(lower) ||
-    /\b(?:song|music|gaana|gana)\s+(?:play|chalao|bajao)\b/i.test(lower) ||
-    /(?:प्ले\s*सॉन्ग|सॉन्ग\s*प्ले|गाना\s*चलाओ|गाना\s*बजाओ|म्यूजिक\s*चलाओ|सॉन्ग\s*बजाओ)/.test(command);
+    (!isNonMusicPlay && /\b(?:play|bajao|chalao)\s+[\p{L}\p{M}0-9'&-]+/u.test(lower)) ||
+    /\b(?:song|songs|music|track|gaana|gana)\s+(?:play|chalao|bajao)\b/i.test(lower) ||
+    /(?:प्ले\s*सॉन्ग|सॉन्ग\s*प्ले|गाना\s*चलाओ|गाना\s*बजाओ|म्यूजिक\s*चलाओ|सॉन्ग\s*बजाओ|सॉन्ग\s*चलाओ)/.test(command) ||
+    (!isNonMusicPlay && /[\p{L}\p{M}0-9]+\s+(?:बजाओ|चलाओ|प्ले\s*करो)/u.test(command));
 
   if (!hasPlaySong) return null;
 
   const songQuery = command
     .replace(/^(?:hey|hay|hi|ok|please|हे)[,\s]+(?:jarvis|जार्विस)[,\s:-]*/i, '')
-    .replace(/\b(?:play|resume|start|connect|spotify|on|in|pe|par|se|karke|kar\s*ke|and|to|with|a|the|some|any|song|songs|music|track|gaana|gana|bajao|chalao|karo|kar\s*do|please)\b/gi, ' ')
-    .replace(/प्ले|सॉन्ग|गाना|म्यूजिक|चलाओ|बजाओ|करो|कर\s*दो|स्पॉटिफाई|से|कनेक्ट|करके|पर|में/g, ' ')
+    .replace(/\b(?:play|resume|start|connect|spotify|lock\s*screen|lockscreen|lock|screen|direct|directly|koi\s*bhi|kaun\s*se\s*bhi|kuch|bhi|on|in|pe|par|se|ke\s*upar|karke|kar\s*ke|and|to|with|a|the|some|any|song|songs|music|track|gaana|gana|bajao|chalao|karo|kar\s*do|please)\b/gi, ' ')
+    .replace(/प्ले|सॉन्ग|गाना|म्यूजिक|चलाओ|बजाओ|करो|कर\s*दो|स्पॉटिफाई|से|कनेक्ट|करके|लॉक\s*स्क्रीन|लॉक|स्क्रीन|के\s*ऊपर|पर|में|पे|डायरेक्ट|कुछ|कोई\s*भी/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -553,8 +555,8 @@ function extractLockPinSetupClient(command: string): string | null {
   const lower = command.toLowerCase().trim();
   const hasLockCue =
     /\b(lock\s*pin|pin\s*lock|screen\s*lock|phone\s*lock|unlock\s*pin|password|passcode)\b/i.test(lower) ||
-    (/\block\b/.test(lower) && /\b(set|save|remember|hai|is)\b/.test(lower)) ||
-    /फोन\s*का\s*लॉक|लॉक\s*पिन/.test(command);
+    (/\block\b/.test(lower) && /\b(set|save|remember|hai|is|my|mera)\b/.test(lower)) ||
+    /फोन\s*का\s*लॉक|मेरा\s*लॉक|लॉक\s*पिन|मेरा\s*पिन|(?:लॉक|पिन).*?\b\d{4,12}\b|\b\d{4,12}\b.*?(?:लॉक|पिन)/.test(command);
   if (!hasLockCue) return null;
   const digits = command.match(/\b(\d{4,12})\b/);
   return digits ? digits[1] : null;
@@ -564,8 +566,8 @@ function isUnlockPhoneCommandClient(command: string): boolean {
   const lower = command.toLowerCase().trim();
   if (/\b(setting|settings|battery|wifi|whatsapp|instagram|spotify)\b/.test(lower)) return false;
   return (
-    /\b(unlock\s+(?:the\s+|my\s+)?(?:phone|screen|device)|open\s+(?:the\s+|my\s+)?(?:phone\s+)?lock|lock\s+khol\s*(?:do|de|na)?|phone\s+ka\s+lock\s+khol\s*(?:do|de)?|lock\s+open\s+kar\s*(?:do|o)?)\b/i.test(lower) ||
-    /लॉक\s*खोल\s*(?:दो|दे|ना)?|फोन\s*अनलॉक/.test(command)
+    /\b(unlock\s+(?:the\s+|my\s+)?(?:phone|screen|device|mobile)?|open\s+(?:the\s+|my\s+)?(?:phone\s+)?lock|lock\s+khol\s*(?:do|de|na)?|phone\s+(?:ka\s+lock\s+)?khol\s*(?:do|de|na)?|lock\s+open\s+kar\s*(?:do|o)?)\b/i.test(lower) ||
+    /लॉक\s*खोल\s*(?:दो|दे|ना)?|फोन\s*(?:का\s*लॉक\s*)?खोल\s*(?:दो|दे|ना)?|फोन\s*अनलॉक|अनलॉक\s*करो/.test(command)
   );
 }
 
@@ -682,10 +684,11 @@ export function parseCommandLocallyClient(
     lower.includes('whatsap') ||
     /व्हाट्सएप|वॉट्सएप|वाट्सएप/.test(command) ||
     lower.includes('message') ||
+    /\bmsg\b/.test(lower) ||
     lower.includes('text') ||
     lower.includes('bhej') ||
     lower.includes('sandesh') ||
-    /मैसेज|संदेश|भेजो|भेज\s*दो/.test(command);
+    /मैसेज|संदेश|भेजो|भेज\s*दो|लिखो/.test(command);
 
   const lockPinToSave = extractLockPinSetupClient(command);
   const wantsPhoneUnlock = isUnlockPhoneCommandClient(command);
