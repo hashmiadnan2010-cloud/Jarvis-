@@ -359,28 +359,35 @@ const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   soundEffects: true,
   autoOpenWhatsApp: true,
   backgroundMode: true,
-  alwaysOnWakeWord: true,
+  alwaysOnWakeWord: false,
   personalityMode: 'balanced',
   language: 'English',
   languageCode: 'en-US',
 };
 
 export default function App() {
-  // Voice Settings & State (persisted in localStorage, always-on standby enabled)
+  // Voice Settings & State (persisted in localStorage, cool standby enabled by default)
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettings>(() => {
     try {
       const saved = localStorage.getItem('jarvis_voice_settings');
       if (saved) {
         const parsed = JSON.parse(saved);
+        const migratedStandby = localStorage.getItem('jarvis_standby_v2') === '1';
+        let alwaysOnPref = typeof parsed.alwaysOnWakeWord === 'boolean' ? parsed.alwaysOnWakeWord : false;
+        if (!migratedStandby) {
+          alwaysOnPref = false;
+          localStorage.setItem('jarvis_standby_v2', '1');
+        }
         return {
           ...DEFAULT_VOICE_SETTINGS,
           ...parsed,
           continuousListening: true,
-          alwaysOnWakeWord: true,
+          alwaysOnWakeWord: alwaysOnPref,
           language: parsed.language || 'English',
           languageCode: parsed.languageCode || 'en-US',
         };
       }
+      localStorage.setItem('jarvis_standby_v2', '1');
     } catch {}
     return DEFAULT_VOICE_SETTINGS;
   });
@@ -642,7 +649,7 @@ export default function App() {
 
   useEffect(() => {
     const bgEnabled = Boolean(voiceSettings.backgroundMode ?? true);
-    const alwaysOnEnabled = Boolean(voiceSettings.alwaysOnWakeWord ?? true);
+    const alwaysOnEnabled = Boolean(voiceSettings.alwaysOnWakeWord ?? false);
     toggleBackgroundKeepAlive(bgEnabled);
     syncAssistantNativeConfig(
       voiceSettings.wakeWord,
@@ -651,6 +658,18 @@ export default function App() {
       alwaysOnEnabled
     );
     jarvisSpeech.setRecognitionLanguage(voiceSettings.languageCode || 'en-US');
+
+    const handleNativeAlwaysOnToggle = (ev: Event) => {
+      const detail = (ev as CustomEvent).detail || {};
+      if (typeof detail.enabled === 'boolean') {
+        setVoiceSettings((prev) =>
+          prev.alwaysOnWakeWord === detail.enabled
+            ? prev
+            : { ...prev, alwaysOnWakeWord: detail.enabled }
+        );
+      }
+    };
+    window.addEventListener('jarvis-always-on-changed', handleNativeAlwaysOnToggle);
 
     const stripIncomingWake = (raw: string): string => {
       const trimmed = raw.trim();
@@ -662,7 +681,7 @@ export default function App() {
         .trim() || 'Jarvis';
       const escapedWake = normalizedWake.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const wakePattern = new RegExp(
-        `^(?:hey|hay|he|ey|a|ok|okay|hi|hello|yo|हे|ऐ|अरे|ओ|सुनो)?[,\\s:-]*(?:${escapedWake}|jarvis|jarvish|jarvas|jarvice|jarves|jarviz|javis|jervis|charvis|jarwis|जार्विस|जर्विस|जरविस|जार्विश)[,\\s:-]*`,
+        `^(?:hey|hay|he|ey|a|ok|okay|hi|hello|yo|हे|ऐ|अरे|ओ|सुनो)?[,\\s:-]*(?:${escapedWake}|jarvis|jarvish|jarvesh|jarvas|jarvice|jarves|jarviz|javis|jervis|charvis|jarwis|garvis|darvis|tarvis|harvis|parvis|yarvis|marvis|sarvis|chavis|jar[\\s-]+vs|service|jar|javed|george|जार्विस|जारविस|जारवीस|जर्विस|जरविस|जरवीस|जार्विश|जारवेश|जॉर्विस|सर्विस|जॉर्ज)[,\\s:-]*`,
         'i'
       );
       let out = trimmed;
@@ -715,6 +734,7 @@ export default function App() {
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('jarvis-always-on-changed', handleNativeAlwaysOnToggle);
     };
   }, [
     voiceSettings.backgroundMode,
@@ -1041,9 +1061,9 @@ export default function App() {
             quickFollowUps: ['What time is it?', 'Play song', 'Call Mom'],
           };
         } else {
-          // Race server API (strict 700ms on APK) + local live knowledge in parallel for fast, accurate answers
+          // Race server API (strict 500ms on APK) + local live knowledge in parallel for fast, accurate answers
           const candidateBases = getJarvisApiBaseUrls();
-          const fetchTimeoutMs = isAndroidNativeApp() ? 700 : 5000;
+          const fetchTimeoutMs = isAndroidNativeApp() ? 500 : 4000;
           const livePromise = resolveLiveKnowledgeAnswer(commandText, activeLangCode, liveDeviceContext.userName);
           const apiPromise = (async () => {
             for (const apiBase of candidateBases) {
@@ -1554,7 +1574,7 @@ export default function App() {
         } else {
           const escapedWake = normalizedWakeLabel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
           const wakePattern = new RegExp(
-            `^(?:hey|hay|he|ey|a|ok|okay|hi|hello|yo|हे|ऐ|अरे|ओ|सुनो)?[,\\s:-]*(?:${escapedWake}|jarvis|jarvish|jarvas|jarvice|jarves|jarviz|javis|jervis|charvis|jarwis|जार्विस|जर्विस|जरविस|जार्विश)[,\\s:-]*`,
+            `^(?:hey|hay|he|ey|a|ok|okay|hi|hello|yo|हे|ऐ|अरे|ओ|सुनो)?[,\\s:-]*(?:${escapedWake}|jarvis|jarvish|jarvesh|jarvas|jarvice|jarves|jarviz|javis|jervis|charvis|jarwis|garvis|darvis|tarvis|harvis|parvis|yarvis|marvis|sarvis|chavis|jar[\\s-]+vs|service|jar|javed|george|जार्विस|जारविस|जारवीस|जर्विस|जरविस|जरवीस|जार्विश|जारवेश|जॉर्विस|सर्विस|जॉर्ज)[,\\s:-]*`,
             'i'
           );
           for (let i = 0; i < 4; i++) {
@@ -1922,18 +1942,18 @@ export default function App() {
               setIsSettingsOpen(true);
             }}
             className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-mono font-bold transition-all cursor-pointer ${
-              voiceSettings.backgroundMode && (voiceSettings.alwaysOnWakeWord ?? true)
+              voiceSettings.backgroundMode
                 ? 'border-emerald-500/50 bg-emerald-950/60 text-emerald-300 hover:bg-emerald-900/50'
                 : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
             }`}
-            title="Configure Always-On Background Wake-Up (like Google Assistant) & Default Assistant permissions"
+            title="Configure Standby & Background Wake-Up permissions"
           >
             <Radio className="w-3.5 h-3.5" />
             <span className="hidden xl:inline">
-              {voiceSettings.backgroundMode && (voiceSettings.alwaysOnWakeWord ?? true)
-                ? 'ALWAYS-ON BG'
+              {voiceSettings.backgroundMode && voiceSettings.alwaysOnWakeWord
+                ? 'ALWAYS-ON MIC'
                 : voiceSettings.backgroundMode
-                ? 'BG ACTIVE'
+                ? 'COOL STANDBY'
                 : 'BG OFF'}
             </span>
           </button>

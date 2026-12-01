@@ -56,7 +56,7 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
   const [autoOpenWhatsApp, setAutoOpenWhatsApp] = useState(settings.autoOpenWhatsApp);
   const [soundEffects, setSoundEffects] = useState(settings.soundEffects);
   const [backgroundMode, setBackgroundMode] = useState(settings.backgroundMode ?? true);
-  const [alwaysOnWakeWord, setAlwaysOnWakeWord] = useState(settings.alwaysOnWakeWord ?? true);
+  const [alwaysOnWakeWord, setAlwaysOnWakeWord] = useState(settings.alwaysOnWakeWord ?? false);
   const [personalityMode, setPersonalityMode] = useState<PersonalityMode>(settings.personalityMode || 'balanced');
   const [language, setLanguage] = useState<string>(settings.language || 'English');
   const [languageCode, setLanguageCode] = useState<string>(settings.languageCode || 'en-US');
@@ -79,7 +79,7 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
       setAutoOpenWhatsApp(settings.autoOpenWhatsApp);
       setSoundEffects(settings.soundEffects);
       setBackgroundMode(settings.backgroundMode ?? true);
-      setAlwaysOnWakeWord(settings.alwaysOnWakeWord ?? true);
+      setAlwaysOnWakeWord(settings.alwaysOnWakeWord ?? false);
       setPersonalityMode(settings.personalityMode || 'balanced');
       setLanguage(settings.language || 'English');
       setLanguageCode(settings.languageCode || 'en-US');
@@ -357,10 +357,10 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
               <div>
                 <div className="text-xs font-orbitron font-bold text-emerald-300 flex items-center gap-1.5">
                   <Smartphone className="w-4 h-4 text-emerald-400" />
-                  ALWAYS-ON BACKGROUND WAKE-UP (LIKE GOOGLE ASSISTANT)
+                  ALWAYS-ON BACKGROUND HOTWORD MIC (OPTIONAL)
                 </div>
                 <p className="text-[11px] text-slate-300 mt-0.5">
-                  Say "Hey {wakeWord || 'Jarvis'}" from your Home screen or inside any app to automatically pop open JARVIS without opening the app first.
+                  When OFF (Recommended Cool Standby), the corner green mic dot stays completely OFF outside JARVIS — tap "Wake JARVIS" in notifications anytime. When ON, JARVIS listens for "Hey {wakeWord || 'Jarvis'}" while idle and automatically pauses during YouTube, Instagram Reels, Spotify, songs, calls &amp; screen-off.
                 </p>
               </div>
               <input

@@ -92,7 +92,8 @@ export function isHighConfidenceFastAction(command: string, parsedLocal: { inten
   if (intent === 'GENERAL_CONVERSATION') {
     return (
       isDirectClockQuery(command) ||
-      /\b(?:what(?:'s| is)\s+(?:my|your)\s+name|who\s+am\s+i|mera\s+naam\s+kya|tumhara\s+naam\s+kya)\b/i.test(lower)
+      /\b(?:what(?:'s| is)\s+(?:my|your)\s+name|who\s+am\s+i|who\s+are\s+you|mera\s+naam\s+kya|tumhara\s+naam\s+kya|aapka\s+naam\s+kya|how\s+are\s+you|kaise\s+ho|kya\s+haal)\b/i.test(lower) ||
+      /^(?:hi+|hello+|hey+|namaste|good\s+(?:morning|afternoon|evening|night)|thanks?|thank\s+you|shukriya|dhanyavaad|नमस्ते|हेलो|हाय)[!.\s]*$/i.test(lower)
     );
   }
   return false;
@@ -1153,11 +1154,19 @@ export function parseCommandLocallyClient(
           : englishActionSummary;
       }
     } else if (
-      /\b(?:what(?:'s| is)\s+your\s+name|tumhara\s+naam\s+kya|aapka\s+naam\s+kya)\b/i.test(lower) ||
-      /तुम्हारा\s*नाम\s*क्या\s*है|आपका\s*नाम\s*क्या\s*है/.test(command)
+      /\b(?:what(?:'s| is)\s+your\s+name|who\s+are\s+you|tumhara\s+naam\s+kya|aapka\s+naam\s+kya|aap\s+kaun\s+ho)\b/i.test(lower) ||
+      /तुम्हारा\s*नाम\s*क्या\s*है|आपका\s*नाम\s*क्या\s*है|आप\s*कौन\s*हैं/.test(command)
     ) {
       englishActionSummary = 'I am J.A.R.V.I.S., your personal AI assistant.';
       hindiVoiceReply = isHindiMode ? 'मेरा नाम जार्विस है, आपका पर्सनल एआई असिस्टेंट।' : englishActionSummary;
+    } else if (/^(?:hi+|hello+|hey+|namaste|good\s+(?:morning|afternoon|evening|night)|thanks?|thank\s+you|shukriya|dhanyavaad|नमस्ते|हेलो|हाय)[!.\s]*$/i.test(lower)) {
+      if (/\b(?:thank|thanks|shukriya|dhanyavaad)\b/i.test(lower)) {
+        englishActionSummary = isFriendTone ? "Anytime buddy! Always here for you." : 'You are welcome, sir.';
+        hindiVoiceReply = isHindiMode ? 'जी सर, आपकी सेवा में हमेशा तैयार हूँ।' : englishActionSummary;
+      } else {
+        englishActionSummary = isFriendTone ? "Hey buddy! What can I do for you?" : 'Hello sir, how can I help you?';
+        hindiVoiceReply = isHindiMode ? 'नमस्ते सर, बताइए क्या मदद करूँ?' : englishActionSummary;
+      }
     } else {
       englishActionSummary = isFriendTone
         ? `Hey buddy, I heard "${command}"! Offline local mode is active right now—full answers resume when online.`

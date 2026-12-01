@@ -40,6 +40,7 @@ export class JarvisSpeechEngine {
   private recognitionLang: string = 'en-IN';
   private lastSpokenTextLower: string = '';
   private lastTtsEndAt: number = 0;
+  private isWakeAckSpeaking: boolean = false;
   private activeTtsCallbacks: { onEnd?: () => void } = {};
 
   constructor() {
@@ -116,8 +117,8 @@ export class JarvisSpeechEngine {
     const escapedWake = normalizedWake.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const customPattern = new RegExp(`\\b(?:(?:hey|hay|he|ey|a|ok|okay|hi|hello|yo)[,\\s]+)?${escapedWake}\\b`, 'i');
     const jarvisAnyPattern =
-      /\b(?:(?:hey|hay|he|ey|a|ok|okay|hi|hello|yo)[,\s]+)?(?:jarvis|jarvish|jarvesh|jarvis's|jarvas|jarvice|jarves|jarviz|jarvis+|javis|jervis|charvis|jarwis|jarvisss|garvis|darvis|जार्विस|जर्विस|जरविस|जार्विश)\b|\b(?:hey|hay|he|ey|a|ok|hi)[,\s]+(?:service|sarvis)\b/i;
-    const hindiWakePattern = /(?:हे|है|ये|ऐ|अरे|ओ|सुनो)?[\s,]*(?:जार्विस|जारविस|जारवीस|जर्विस|जरविस|जरवीस|जार्विश|जारविस)|(?:हे|है|ये|ऐ)[\s,]+सर्विस/i;
+      /\b(?:(?:hey|hay|he|ey|a|ok|okay|hi|hello|yo)[,\s]+)?(?:jarvis|jarvish|jarvesh|jarvis's|jarvas|jarvice|jarves|jarviz|jarvis+|javis|jervis|charvis|jarwis|jarvisss|garvis|darvis|tarvis|harvis|parvis|yarvis|marvis|sarvis|chavis|jar[\s-]+vs|जार्विस|जर्विस|जरविस|जार्विश|जारवेश|जॉर्विस)\b|\b(?:hey|hay|he|ey|a|ok|okay|hi)[,\s]+(?:service|jar|javed|george)\b/i;
+    const hindiWakePattern = /(?:हे|है|हैं|ये|ऐ|अरे|ओ|सुनो)?[\s,]*(?:जार्विस|जारविस|जारवीस|जर्विस|जरविस|जरवीस|जार्विश|जारवेश|जॉर्विस)|(?:हे|है|हैं|ये|ऐ)[\s,]+(?:सर्विस|जॉर्ज)/i;
     return (
       customPattern.test(lower) ||
       jarvisAnyPattern.test(lower) ||
@@ -133,7 +134,7 @@ export class JarvisSpeechEngine {
     const normalizedWake = this.getNormalizedWakeBase();
     const escapedWake = normalizedWake.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const singleWakeRe = new RegExp(
-      `^(?:hey|hay|he|ey|a|ok|okay|hi|hello|yo|हे|है|ये|ऐ|अरे|ओ|सुनो)?[,\\s:-]*(?:${escapedWake}|jarvis|jarvish|jarvesh|jarvis's|jarvas|jarvice|jarves|jarviz|javis|jervis|charvis|jarwis|garvis|darvis|service|sarvis|जार्विस|जारविस|जारवीस|जर्विस|जरविस|जरवीस|जार्विश|सर्विस)[,\\s:-]*`,
+      `^(?:hey|hay|he|ey|a|ok|okay|hi|hello|yo|हे|है|हैं|ये|ऐ|अरे|ओ|सुनो)?[,\\s:-]*(?:${escapedWake}|jarvis|jarvish|jarvesh|jarvis's|jarvas|jarvice|jarves|jarviz|javis|jervis|charvis|jarwis|garvis|darvis|tarvis|harvis|parvis|yarvis|marvis|sarvis|chavis|jar[\\s-]+vs|service|jar|javed|george|जार्विस|जारविस|जारवीस|जर्विस|जरविस|जरवीस|जार्विश|जारवेश|जॉर्विस|सर्विस|जॉर्ज)[,\\s:-]*`,
       'i'
     );
     // Strip repeated wake words (e.g. "Jarvis, Jarvis, Jarvis call mom" -> "call mom")
@@ -162,6 +163,14 @@ export class JarvisSpeechEngine {
         if (this.isSpeaking) {
           if (this.isBargeInStopPhrase(transcript)) {
             this.stopSpeaking();
+            return;
+          }
+          if (this.isWakeAckSpeaking) {
+            const tLow = transcript.toLowerCase();
+            if (tLow.length >= 2 && (!this.lastSpokenTextLower || !this.lastSpokenTextLower.includes(tLow))) {
+              this.stopSpeaking();
+              this.processRecognizedText(isFinal ? transcript : '', isFinal ? '' : transcript);
+            }
             return;
           }
           if (this.matchesStrictWakePhrase(transcript)) {
@@ -200,6 +209,7 @@ export class JarvisSpeechEngine {
       clearTimeout(this.interimCommitTimer);
       clearTimeout(this.wakeAckTimer);
       this.isSpeaking = false;
+      this.isWakeAckSpeaking = false;
       this.lastTtsEndAt = Date.now();
       this.lastProcessedTranscript = '';
       this.lastProcessedTime = 0;
@@ -218,6 +228,7 @@ export class JarvisSpeechEngine {
       } else if (detail.state === 'end') {
         clearTimeout(this.speechFallbackTimer);
         this.isSpeaking = false;
+        this.isWakeAckSpeaking = false;
         this.lastTtsEndAt = Date.now();
         this.lastProcessedTranscript = '';
         this.lastProcessedTime = 0;
@@ -238,7 +249,7 @@ export class JarvisSpeechEngine {
     const now = Date.now();
     const norm = text.toLowerCase().replace(/\s+/g, ' ');
     const prevNorm = this.lastProcessedTranscript.toLowerCase().replace(/\s+/g, ' ');
-    if (norm === prevNorm && now - this.lastProcessedTime < 1200) {
+    if (norm === prevNorm && now - this.lastProcessedTime < 950) {
       return;
     }
     this.lastProcessedTranscript = text;
@@ -318,7 +329,11 @@ export class JarvisSpeechEngine {
     }
     const sinceTtsEnd = Date.now() - this.lastTtsEndAt;
     if (this.lastTtsEndAt > 0 && sinceTtsEnd < 1800 && this.lastSpokenTextLower) {
-      if (this.lastSpokenTextLower.includes(lower) && !this.isBargeInStopPhrase(candidate)) {
+      if (
+        this.lastSpokenTextLower.includes(lower) &&
+        !this.isBargeInStopPhrase(candidate) &&
+        !this.matchesStrictWakePhrase(candidate)
+      ) {
         return true;
       }
     }
@@ -345,7 +360,7 @@ export class JarvisSpeechEngine {
         return;
       }
 
-      // Wait calmly so trailing commands are never interrupted mid-sentence by "Yes sir!"
+      // Snappy wake ack + fast command commit
       const stripped = this.stripWakePrefix(interimTranscript);
       clearTimeout(this.interimCommitTimer);
       clearTimeout(this.wakeAckTimer);
@@ -354,16 +369,16 @@ export class JarvisSpeechEngine {
           if (!this.isSpeaking) {
             this.emitCommandDeduped(interimTranscript, true);
           }
-        }, 1250);
+        }, 160);
       } else {
         const isDictation = /\b(?:send|whatsapp|message|msg|text|that|saying|ki)\b|व्हाट्सएप|मैसेज|संदेश|भेजो/i.test(stripped);
         const waitMs = this.isIncompleteTrailingPhrase(stripped)
-          ? 3600
+          ? 900
           : isDictation
-          ? 3200
-          : 2900;
+          ? 850
+          : 550;
         this.interimCommitTimer = setTimeout(() => {
-          if (!this.isSpeaking) {
+          if (!this.isSpeaking || this.isWakeAckSpeaking) {
             this.emitCommandDeduped(interimTranscript, true);
           }
         }, waitMs);
@@ -377,12 +392,12 @@ export class JarvisSpeechEngine {
             interimTranscript
           );
           const waitMs = this.isIncompleteTrailingPhrase(interimTranscript)
-            ? 3600
+            ? 900
             : isDictation
-            ? 3200
-            : 2900;
+            ? 850
+            : 550;
           this.interimCommitTimer = setTimeout(() => {
-            if (!this.isSpeaking && this.isCommandWindowOpen()) {
+            if ((!this.isSpeaking || this.isWakeAckSpeaking) && this.isCommandWindowOpen()) {
               this.emitCommandDeduped(interimTranscript, false);
             }
           }, waitMs);
@@ -540,6 +555,14 @@ export class JarvisSpeechEngine {
           if (combined) {
             if (this.isBargeInStopPhrase(combined)) {
               this.stopSpeaking();
+              return;
+            }
+            if (this.isWakeAckSpeaking) {
+              const tLow = combined.toLowerCase();
+              if (tLow.length >= 2 && (!this.lastSpokenTextLower || !this.lastSpokenTextLower.includes(tLow))) {
+                this.stopSpeaking();
+                this.processRecognizedText(finalTranscript, interimTranscript);
+              }
               return;
             }
             if (this.matchesStrictWakePhrase(combined)) {
@@ -701,7 +724,9 @@ export class JarvisSpeechEngine {
     const langPrefix = langCode.split('-')[0].toLowerCase();
     const rate = options.rate || 0.95;
     const pitch = options.pitch || 0.98;
+    const isWakeAck = /^(?:yes[\s,]*sir!?|जी\s*सर!?)$/i.test(text.trim());
     this.lastSpokenTextLower = text.toLowerCase().trim();
+    this.isWakeAckSpeaking = isWakeAck;
 
     // Use native Android TTS when running inside APK
     if (window.JarvisAndroid?.speakNativeText || window.JarvisAndroid?.speakNativeHindi) {
@@ -720,6 +745,7 @@ export class JarvisSpeechEngine {
           this.speechFallbackTimer = setTimeout(() => {
             if (this.isSpeaking) {
               this.isSpeaking = false;
+              this.isWakeAckSpeaking = false;
               this.lastProcessedTranscript = '';
               this.lastProcessedTime = 0;
               window.JarvisAndroid?.setTtsSpeakingState?.(false);
@@ -730,10 +756,11 @@ export class JarvisSpeechEngine {
                 window.JarvisAndroid?.startNativeListening?.();
               }
             }
-          }, Math.max(850, Math.min(35000, text.length * 120)));
+          }, Math.max(550, Math.min(35000, text.length * 105)));
           return;
         }
       } catch {
+        this.isWakeAckSpeaking = false;
         window.JarvisAndroid?.setTtsSpeakingState?.(false);
         // Fallback to Web speechSynthesis below
       }
@@ -805,6 +832,7 @@ export class JarvisSpeechEngine {
       finished = true;
       clearTimeout(this.speechFallbackTimer);
       this.isSpeaking = false;
+      this.isWakeAckSpeaking = false;
       this.lastProcessedTranscript = '';
       this.lastProcessedTime = 0;
       this.onSpeechEnd?.();
@@ -815,7 +843,7 @@ export class JarvisSpeechEngine {
       }
 
       if (this.isListeningDesired && !this.useNativeAndroidSpeech) {
-        this.ensureRecognitionRestart(25, 0);
+        this.ensureRecognitionRestart(20, 0);
       }
     };
 
@@ -825,7 +853,7 @@ export class JarvisSpeechEngine {
       finishSpeaking();
     };
 
-    this.speechFallbackTimer = setTimeout(finishSpeaking, Math.max(900, Math.min(35000, text.length * 120)));
+    this.speechFallbackTimer = setTimeout(finishSpeaking, Math.max(600, Math.min(35000, text.length * 105)));
     window.speechSynthesis.speak(utterance);
   }
 
@@ -854,6 +882,7 @@ export class JarvisSpeechEngine {
       window.speechSynthesis.cancel();
     }
     this.isSpeaking = false;
+    this.isWakeAckSpeaking = false;
     this.lastTtsEndAt = Date.now();
     this.activeTtsCallbacks = {};
     this.onSpeechEnd?.();
