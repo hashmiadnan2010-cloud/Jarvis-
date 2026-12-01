@@ -945,13 +945,21 @@ export default function App() {
   );
 
   const isProcessingRef = useRef<boolean>(false);
+  const isCancellingRef = useRef<boolean>(false);
   const commandGenRef = useRef<number>(0);
   const activeFetchControllerRef = useRef<AbortController | null>(null);
   const standbyDelayTimerRef = useRef<number | null>(null);
+  const lastDispatchedActionRef = useRef<{ sig: string; at: number }>({ sig: '', at: 0 });
   const commandLogsRef = useRef<CommandLog[]>(commandLogs);
   commandLogsRef.current = commandLogs;
 
-  const cancelAllActiveExecution = useCallback(() => {
+  const cancelAllActiveExecution = useCallback((fromNative: boolean = false) => {
+    if (isCancellingRef.current) return;
+    isCancellingRef.current = true;
+    window.setTimeout(() => {
+      isCancellingRef.current = false;
+    }, 150);
+
     commandGenRef.current += 1;
     try {
       activeFetchControllerRef.current?.abort();
@@ -961,8 +969,10 @@ export default function App() {
       window.clearTimeout(standbyDelayTimerRef.current);
       standbyDelayTimerRef.current = null;
     }
-    jarvisSpeech.stopSpeaking();
-    cancelAllNativeTasks();
+    jarvisSpeech.stopSpeaking(fromNative);
+    if (!fromNative) {
+      cancelAllNativeTasks();
+    }
     isProcessingRef.current = false;
     setIsSpeaking(false);
     setIsProcessing(false);
@@ -1284,6 +1294,13 @@ export default function App() {
           const phoneToCall =
             actionPayload.recipientPhone || (!isPlaceholderContact ? matchedContact?.phone : '') || '';
           const displayName = matchedContact?.name || matchedContact?.relation || target;
+          const sig = `CALL:${displayName.toLowerCase()}:${phoneToCall}`;
+          const nowMs = Date.now();
+          if (lastDispatchedActionRef.current.sig === sig && nowMs - lastDispatchedActionRef.current.at < 6000) {
+            return;
+          }
+          lastDispatchedActionRef.current = { sig, at: nowMs };
+          jarvisSpeech.closeCommandWindow();
           const callRes = handleMakePhoneCall(phoneToCall, displayName);
           if (callRes === 'no_number') {
             const msgNoNum =
@@ -1302,6 +1319,13 @@ export default function App() {
             actionPayload.recipientPhone || (!isPlaceholderContact ? matchedContact?.phone : '') || '';
           const displayName = matchedContact?.name || matchedContact?.relation || target;
           const messageBody = actionPayload.message || 'Hello!';
+          const sig = `WA:${displayName.toLowerCase()}:${phoneToMsg}:${messageBody.toLowerCase()}`;
+          const nowMs = Date.now();
+          if (lastDispatchedActionRef.current.sig === sig && nowMs - lastDispatchedActionRef.current.at < 6000) {
+            return;
+          }
+          lastDispatchedActionRef.current = { sig, at: nowMs };
+          jarvisSpeech.closeCommandWindow();
 
           setWhatsAppDraft({
             recipientName: displayName,
@@ -1322,6 +1346,13 @@ export default function App() {
         } else if (intent === 'INSTAGRAM_SEND') {
           const igRecipient = String(actionPayload.target || '').trim();
           const igMessage = String(actionPayload.message || 'Hello!').trim();
+          const sig = `IG:${igRecipient.toLowerCase()}:${igMessage.toLowerCase()}`;
+          const nowMs = Date.now();
+          if (lastDispatchedActionRef.current.sig === sig && nowMs - lastDispatchedActionRef.current.at < 6000) {
+            return;
+          }
+          lastDispatchedActionRef.current = { sig, at: nowMs };
+          jarvisSpeech.closeCommandWindow();
           const igRes = dispatchNativeInstagram(igRecipient, igMessage);
           setTerminalLogs((prev) => [
             {
@@ -1336,6 +1367,7 @@ export default function App() {
         } else if (intent === 'PLAY_MUSIC') {
           const mediaAct = (actionPayload.mediaAction || 'play') as 'play' | 'pause' | 'next' | 'previous';
           const songQuery = String(actionPayload.searchQuery || '').trim();
+          jarvisSpeech.closeCommandWindow();
           const musicRes = controlNativeMusicPlayback(mediaAct, songQuery);
           setTerminalLogs((prev) => [
             {
@@ -1350,6 +1382,7 @@ export default function App() {
         } else if (intent === 'SEARCH_WEB') {
           const searchAppId = String(actionPayload.appId || 'youtube').toLowerCase();
           const searchQuery = String(actionPayload.searchQuery || clean).trim();
+          jarvisSpeech.closeCommandWindow();
           searchInsidePhoneApp(searchAppId, searchQuery);
           setTerminalLogs((prev) => [
             {
@@ -1398,6 +1431,7 @@ export default function App() {
           requestAccessibilityAutoSendPermission();
           setHudStatus('Opening Accessibility Settings for Auto-Send...');
         } else if (intent === 'UNLOCK_PHONE') {
+          jarvisSpeech.closeCommandWindow();
           const unlockRes = unlockDeviceScreen();
           if (unlockRes === 'no_pin_set') {
             const msgNoPin =
@@ -1407,6 +1441,9 @@ export default function App() {
             setLatestEnglishAction('Lock PIN not set yet. Open Voice & Automation Settings to save PIN.');
             setLatestHindiVoice(msgNoPin);
             speakHindiVoice(msgNoPin);
+          } else if (unlockRes === 'needs_owner_voice_auth') {
+            setHudStatus('Verifying Owner Voice...');
+            setLatestEnglishAction('Listening for enrolled Owner Voice to authorize phone unlock...');
           } else {
             setHudStatus('Phone Unlock Triggered');
           }
@@ -1428,6 +1465,7 @@ export default function App() {
           if (query.toLowerCase() === 'jarvis') {
             setActiveTab('hud');
           } else {
+            jarvisSpeech.closeCommandWindow();
             const normHint = query.toLowerCase().replace(/[^a-z0-9]/g, '');
             const matchApp = apps.find(
               (a) =>
@@ -1562,7 +1600,7 @@ export default function App() {
         setIsListening(listening);
       },
       onBargeStop: () => {
-        cancelAllRef.current();
+        cancelAllRef.current(true);
       },
     });
 
@@ -1903,7 +1941,7 @@ export default function App() {
           {/* Instant Stop Speaking / Cancel Task Button (visible when speaking or running) */}
           {(isSpeaking || isProcessing) && (
             <button
-              onClick={cancelAllActiveExecution}
+              onClick={() => cancelAllActiveExecution(false)}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-400 bg-red-500/20 hover:bg-red-500/35 text-red-200 text-xs font-mono font-bold transition-all cursor-pointer"
               title="Stop speaking & cancel active task"
             >
@@ -1917,7 +1955,7 @@ export default function App() {
             onClick={toggleListening}
             className={`flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-mono font-bold transition-all ${
               isListening
-                ? 'border-cyan-400 bg-cyan-950/80 text-cyan-300 shadow-[0_0_15px_rgba(0,240,255,0.3)] animate-pulse'
+                ? 'border-cyan-400 bg-cyan-950/80 text-cyan-300 shadow-[0_0_15px_rgba(0,240,255,0.3)]'
                 : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
             }`}
             title="Toggle Hands-Free Speech Recognition"
@@ -2260,7 +2298,7 @@ export default function App() {
             onClick={toggleListening}
             className={`p-3 rounded-xl border font-bold flex items-center justify-center transition-all ${
               wakeWordDetected
-                ? 'border-amber-400 bg-amber-950/70 text-amber-300 shadow-[0_0_20px_rgba(245,158,11,0.45)] animate-pulse'
+                ? 'border-amber-400 bg-amber-950/70 text-amber-300 shadow-[0_0_20px_rgba(245,158,11,0.45)]'
                 : isListening
                 ? 'border-cyan-800 bg-slate-900 text-cyan-400 hover:border-cyan-500'
                 : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
@@ -2435,39 +2473,6 @@ export default function App() {
           }}
         />
       )}
-      {/* Compact Circular Siri-style Animated Floating JARVIS Mini-Logo Orb at Bottom Center */}
-      <button
-        type="button"
-        onClick={toggleListening}
-        aria-label="Toggle JARVIS voice command"
-        className="fixed bottom-[76px] left-1/2 -translate-x-1/2 z-40 group focus:outline-none cursor-pointer"
-      >
-        <div
-          className={`relative w-14 h-14 rounded-full flex items-center justify-center transition-all duration-300 ${
-            wakeWordDetected || isProcessing || isSpeaking
-              ? 'scale-110 shadow-[0_0_34px_rgba(0,240,255,0.85)]'
-              : 'scale-95 opacity-85 hover:opacity-100 hover:scale-105 shadow-[0_0_20px_rgba(0,240,255,0.45)]'
-          }`}
-        >
-          {/* Outer rotating Siri aurora ring */}
-          <span
-            className={`absolute inset-0 rounded-full p-[2.5px] ${
-              wakeWordDetected || isProcessing || isSpeaking
-                ? 'bg-gradient-to-tr from-cyan-300 via-blue-500 to-violet-500 animate-spin-fast'
-                : 'bg-gradient-to-tr from-cyan-400/70 via-sky-500/60 to-indigo-500/70 animate-spin-slow'
-            }`}
-          />
-          {/* Inner counter-rotating ring */}
-          <span className="absolute inset-[4px] rounded-full border border-cyan-300/60 border-t-transparent animate-spin-reverse-slow" />
-          {/* Core monogram */}
-          <span className="relative w-11 h-11 rounded-full bg-[#030917]/95 flex items-center justify-center border border-cyan-300/40 animate-pulse-glow">
-            <span className="font-orbitron font-extrabold text-base text-cyan-200 drop-shadow-[0_0_8px_rgba(0,240,255,0.95)]">
-              J
-            </span>
-          </span>
-        </div>
-      </button>
-
       {/* Offline Indicator Banner */}
       <OfflineIndicator />
     </div>

@@ -125,25 +125,9 @@ class JarvisAudioSynthesizer {
     osc.stop(now + 0.07);
   }
 
-  // Terminal data typing chirp
+  // Terminal data typing chirp (muted to prevent unwanted repetitive speaker ticks)
   playTerminalTick() {
-    if (!this.enabled) return;
-    const ctx = this.getContext();
-    if (!ctx) return;
-
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(1800 + Math.random() * 600, now);
-    gain.gain.setValueAtTime(0.03, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.03);
-
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.035);
+    // Intentionally silent
   }
 
   // Emergency low power klaxon warning

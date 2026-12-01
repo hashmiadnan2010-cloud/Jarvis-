@@ -32,6 +32,9 @@ interface JarvisAndroidInterface {
   saveDeviceLockPin?: (pin: string) => boolean;
   hasDeviceLockPin?: () => boolean;
   unlockPhoneScreen?: () => string;
+  enrollOwnerVoice?: () => boolean;
+  setOwnerVoiceLockEnabled?: (enabled: boolean) => boolean;
+  clearOwnerVoiceProfile?: () => boolean;
   saveUserName?: (name: string) => boolean;
   getUserName?: () => string;
   openDefaultAssistantSettings?: () => boolean;
@@ -261,6 +264,8 @@ export interface AndroidBackgroundStatus {
   hasDndAccess: boolean;
   canWriteSettings: boolean;
   hasDeviceLockPin: boolean;
+  hasOwnerVoiceProfile: boolean;
+  ownerVoiceLockEnabled: boolean;
 }
 
 let wakeLockSentinel: WakeLockSentinel | null = null;
@@ -282,6 +287,8 @@ export function getAndroidBackgroundStatus(): AndroidBackgroundStatus {
     hasDndAccess: false,
     canWriteSettings: false,
     hasDeviceLockPin: false,
+    hasOwnerVoiceProfile: false,
+    ownerVoiceLockEnabled: false,
   };
   if (typeof window === 'undefined' || !window.JarvisAndroid?.getBackgroundStatus) {
     return fallback;
@@ -301,6 +308,8 @@ export function getAndroidBackgroundStatus(): AndroidBackgroundStatus {
       hasDndAccess: Boolean(parsed.hasDndAccess),
       canWriteSettings: Boolean(parsed.canWriteSettings),
       hasDeviceLockPin: Boolean(parsed.hasDeviceLockPin),
+      hasOwnerVoiceProfile: Boolean(parsed.hasOwnerVoiceProfile),
+      ownerVoiceLockEnabled: Boolean(parsed.ownerVoiceLockEnabled),
     };
   } catch {
     return fallback;
@@ -417,6 +426,33 @@ export function unlockDeviceScreen(): string {
     return String(window.JarvisAndroid.unlockPhoneScreen() || 'error');
   } catch {
     return 'error';
+  }
+}
+
+export function enrollOwnerVoiceProfile(): boolean {
+  if (typeof window === 'undefined' || !window.JarvisAndroid?.enrollOwnerVoice) return false;
+  try {
+    return Boolean(window.JarvisAndroid.enrollOwnerVoice());
+  } catch {
+    return false;
+  }
+}
+
+export function setOwnerVoiceLockEnabled(enabled: boolean): boolean {
+  if (typeof window === 'undefined' || !window.JarvisAndroid?.setOwnerVoiceLockEnabled) return false;
+  try {
+    return Boolean(window.JarvisAndroid.setOwnerVoiceLockEnabled(Boolean(enabled)));
+  } catch {
+    return false;
+  }
+}
+
+export function clearOwnerVoiceProfile(): boolean {
+  if (typeof window === 'undefined' || !window.JarvisAndroid?.clearOwnerVoiceProfile) return false;
+  try {
+    return Boolean(window.JarvisAndroid.clearOwnerVoiceProfile());
+  } catch {
+    return false;
   }
 }
 
@@ -587,6 +623,8 @@ export function searchInsidePhoneApp(appId: string, query: string): boolean {
     fallbackUrl = `https://www.youtube.com/results?search_query=${encoded}`;
   } else if (cleanApp === 'spotify') {
     fallbackUrl = `https://open.spotify.com/search/${encoded}`;
+  } else if (cleanApp === 'instagram' || cleanApp === 'insta' || cleanApp === 'ig') {
+    fallbackUrl = `https://www.instagram.com/explore/search/keyword/?q=${encoded}`;
   } else if (cleanApp === 'maps' || cleanApp === 'googlemaps') {
     fallbackUrl = `https://www.google.com/maps/search/?api=1&query=${encoded}`;
   } else if (cleanApp === 'playstore') {

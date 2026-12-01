@@ -170,6 +170,7 @@ function extractAppSearchServer(command: string): { appId: string; appLabel: str
 
   const hasYouTube = /\b(youtube|yt)\b/i.test(lower) || /यूट्यूब/.test(trimmed);
   const hasSpotify = /\b(spotify)\b/i.test(lower) || /स्पॉटिफाई/.test(trimmed);
+  const hasInstagram = /\b(instagram|insta|ig)\b/i.test(lower) || /इंस्टाग्राम|इंस्टा/.test(trimmed);
   const hasGoogle = /\b(google)\b/i.test(lower) || /गूगल/.test(trimmed);
   const hasChrome = /\b(chrome|browser)\b/i.test(lower);
   const hasMaps = /\b(google\s*maps?|maps?)\b/i.test(lower) || /मैप्स/.test(trimmed);
@@ -177,10 +178,14 @@ function extractAppSearchServer(command: string): { appId: string; appLabel: str
 
   const hasSearchOrPlayCue =
     /\b(search|find|look\s*up|watch|sarch)\b/i.test(lower) ||
-    (!hasSpotify && /\bplay\b/i.test(lower)) ||
+    (!hasSpotify && !hasInstagram && /\bplay\b/i.test(lower)) ||
     /सर्च|खोजो|ढूंढो|दिखाओ/.test(trimmed);
 
-  if (!hasSearchOrPlayCue && !(hasYouTube && /\b(video|song|channel|shorts|vlog)\b/i.test(lower))) {
+  if (
+    !hasSearchOrPlayCue &&
+    !(hasYouTube && /\b(video|song|channel|shorts|vlog)\b/i.test(lower)) &&
+    !(hasInstagram && /\b(reel|reels|profile|account|id|user)\b|रील|रील्स|प्रोफाइल|अकाउंट/i.test(lower))
+  ) {
     return null;
   }
 
@@ -192,6 +197,9 @@ function extractAppSearchServer(command: string): { appId: string; appLabel: str
   } else if (hasSpotify) {
     appId = 'spotify';
     appLabel = 'Spotify';
+  } else if (hasInstagram) {
+    appId = 'instagram';
+    appLabel = 'Instagram';
   } else if (hasMaps) {
     appId = 'maps';
     appLabel = 'Google Maps';
@@ -206,14 +214,14 @@ function extractAppSearchServer(command: string): { appId: string; appLabel: str
   }
 
   let query = trimmed
-    .replace(/^(?:hey|hay|he|ok|hi|hello|हे)[,\s]+(?:jarvis|जार्विस|जर्विस|youtube|yt|यूट्यूब|google|गूगल|spotify|स्पॉटिफाई)[,\s:-]*/i, '')
+    .replace(/^(?:hey|hay|he|ok|hi|hello|हे)[,\s]+(?:jarvis|जार्विस|जर्विस|youtube|yt|यूट्यूब|google|गूगल|spotify|स्पॉटिफाई|instagram|insta|ig|इंस्टाग्राम|इंस्टा)[,\s:-]*/i, '')
     .replace(/^(?:please|kindly)?\s*(?:open|launch|start|kholo)\s+(?:the\s+)?(?:app|application)?\s*(?:and\s+)?/i, '')
-    .replace(/^(?:on|in|pe|par|mein|me|पर|में|पे|ऑन)?\s*(?:youtube|yt|यूट्यूब|google|गूगल|chrome|browser|spotify|स्पॉटिफाई|google\s*maps?|maps?|play\s*store)[,\s:-]*/i, '')
-    .replace(/\s+(?:on|in|pe|par|mein|me|पर|में|पे|ऑन)\s*(?:youtube|yt|यूट्यूब|google|गूगल|chrome|browser|spotify|स्पॉटिफाई|google\s*maps?|maps?|play\s*store)\b.*$/i, '')
+    .replace(/^(?:on|in|pe|par|mein|me|पर|में|पे|ऑन)?\s*(?:youtube|yt|यूट्यूब|google|गूगल|chrome|browser|spotify|स्पॉटिफाई|instagram|insta|ig|इंस्टाग्राम|इंस्टा|google\s*maps?|maps?|play\s*store)[,\s:-]*/i, '')
+    .replace(/\s+(?:on|in|pe|par|mein|me|पर|में|पे|ऑन)\s*(?:youtube|yt|यूट्यूब|google|गूगल|chrome|browser|spotify|स्पॉटिफाई|instagram|insta|ig|इंस्टाग्राम|इंस्टा|google\s*maps?|maps?|play\s*store)\b.*$/i, '')
     .replace(/\b(?:in\s+the\s+background|in\s+background|on\s+background|background\s+mein|background\s+me|background\s+pe|background)\b/gi, ' ')
     .replace(/बैकग्राउंड\s*में|बैकग्राउंड/g, ' ')
-    .replace(/\b(?:youtube|yt|google|chrome|browser|spotify|google\s*maps?|play\s*store)\b/gi, ' ')
-    .replace(/यूट्यूब|गूगल|स्पॉटिफाई|मैप्स|प्ले\s*स्टोर/g, ' ')
+    .replace(/\b(?:youtube|yt|google|chrome|browser|spotify|instagram|insta|ig|google\s*maps?|play\s*store)\b/gi, ' ')
+    .replace(/यूट्यूब|गूगल|स्पॉटिफाई|इंस्टाग्राम|इंस्टा|मैप्स|प्ले\s*स्टोर/g, ' ')
     .replace(/^(?:please|kindly|search|find|look\s*up|watch|play|open|show|karo|sarch)\b[\s,:-]*/i, '')
     .replace(/^(?:सर्च\s*करो|सर्च\s*कर\s*दो|सर्च|खोजो|ढूंढो|चलाओ|दिखाओ|खोलो|करो)(?=\s|$|[,.:-])[\s,:-]*/g, '')
     .replace(/\b(?:search|karo|kar\s*do|chalao|dikhao|please|for\s+me)\b[\s.!?,]*$/i, '')
@@ -636,15 +644,17 @@ function parseCommandLocally(
 
   const lockPinToSave = extractLockPinSetupServer(command);
   const wantsPhoneUnlock = isUnlockPhoneCommandServer(command);
-  const nameSetupMatch =
-    command.match(/\b(?:remember\s+(?:that\s+)?)?(?:my\s+name\s+is|i\s+am|call\s+me|mera\s+naam)\s+([a-zA-Z\u0900-\u097F][a-zA-Z\u0900-\u097F\s'.-]{1,35}?)(?:\s+hai)?[.!?]*$/i) ||
-    command.match(/मेरा\s*नाम\s+([^\s।!?]+(?:\s+[^\s।!?]+)?)\s*(?:है|रखो|याद\s*रखो)?[।.!?]*$/);
+  const hasMessagingOrAppCue = /\b(whatsapp|instagram|insta|spotify|youtube|message|msg|send|call|dial|open|search|bhejo|kholo)\b/i.test(command);
+  const nameSetupMatch = !hasMessagingOrAppCue
+    ? command.match(/^(?:(?:hey|hi|ok|please|remember(?:\s+that)?)[,\s]+)*(?:(?:jarvis|जार्विस)[,\s]+)?(?:my\s+name\s+is|i\s+am|call\s+me|mera\s+naam)\s+([a-zA-Z\u0900-\u097F][a-zA-Z\u0900-\u097F\s'.-]{1,35}?)(?:\s+hai)?[.!?]*$/i) ||
+      command.match(/^(?:मेरा\s*नाम)\s+([^\s।!?]+(?:\s+[^\s।!?]+)?)\s*(?:है|रखो|याद\s*रखो)?[।.!?]*$/)
+    : null;
   const extractedUserNameRaw = nameSetupMatch && nameSetupMatch[1]
     ? nameSetupMatch[1].replace(/\b(?:hai|sir|jarvis|please|now|is)\b/gi, ' ').replace(/\s+/g, ' ').trim()
     : '';
   const userNameToSave =
     extractedUserNameRaw.length >= 2 &&
-    !/^(?:hungry|tired|bored|sad|happy|fine|good|ok|okay|ready|busy|here|asking|telling|batman|iron man|human|boy|girl|kya|what|who)$/i.test(
+    !/^(?:hungry|tired|bored|sad|happy|fine|good|ok|okay|ready|busy|here|asking|telling|coming|going|leaving|late|home|outside|inside|waiting|batman|iron man|human|boy|girl|kya|what|who)$/i.test(
       extractedUserNameRaw
     )
       ? extractedUserNameRaw
@@ -1103,6 +1113,29 @@ function parseCommandLocally(
     ) {
       englishText = 'I am J.A.R.V.I.S., your personal AI assistant.';
       spokenText = isHindiMode ? 'मेरा नाम जार्विस है, आपका पर्सनल एआई असिस्टेंट।' : englishText;
+    } else if (/\b(?:gravitation|gravitational\s+force|universal\s+gravitation)\b/i.test(lower) || /गुरुत्वाकर्षण/.test(command)) {
+      englishText =
+        'Gravitation is the universal force of attraction acting between all objects with mass or energy, keeping planets in orbit and giving objects weight on Earth.';
+      spokenText = isHindiMode
+        ? 'गुरुत्वाकर्षण वह प्राकृतिक आकर्षण बल है जो द्रव्यमान वाले सभी पिंडों के बीच कार्य करता है और ग्रहों को कक्षा में रखता है।'
+        : englishText;
+    } else if (/\bgravity\b/i.test(lower) || /गुरुत्व/.test(command)) {
+      englishText = 'Gravity is the natural force by which a planet or massive body pulls objects toward its center.';
+      spokenText = isHindiMode
+        ? 'गुरुत्व वह प्राकृतिक बल है जिससे पृथ्वी या कोई बड़ा पिंड वस्तुओं को अपने केंद्र की ओर खींचता है।'
+        : englishText;
+    } else if (/\bphotosynthesis\b/i.test(lower) || /प्रकाश\s*संश्लेषण/.test(command)) {
+      englishText =
+        'Photosynthesis is the process by which green plants, algae, and some bacteria convert sunlight, water, and carbon dioxide into glucose and oxygen.';
+      spokenText = isHindiMode
+        ? 'प्रकाश संश्लेषण वह प्रक्रिया है जिससे हरे पौधे सूर्य के प्रकाश, पानी और कार्बन डाइऑक्साइड से भोजन और ऑक्सीजन बनाते हैं।'
+        : englishText;
+    } else if (
+      (/\b(?:prime\s*minister|pm)\b/i.test(lower) || /प्रधानमंत्री/.test(command)) &&
+      !/\b(?:uk|britain|england|canada|pakistan|japan|australia|israel|france|germany|italy|nepal|bangladesh)\b/i.test(lower)
+    ) {
+      englishText = 'The current Prime Minister of India is Narendra Modi (serving since May 2014).';
+      spokenText = isHindiMode ? 'भारत के वर्तमान प्रधानमंत्री नरेंद्र मोदी हैं।' : englishText;
     } else {
       const hasQuotaHit = Object.values(modelCooldownUntil).some((until) => Date.now() < until);
       englishText = hasQuotaHit

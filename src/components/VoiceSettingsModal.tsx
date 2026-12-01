@@ -5,6 +5,8 @@ import { JarvisSpeechEngine, VoiceOption } from '../utils/speech';
 import { jarvisAudio } from '../utils/audioFx';
 import {
   AndroidBackgroundStatus,
+  clearOwnerVoiceProfile,
+  enrollOwnerVoiceProfile,
   getAndroidBackgroundStatus,
   openAndroidDefaultAssistantSettings,
   requestAccessibilityAutoSendPermission,
@@ -14,6 +16,7 @@ import {
   requestUnrestrictedBatteryPermission,
   requestWriteSystemSettingsPermission,
   saveDeviceLockPin,
+  setOwnerVoiceLockEnabled,
 } from '../utils/androidBridge';
 
 interface VoiceSettingsModalProps {
@@ -62,6 +65,10 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
   const [bgStatus, setBgStatus] = useState<AndroidBackgroundStatus>(() => getAndroidBackgroundStatus());
   const [lockPinInput, setLockPinInput] = useState('');
   const [pinSavedMsg, setPinSavedMsg] = useState('');
+  const [voiceAuthState, setVoiceAuthState] = useState<{ status: string; message: string }>({
+    status: 'idle',
+    message: '',
+  });
 
   useEffect(() => {
     if (isOpen) {
@@ -78,17 +85,30 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
       setLanguageCode(settings.languageCode || 'en-US');
       setSelectedVoiceName(settings.preferredHindiVoiceName || '');
       setBgStatus(getAndroidBackgroundStatus());
+      setVoiceAuthState({ status: 'idle', message: '' });
     }
   }, [isOpen, settings]);
 
   useEffect(() => {
     if (!isOpen) return;
     const refreshStatus = () => setBgStatus(getAndroidBackgroundStatus());
+    const handleOwnerVoiceEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent).detail || {};
+      const status = String(detail.status || 'idle');
+      const message = String(detail.message || '');
+      setVoiceAuthState({ status, message });
+      setBgStatus(getAndroidBackgroundStatus());
+      if (status === 'saved') {
+        jarvisAudio.playTaskSuccess();
+      }
+    };
     window.addEventListener('focus', refreshStatus);
     document.addEventListener('visibilitychange', refreshStatus);
+    window.addEventListener('jarvis-owner-voice', handleOwnerVoiceEvent);
     return () => {
       window.removeEventListener('focus', refreshStatus);
       document.removeEventListener('visibilitychange', refreshStatus);
+      window.removeEventListener('jarvis-owner-voice', handleOwnerVoiceEvent);
     };
   }, [isOpen]);
 
@@ -590,6 +610,104 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
                 </button>
               </div>
               {pinSavedMsg && <div className="text-[10px] font-mono text-emerald-300">{pinSavedMsg}</div>}
+            </div>
+
+            {/* Owner Voice Recognition Lock Security */}
+            <div className="p-3 rounded-lg border border-emerald-500/30 bg-black/50 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold font-mono text-emerald-300 flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                  OWNER VOICE RECOGNITION (VOICE UNLOCK)
+                </span>
+                <span
+                  className={`text-[9px] font-mono px-1.5 py-0.5 rounded ${
+                    bgStatus.hasOwnerVoiceProfile
+                      ? 'bg-emerald-950/80 text-emerald-300 border border-emerald-500/40'
+                      : 'bg-slate-900 text-amber-300 border border-amber-500/40'
+                  }`}
+                >
+                  {bgStatus.hasOwnerVoiceProfile ? 'ENROLLED' : 'NOT ENROLLED'}
+                </span>
+              </div>
+              <p className="text-[10px] text-slate-400 leading-tight">
+                Enroll your voice once on this device. When enabled, ONLY your voice can unlock the phone lock screen via JARVIS speaker; others can use apps once unlocked.
+              </p>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={voiceAuthState.status === 'listening'}
+                  onClick={() => {
+                    if (!bgStatus.isNativeAndroid) {
+                      setVoiceAuthState({
+                        status: 'error',
+                        message: 'Owner voice biometric recording requires the Android APK.',
+                      });
+                      return;
+                    }
+                    setVoiceAuthState({
+                      status: 'listening',
+                      message: 'Speak clearly for 3 seconds: "Hey Jarvis unlock my phone"...',
+                    });
+                    enrollOwnerVoiceProfile();
+                  }}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-black text-xs font-mono font-bold transition-colors cursor-pointer"
+                >
+                  <Mic className="w-3.5 h-3.5" />
+                  <span>
+                    {voiceAuthState.status === 'listening'
+                      ? 'LISTENING (3s)...'
+                      : bgStatus.hasOwnerVoiceProfile
+                      ? 'RE-RECORD VOICE'
+                      : 'RECORD OWNER VOICE'}
+                  </span>
+                </button>
+
+                {bgStatus.hasOwnerVoiceProfile && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearOwnerVoiceProfile();
+                      setBgStatus(getAndroidBackgroundStatus());
+                      setVoiceAuthState({ status: 'cleared', message: 'Owner voice profile cleared.' });
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-red-500/40 bg-red-950/40 hover:bg-red-900/50 text-red-300 text-xs font-mono transition-colors cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+
+              <label className="flex items-center justify-between pt-1 cursor-pointer">
+                <span className="text-[11px] font-mono text-slate-200">
+                  Only Owner Can Unlock Phone
+                </span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(bgStatus.ownerVoiceLockEnabled)}
+                  disabled={!bgStatus.hasOwnerVoiceProfile && bgStatus.isNativeAndroid}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setOwnerVoiceLockEnabled(checked);
+                    setBgStatus(getAndroidBackgroundStatus());
+                  }}
+                  className="w-4 h-4 accent-emerald-400"
+                />
+              </label>
+
+              {voiceAuthState.message && (
+                <div
+                  className={`text-[10px] font-mono ${
+                    voiceAuthState.status === 'error'
+                      ? 'text-red-300'
+                      : voiceAuthState.status === 'listening'
+                      ? 'text-amber-300'
+                      : 'text-emerald-300'
+                  }`}
+                >
+                  {voiceAuthState.message}
+                </div>
+              )}
             </div>
           </div>
 

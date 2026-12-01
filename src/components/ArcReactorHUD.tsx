@@ -55,12 +55,7 @@ export const ArcReactorHUD: React.FC<ArcReactorHUDProps> = ({
     let phase = 0;
     let lastDrawMs = 0;
 
-    const render = (now: number) => {
-      animationFrameId = requestAnimationFrame(render);
-      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-      if (now - lastDrawMs < 42) return;
-      lastDrawMs = now;
-
+    const drawFrame = () => {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
       const width = canvas.width;
@@ -75,7 +70,7 @@ export const ArcReactorHUD: React.FC<ArcReactorHUDProps> = ({
       ctx.lineTo(width, centerY);
       ctx.stroke();
 
-      const bars = 36;
+      const bars = 28;
       const barWidth = width / bars;
       ctx.fillStyle = wakeWordDetected || isProcessing ? amberGrad : isSpeaking ? speakingGrad : idleGrad;
 
@@ -84,20 +79,35 @@ export const ArcReactorHUD: React.FC<ArcReactorHUDProps> = ({
         const normalizedX = (i - bars / 2) / (bars / 2);
         const bellCurve = Math.exp(-Math.pow(normalizedX * 1.8, 2));
 
-        let amplitude = isListening ? 6 * bellCurve + 3 : 3;
+        let amplitude = isListening ? 5 * bellCurve + 3 : 3;
         if (isSpeaking) {
-          amplitude = (Math.sin(phase * 4 + i * 0.4) * 0.5 + 0.5) * 40 * bellCurve + 8;
+          amplitude = (Math.sin(phase * 4 + i * 0.4) * 0.5 + 0.5) * 38 * bellCurve + 7;
         } else if (wakeWordDetected) {
-          amplitude = (Math.sin(phase * 2.4 + i * 0.3) * 0.5 + 0.5) * 26 * bellCurve + 8;
+          amplitude = (Math.sin(phase * 2.4 + i * 0.3) * 0.5 + 0.5) * 24 * bellCurve + 7;
         } else if (isProcessing) {
-          amplitude = (Math.sin(phase * 6 + i * 0.6) * 0.5 + 0.5) * 32 * bellCurve + 8;
+          amplitude = (Math.sin(phase * 6 + i * 0.6) * 0.5 + 0.5) * 30 * bellCurve + 7;
         }
 
         const barHeight = Math.max(3, amplitude);
         ctx.fillRect(x + 2, centerY - barHeight / 2, barWidth - 4, barHeight);
       }
 
-      phase += 0.08;
+      phase += 0.12;
+    };
+
+    drawFrame();
+
+    const shouldAnimate = isSpeaking || isProcessing || wakeWordDetected;
+    if (!shouldAnimate) {
+      return;
+    }
+
+    const render = (now: number) => {
+      animationFrameId = requestAnimationFrame(render);
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (now - lastDrawMs < 85) return;
+      lastDrawMs = now;
+      drawFrame();
     };
 
     animationFrameId = requestAnimationFrame(render);

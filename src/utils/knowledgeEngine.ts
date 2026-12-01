@@ -9,12 +9,20 @@ export interface KnowledgeAnswer {
 
 const INSTANT_FACTS: Array<{ patterns: RegExp[]; en: string; hi: string }> = [
   {
-    patterns: [/\b(prime\s*minister|pm)\s+(?:of\s+)?india\b/i, /भारत\s*के?\s*प्रधानमंत्री/],
+    patterns: [
+      /\b(prime\s*minister|pm)\s+(?:of\s+)?india\b/i,
+      /^(?:who\s+is\s+(?:the\s+)?(?:current\s+)?)?(?:prime\s*minister|pm)\b(?!.*\b(?:uk|britain|england|canada|pakistan|japan|australia|israel|france|germany|italy|nepal|bangladesh|sri\s*lanka|china|russia)\b)/i,
+      /भारत\s*के?\s*प्रधानमंत्री|प्रधानमंत्री\s*कौन/,
+    ],
     en: 'The current Prime Minister of India is Narendra Modi (serving since May 2014).',
     hi: 'भारत के वर्तमान प्रधानमंत्री नरेंद्र मोदी हैं (मई 2014 से)।',
   },
   {
-    patterns: [/\bpresident\s+(?:of\s+)?india\b/i, /भारत\s*के?\s*राष्ट्रपति/],
+    patterns: [
+      /\bpresident\s+(?:of\s+)?india\b/i,
+      /^(?:who\s+is\s+(?:the\s+)?(?:current\s+)?)?president\b(?!.*\b(?:us|usa|united\s*states|america|china|russia|france|germany|pakistan|ukraine|brazil|turkey)\b)/i,
+      /भारत\s*के?\s*राष्ट्रपति|राष्ट्रपति\s*कौन/,
+    ],
     en: 'The current President of India is Droupadi Murmu (serving since July 2022).',
     hi: 'भारत की वर्तमान राष्ट्रपति द्रौपदी मुर्मू हैं।',
   },
@@ -37,6 +45,21 @@ const INSTANT_FACTS: Array<{ patterns: RegExp[]; en: string; hi: string }> = [
     patterns: [/\bwho\s+(?:created|built|made|invented)\s+(?:jarvis|you)\b/i],
     en: 'In Marvel lore Tony Stark built J.A.R.V.I.S., and I am customized here as your personal AI assistant.',
     hi: 'मार्वल में टोनी स्टार्क ने जार्विस को बनाया था, और यहाँ मैं आपका पर्सनल AI असिस्टेंट हूँ।',
+  },
+  {
+    patterns: [/\b(?:gravitation|gravitational\s+force|universal\s+gravitation)\b/i, /गुरुत्वाकर्षण/],
+    en: 'Gravitation is the universal force of attraction acting between all objects with mass or energy, keeping planets in orbit and giving objects weight on Earth.',
+    hi: 'गुरुत्वाकर्षण वह प्राकृतिक आकर्षण बल है जो द्रव्यमान वाले सभी पिंडों के बीच कार्य करता है और ग्रहों को कक्षा में रखता है।',
+  },
+  {
+    patterns: [/\bgravity\b/i, /गुरुत्व/],
+    en: 'Gravity is the natural force by which a planet or massive body pulls objects toward its center.',
+    hi: 'गुरुत्व वह प्राकृतिक बल है जिससे पृथ्वी या कोई बड़ा पिंड वस्तुओं को अपने केंद्र की ओर खींचता है।',
+  },
+  {
+    patterns: [/\bphotosynthesis\b/i, /प्रकाश\s*संश्लेषण/],
+    en: 'Photosynthesis is the process by which green plants, algae, and some bacteria convert sunlight, water, and carbon dioxide into glucose and oxygen.',
+    hi: 'प्रकाश संश्लेषण वह प्रक्रिया है जिससे हरे पौधे सूर्य के प्रकाश, पानी और कार्बन डाइऑक्साइड से भोजन (ग्लूकोज) और ऑक्सीजन बनाते हैं।',
   },
 ];
 
@@ -92,11 +115,14 @@ async function fetchJsonWithTimeout(url: string, timeoutMs: number = 2800): Prom
 function isPersonalOrIncompleteQuery(raw: string, strippedSubject: string): boolean {
   const lower = raw.toLowerCase().trim();
   const subjLower = strippedSubject.toLowerCase().trim();
-  if (!subjLower || subjLower.length < 2) return true;
-  if (/^(?:what|what\s+is|who|who\s+is|where|when|why|how|tell\s+me|my|your|name|is|are|the|a|an)$/i.test(lower)) {
+  if (!subjLower || subjLower.length < 3) return true;
+  if (/^(?:what|what\s+is|who|who\s+is|where|when|why|how|tell\s+me|my|your|name|is|are|the|a|an|hai|hain|yeh|ye|matlab|movie\s+hai|song\s+hai|kya|kaun)$/i.test(lower)) {
     return true;
   }
-  if (/^(?:name|my\s+name|your\s+name|me|i)$/i.test(subjLower)) {
+  if (/^(?:name|my\s+name|your\s+name|me|i|hai|yeh|kya|matlab|movie|film|song|thing)$/i.test(subjLower)) {
+    return true;
+  }
+  if (/\b(?:is|are|was|were|the|of|for|to|in|on|ka|ki|ke|hai)$/.test(lower)) {
     return true;
   }
   if (/\b(my|mine|me|am\s+i|your|yours)\b/i.test(lower) || /(?:मेरा|मेरी|मेरे|तुम्हारा|तुम्हारी|आपका|मैं\s+कौन)/.test(raw)) {
@@ -199,7 +225,7 @@ export async function resolveLiveKnowledgeAnswer(
         1200
       ),
       fetchJsonWithTimeout(
-        `https://${wikiHost}/w/api.php?action=query&list=search&srsearch=${encodedSubj}&utf8=&format=json&origin=*&srlimit=2`,
+        `https://${wikiHost}/w/api.php?action=query&list=search&srsearch=${encodedSubj}&utf8=&format=json&origin=*&srlimit=4`,
         1350
       ),
     ]);
@@ -208,71 +234,101 @@ export async function resolveLiveKnowledgeAnswer(
     if (ddgAnswer && ddgAnswer.length > 3 && !ddgAnswer.startsWith('<')) {
       return { answer: trimToTwoSentences(ddgAnswer), source: 'duckduckgo' };
     }
-
     const ddgAbstract = String(ddgData?.AbstractText || '').trim();
+    if (ddgAbstract && ddgAbstract.length > 15 && !isWhoIsOffice) {
+      return { answer: trimToTwoSentences(ddgAbstract), source: 'duckduckgo' };
+    }
 
-    const firstTitle: string | undefined = wikiSearchData?.query?.search?.[0]?.title;
-    const altTitle: string | undefined = wikiSearchData?.query?.search?.[1]?.title;
-    const targetTitle = firstTitle || subject;
+    const wantsMediaTopic = /\b(movie|film|cinema|song|album|music|track|web\s*series|tv\s*show|anime|actor|actress|director)\b/i.test(
+      cleanQ
+    );
+    const isFilteredMediaHit = (titleStr: string, extractStr: string = ''): boolean => {
+      if (wantsMediaTopic) return false;
+      const tLow = titleStr.toLowerCase();
+      const eLow = extractStr.toLowerCase();
+      return (
+        /\((?:[^)]*\b(?:film|movie|song|album|soundtrack|ep|single|tv\s*series|television|video\s*game)\b[^)]*)\)/.test(tLow) ||
+        /\bis\s+a\s+\d{4}\s+(?:indian|hindi|american|english|british|tamil|telugu|drama|comedy|action|thriller|romance|horror|science\s*fiction)?\s*(?:film|movie|song|album|television\s*series)\b/.test(
+          eLow
+        )
+      );
+    };
 
-    if (targetTitle) {
-      const encodedTitle = encodeURIComponent(targetTitle.replace(/\s+/g, '_'));
-      const [summaryData, revData] = await Promise.all([
-        fetchJsonWithTimeout(
-          `https://${wikiHost}/api/rest_v1/page/summary/${encodedTitle}`,
-          1700
-        ),
-        isWhoIsOffice
-          ? fetchJsonWithTimeout(
-              `https://${wikiHost}/w/api.php?action=query&prop=revisions&rvprop=content&rvsection=0&titles=${encodeURIComponent(
-                targetTitle
-              )}&format=json&origin=*&rvslots=main`,
-              1700
-            )
-          : Promise.resolve(null),
-      ]);
-
-      // Extract Wikipedia infobox incumbent / officeholder if this is an office/role page
-      if (revData?.query?.pages) {
-        const pageObj = Object.values(revData.query.pages)[0] as any;
-        const wikitext: string =
-          pageObj?.revisions?.[0]?.slots?.main?.['*'] ||
-          pageObj?.revisions?.[0]?.['*'] ||
-          '';
-        const incMatch = wikitext.match(/\|\s*(?:incumbent|officeholder|leader_name1|ceo)\s*=\s*([^\n]+)/i);
-        if (incMatch && incMatch[1]) {
-          const person = cleanWikiWikitextValue(incMatch[1]);
-          if (person && person.length >= 3 && person.length <= 60) {
-            return {
-              answer: isHindi
-                ? `${subject}: ${person}।`
-                : `The ${subject.replace(/^(?:the\s+)/i, '')} is ${person}.`,
-              source: 'wikipedia',
-            };
-          }
-        }
+    const wikiHits: Array<{ title: string }> = Array.isArray(wikiSearchData?.query?.search)
+      ? wikiSearchData.query.search
+      : [];
+    const candidateTitles: string[] = [];
+    for (const h of wikiHits) {
+      const t = String(h?.title || '').trim();
+      if (t && !isFilteredMediaHit(t)) {
+        candidateTitles.push(t);
       }
+    }
+    if (candidateTitles.length === 0) {
+      candidateTitles.push(subject);
+    }
 
-      const wikiExtract = String(summaryData?.extract || '').trim();
-      if (wikiExtract && summaryData?.type !== 'disambiguation') {
-        return {
-          answer: trimToTwoSentences(wikiExtract),
-          source: 'wikipedia',
-        };
-      }
+    const encodedSubjTitle = encodeURIComponent(subject.replace(/\s+/g, '_'));
+    const encodedPrimaryTitle = encodeURIComponent(candidateTitles[0].replace(/\s+/g, '_'));
+    const [directSummary, searchSummary, revData] = await Promise.all([
+      encodedSubjTitle !== encodedPrimaryTitle
+        ? fetchJsonWithTimeout(`https://${wikiHost}/api/rest_v1/page/summary/${encodedSubjTitle}`, 1400)
+        : Promise.resolve(null),
+      fetchJsonWithTimeout(`https://${wikiHost}/api/rest_v1/page/summary/${encodedPrimaryTitle}`, 1500),
+      isWhoIsOffice
+        ? fetchJsonWithTimeout(
+            `https://${wikiHost}/w/api.php?action=query&prop=revisions&rvprop=content&rvsection=0&titles=${encodeURIComponent(
+              candidateTitles[0]
+            )}&format=json&origin=*&rvslots=main`,
+            1500
+          )
+        : Promise.resolve(null),
+    ]);
 
-      if (altTitle) {
-        const altSummary = await fetchJsonWithTimeout(
-          `https://${wikiHost}/api/rest_v1/page/summary/${encodeURIComponent(altTitle.replace(/\s+/g, '_'))}`,
-          2000
-        );
-        const altExtract = String(altSummary?.extract || '').trim();
-        if (altExtract && altSummary?.type !== 'disambiguation') {
+    // Extract Wikipedia infobox incumbent / officeholder if this is an office/role page
+    if (revData?.query?.pages) {
+      const pageObj = Object.values(revData.query.pages)[0] as any;
+      const wikitext: string =
+        pageObj?.revisions?.[0]?.slots?.main?.['*'] ||
+        pageObj?.revisions?.[0]?.['*'] ||
+        '';
+      const incMatch = wikitext.match(/\|\s*(?:incumbent|officeholder|leader_name1|ceo)\s*=\s*([^\n]+)/i);
+      if (incMatch && incMatch[1]) {
+        const person = cleanWikiWikitextValue(incMatch[1]);
+        if (person && person.length >= 3 && person.length <= 60) {
           return {
-            answer: trimToTwoSentences(altExtract),
+            answer: isHindi
+              ? `${subject}: ${person}।`
+              : `The ${subject.replace(/^(?:the\s+)/i, '')} is ${person}.`,
             source: 'wikipedia',
           };
         }
+      }
+    }
+
+    const directExtract = String(directSummary?.extract || '').trim();
+    if (directExtract && directSummary?.type !== 'disambiguation' && !isFilteredMediaHit(subject, directExtract)) {
+      return { answer: trimToTwoSentences(directExtract), source: 'wikipedia' };
+    }
+
+    const primaryExtract = String(searchSummary?.extract || '').trim();
+    if (
+      primaryExtract &&
+      searchSummary?.type !== 'disambiguation' &&
+      !isFilteredMediaHit(candidateTitles[0], primaryExtract)
+    ) {
+      return { answer: trimToTwoSentences(primaryExtract), source: 'wikipedia' };
+    }
+
+    for (let i = 1; i < Math.min(4, candidateTitles.length); i++) {
+      const altTitle = candidateTitles[i];
+      const altSummary = await fetchJsonWithTimeout(
+        `https://${wikiHost}/api/rest_v1/page/summary/${encodeURIComponent(altTitle.replace(/\s+/g, '_'))}`,
+        1400
+      );
+      const altExtract = String(altSummary?.extract || '').trim();
+      if (altExtract && altSummary?.type !== 'disambiguation' && !isFilteredMediaHit(altTitle, altExtract)) {
+        return { answer: trimToTwoSentences(altExtract), source: 'wikipedia' };
       }
     }
 

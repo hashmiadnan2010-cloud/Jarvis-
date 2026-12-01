@@ -295,6 +295,7 @@ function extractAppSearchClient(command: string): { appId: string; appLabel: str
 
   const hasYouTube = /\b(youtube|yt)\b/i.test(lower) || /यूट्यूब/.test(trimmed);
   const hasSpotify = /\b(spotify)\b/i.test(lower) || /स्पॉटिफाई/.test(trimmed);
+  const hasInstagram = /\b(instagram|insta|ig)\b/i.test(lower) || /इंस्टाग्राम|इंस्टा/.test(trimmed);
   const hasGoogle = /\b(google)\b/i.test(lower) || /गूगल/.test(trimmed);
   const hasChrome = /\b(chrome|browser)\b/i.test(lower);
   const hasMaps = /\b(google\s*maps?|maps?)\b/i.test(lower) || /मैप्स/.test(trimmed);
@@ -302,10 +303,14 @@ function extractAppSearchClient(command: string): { appId: string; appLabel: str
 
   const hasSearchOrPlayCue =
     /\b(search|find|look\s*up|watch|sarch)\b/i.test(lower) ||
-    (!hasSpotify && /\bplay\b/i.test(lower)) ||
+    (!hasSpotify && !hasInstagram && /\bplay\b/i.test(lower)) ||
     /सर्च|खोजो|ढूंढो|दिखाओ/.test(trimmed);
 
-  if (!hasSearchOrPlayCue && !(hasYouTube && /\b(video|song|channel|shorts|vlog)\b/i.test(lower))) {
+  if (
+    !hasSearchOrPlayCue &&
+    !(hasYouTube && /\b(video|song|channel|shorts|vlog)\b/i.test(lower)) &&
+    !(hasInstagram && /\b(reel|reels|profile|account|id|user)\b|रील|रील्स|प्रोफाइल|अकाउंट/i.test(lower))
+  ) {
     return null;
   }
 
@@ -317,6 +322,9 @@ function extractAppSearchClient(command: string): { appId: string; appLabel: str
   } else if (hasSpotify) {
     appId = 'spotify';
     appLabel = 'Spotify';
+  } else if (hasInstagram) {
+    appId = 'instagram';
+    appLabel = 'Instagram';
   } else if (hasMaps) {
     appId = 'maps';
     appLabel = 'Google Maps';
@@ -331,14 +339,14 @@ function extractAppSearchClient(command: string): { appId: string; appLabel: str
   }
 
   let query = trimmed
-    .replace(/^(?:hey|hay|he|ok|hi|hello|हे)[,\s]+(?:jarvis|जार्विस|जर्विस|youtube|yt|यूट्यूब|google|गूगल|spotify|स्पॉटिफाई)[,\s:-]*/i, '')
+    .replace(/^(?:hey|hay|he|ok|hi|hello|हे)[,\s]+(?:jarvis|जार्विस|जर्विस|youtube|yt|यूट्यूब|google|गूगल|spotify|स्पॉटिफाई|instagram|insta|ig|इंस्टाग्राम|इंस्टा)[,\s:-]*/i, '')
     .replace(/^(?:please|kindly)?\s*(?:open|launch|start|kholo)\s+(?:the\s+)?(?:app|application)?\s*(?:and\s+)?/i, '')
-    .replace(/^(?:on|in|pe|par|mein|me|पर|में|पे|ऑन)?\s*(?:youtube|yt|यूट्यूब|google|गूगल|chrome|browser|spotify|स्पॉटिफाई|google\s*maps?|maps?|play\s*store)[,\s:-]*/i, '')
-    .replace(/\s+(?:on|in|pe|par|mein|me|पर|में|पे|ऑन)\s*(?:youtube|yt|यूट्यूब|google|गूगल|chrome|browser|spotify|स्पॉटिफाई|google\s*maps?|maps?|play\s*store)\b.*$/i, '')
+    .replace(/^(?:on|in|pe|par|mein|me|पर|में|पे|ऑन)?\s*(?:youtube|yt|यूट्यूब|google|गूगल|chrome|browser|spotify|स्पॉटिफाई|instagram|insta|ig|इंस्टाग्राम|इंस्टा|google\s*maps?|maps?|play\s*store)[,\s:-]*/i, '')
+    .replace(/\s+(?:on|in|pe|par|mein|me|पर|में|पे|ऑन)\s*(?:youtube|yt|यूट्यूब|google|गूगल|chrome|browser|spotify|स्पॉटिफाई|instagram|insta|ig|इंस्टाग्राम|इंस्टा|google\s*maps?|maps?|play\s*store)\b.*$/i, '')
     .replace(/\b(?:in\s+the\s+background|in\s+background|on\s+background|background\s+mein|background\s+me|background\s+pe|background)\b/gi, ' ')
     .replace(/बैकग्राउंड\s*में|बैकग्राउंड/g, ' ')
-    .replace(/\b(?:youtube|yt|google|chrome|browser|spotify|google\s*maps?|play\s*store)\b/gi, ' ')
-    .replace(/यूट्यूब|गूगल|स्पॉटिफाई|मैप्स|प्ले\s*स्टोर/g, ' ')
+    .replace(/\b(?:youtube|yt|google|chrome|browser|spotify|instagram|insta|ig|google\s*maps?|play\s*store)\b/gi, ' ')
+    .replace(/यूट्यूब|गूगल|स्पॉटिफाई|इंस्टाग्राम|इंस्टा|मैप्स|प्ले\s*स्टोर/g, ' ')
     .replace(/^(?:please|kindly|search|find|look\s*up|watch|play|open|show|karo|sarch)\b[\s,:-]*/i, '')
     .replace(/^(?:सर्च\s*करो|सर्च\s*कर\s*दो|सर्च|खोजो|ढूंढो|चलाओ|दिखाओ|खोलो|करो)(?=\s|$|[,.:-])[\s,:-]*/g, '')
     .replace(/\b(?:search|karo|kar\s*do|chalao|dikhao|please|for\s+me)\b[\s.!?,]*$/i, '')
@@ -602,9 +610,12 @@ function isUnlockPhoneCommandClient(command: string): boolean {
 }
 
 function extractUserNameSetupClient(command: string): string | null {
+  if (/\b(whatsapp|instagram|insta|spotify|youtube|message|msg|send|call|dial|open|search|bhejo|kholo)\b/i.test(command)) {
+    return null;
+  }
   const m =
-    command.match(/\b(?:remember\s+(?:that\s+)?)?(?:my\s+name\s+is|i\s+am|call\s+me|mera\s+naam)\s+([a-zA-Z\u0900-\u097F][a-zA-Z\u0900-\u097F\s'.-]{1,35}?)(?:\s+hai)?[.!?]*$/i) ||
-    command.match(/मेरा\s*नाम\s+([^\s।!?]+(?:\s+[^\s।!?]+)?)\s*(?:है|रखो|याद\s*रखो)?[।.!?]*$/);
+    command.match(/^(?:(?:hey|hi|ok|please|remember(?:\s+that)?)[,\s]+)*(?:(?:jarvis|जार्विस)[,\s]+)?(?:my\s+name\s+is|i\s+am|call\s+me|mera\s+naam)\s+([a-zA-Z\u0900-\u097F][a-zA-Z\u0900-\u097F\s'.-]{1,35}?)(?:\s+hai)?[.!?]*$/i) ||
+    command.match(/^(?:मेरा\s*नाम)\s+([^\s।!?]+(?:\s+[^\s।!?]+)?)\s*(?:है|रखो|याद\s*रखो)?[।.!?]*$/);
   if (!m || !m[1]) return null;
   const candidate = m[1]
     .replace(/\b(?:hai|sir|jarvis|please|now|is)\b/gi, ' ')
@@ -613,7 +624,7 @@ function extractUserNameSetupClient(command: string): string | null {
   if (
     !candidate ||
     candidate.length < 2 ||
-    /^(?:hungry|tired|bored|sad|happy|fine|good|ok|okay|ready|busy|here|asking|telling|batman|iron man|human|boy|girl|kya|what|who)$/i.test(
+    /^(?:hungry|tired|bored|sad|happy|fine|good|ok|okay|ready|busy|here|asking|telling|coming|going|leaving|late|home|outside|inside|waiting|batman|iron man|human|boy|girl|kya|what|who)$/i.test(
       candidate
     )
   ) {
