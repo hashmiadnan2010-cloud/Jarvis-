@@ -116,8 +116,8 @@ export class JarvisSpeechEngine {
     const escapedWake = normalizedWake.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const customPattern = new RegExp(`\\b(?:(?:hey|hay|he|ey|a|ok|okay|hi|hello|yo)[,\\s]+)?${escapedWake}\\b`, 'i');
     const jarvisAnyPattern =
-      /\b(?:(?:hey|hay|he|ey|a|ok|okay|hi|hello|yo)[,\s]+)?(?:jarvis|jarvish|jarvas|jarvice|jarves|jarviz|jarvis+|javis|jervis|charvis|jarwis|jarvisss|जार्विस|जर्विस|जरविस|जार्विश)\b/i;
-    const hindiWakePattern = /(?:हे|ऐ|अरे|ओ|सुनो)?[\s,]*(?:जार्विस|जर्विस|जरविस|जार्विश|जारविस)/i;
+      /\b(?:(?:hey|hay|he|ey|a|ok|okay|hi|hello|yo)[,\s]+)?(?:jarvis|jarvish|jarvesh|jarvis's|jarvas|jarvice|jarves|jarviz|jarvis+|javis|jervis|charvis|jarwis|jarvisss|garvis|darvis|जार्विस|जर्विस|जरविस|जार्विश)\b|\b(?:hey|hay|he|ey|a|ok|hi)[,\s]+(?:service|sarvis)\b/i;
+    const hindiWakePattern = /(?:हे|है|ये|ऐ|अरे|ओ|सुनो)?[\s,]*(?:जार्विस|जारविस|जारवीस|जर्विस|जरविस|जरवीस|जार्विश|जारविस)|(?:हे|है|ये|ऐ)[\s,]+सर्विस/i;
     return (
       customPattern.test(lower) ||
       jarvisAnyPattern.test(lower) ||
@@ -133,7 +133,7 @@ export class JarvisSpeechEngine {
     const normalizedWake = this.getNormalizedWakeBase();
     const escapedWake = normalizedWake.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const singleWakeRe = new RegExp(
-      `^(?:hey|hay|he|ey|a|ok|okay|hi|hello|yo|हे|ऐ|अरे|ओ|सुनो)?[,\\s:-]*(?:${escapedWake}|jarvis|jarvish|jarvas|jarvice|jarves|jarviz|javis|jervis|charvis|jarwis|जार्विस|जर्विस|जरविस|जार्विश)[,\\s:-]*`,
+      `^(?:hey|hay|he|ey|a|ok|okay|hi|hello|yo|हे|है|ये|ऐ|अरे|ओ|सुनो)?[,\\s:-]*(?:${escapedWake}|jarvis|jarvish|jarvesh|jarvis's|jarvas|jarvice|jarves|jarviz|javis|jervis|charvis|jarwis|garvis|darvis|service|sarvis|जार्विस|जारविस|जारवीस|जर्विस|जरविस|जरवीस|जार्विश|सर्विस)[,\\s:-]*`,
       'i'
     );
     // Strip repeated wake words (e.g. "Jarvis, Jarvis, Jarvis call mom" -> "call mom")
