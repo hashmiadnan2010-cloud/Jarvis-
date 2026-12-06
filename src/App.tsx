@@ -46,12 +46,14 @@ import {
 } from './utils/localCommandParser';
 import {
   AndroidBackgroundStatus,
+  answerIncomingPhoneCall,
   cancelAllNativeTasks,
   consumeNativePendingWakeCommand,
   controlNativeMusicPlayback,
   controlPhoneSetting,
   dispatchNativeInstagram,
   dispatchNativeWhatsApp,
+  endActivePhoneCall,
   getAndroidBackgroundStatus,
   getLiveDeviceContext,
   isAndroidNativeApp,
@@ -67,6 +69,7 @@ import {
   saveDeviceLockPin,
   saveStoredUserName,
   searchInsidePhoneApp,
+  setBusyCallAutoMode,
   setDeviceHardwareBrightness,
   setDeviceHardwareVolume,
   setPhoneRingerMode,
@@ -673,15 +676,15 @@ export default function App() {
 
     const stripIncomingWake = (raw: string): string => {
       const trimmed = raw.trim();
-      if (/^(?:hey|hay|he|ey|a|ok|hi|हे|ऐ|ओ)[,\s]+(?:youtube|yt|यूट्यूब|google|गूगल|spotify|स्पॉटिफाई)\b/i.test(trimmed)) {
-        return trimmed.replace(/^(?:hey|hay|he|ey|a|ok|hi|हे|ऐ|ओ)[,\s]+/i, '').trim();
+      if (/^(?:hey|hay|he|ey|a|ok|okay|yes|hi|hello|listen|हे|ऐ|ओ|ओके|यस|हाँ|हां|सुनो)[,\s]+(?:youtube|yt|यूट्यूब|google|गूगल|spotify|स्पॉटिफाई|instagram|insta|इंस्टाग्राम|इंस्टा)\b/i.test(trimmed)) {
+        return trimmed.replace(/^(?:hey|hay|he|ey|a|ok|okay|yes|hi|hello|listen|हे|ऐ|ओ|ओके|यस|हाँ|हां|सुनो)[,\s]+/i, '').trim();
       }
       const normalizedWake = (voiceSettings.wakeWord || 'Jarvis')
-        .replace(/^(hey|hay|he|ey|ok|okay|hi|hello|yo)[,\s]+/i, '')
+        .replace(/^(hey|hay|he|ey|ok|okay|yes|hi|hello|yo|ha|haan|listen)[,\s]+/i, '')
         .trim() || 'Jarvis';
       const escapedWake = normalizedWake.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const wakePattern = new RegExp(
-        `^(?:hey|hay|he|ey|a|ok|okay|hi|hello|yo|हे|ऐ|अरे|ओ|सुनो)?[,\\s:-]*(?:${escapedWake}|jarvis|jarvish|jarvesh|jarvas|jarvice|jarves|jarviz|javis|jervis|charvis|jarwis|garvis|darvis|tarvis|harvis|parvis|yarvis|marvis|sarvis|chavis|jar[\\s-]+vs|service|jar|javed|george|जार्विस|जारविस|जारवीस|जर्विस|जरविस|जरवीस|जार्विश|जारवेश|जॉर्विस|सर्विस|जॉर्ज)[,\\s:-]*`,
+        `^(?:hey|hay|he|ey|ok|okay|yes|hi|hello|yo|ha|haan|listen|हे|है|हैं|ये|ऐ|अरे|ओ|ओके|यस|हाँ|हां|सुनो)?[,\\s:-]*(?:${escapedWake}|jarvis|jarvish|jarvesh|jarvis's|jarvas|jarvice|jarves|jarviz|javis|jervis|charvis|jarwis|sarvis|chavis|jar[\\s-]+vs|service|george|जार्विस|जारविस|जारवीस|जर्विस|जरविस|जरवीस|जार्विश|जारवेश|जॉर्विस|सर्विस)[,\\s:-]*`,
         'i'
       );
       let out = trimmed;
@@ -990,12 +993,14 @@ export default function App() {
       standbyDelayTimerRef.current = null;
     }
     jarvisSpeech.stopSpeaking(fromNative);
+    jarvisSpeech.closeCommandWindow();
     if (!fromNative) {
       cancelAllNativeTasks();
     }
     isProcessingRef.current = false;
     setIsSpeaking(false);
     setIsProcessing(false);
+    setWakeWordDetected(false);
     setHudStatus('Stopped // Standby');
   }, []);
 
@@ -1331,6 +1336,25 @@ export default function App() {
             setLatestHindiVoice(msgNoNum);
             speakHindiVoice(msgNoNum);
           }
+        } else if (intent === 'CALL_CONTROL') {
+          jarvisSpeech.closeCommandWindow();
+          const callAct = actionPayload.callAction === 'end' ? 'end' : 'answer';
+          const callRes = callAct === 'end' ? endActivePhoneCall() : answerIncomingPhoneCall();
+          setHudStatus(callAct === 'end' ? 'Call Ended' : 'Answering Call');
+          if (callAct === 'answer' && actionPayload.callReason) {
+            const spokenReason = String(actionPayload.callReason);
+            window.setTimeout(() => {
+              speakHindiVoice(spokenReason);
+            }, 1350);
+          } else if (callRes === 'needs_answer_permission') {
+            setHudStatus('Grant Answer Phone Calls Permission');
+          }
+        } else if (intent === 'BUSY_CALL_MODE') {
+          const enabled = Boolean(actionPayload.busyEnabled);
+          const reason = String(actionPayload.callReason || '');
+          setBusyCallAutoMode(enabled, reason);
+          setBgStatus(getAndroidBackgroundStatus());
+          setHudStatus(enabled ? 'Auto Call Handler ARMED' : 'Auto Call Handler OFF');
         } else if (intent === 'WHATSAPP_SEND') {
           const target = actionPayload.target || 'Mom';
           const matchedContact = resolveContact(target);
@@ -1566,15 +1590,15 @@ export default function App() {
         let cleanCommand = command.trim();
 
         const isDirectAppWake =
-          /^(?:hey|hay|he|ey|a|ok|hi|हे|ऐ|ओ)[,\s]+(?:youtube|yt|यूट्यूब|google|गूगल|spotify|स्पॉटिफाई)\b/i.test(
+          /^(?:hey|hay|he|ey|a|ok|okay|yes|hi|hello|listen|हे|ऐ|ओ|ओके|यस|हाँ|हां|सुनो)[,\s]+(?:youtube|yt|यूट्यूब|google|गूगल|spotify|स्पॉटिफाई|instagram|insta|इंस्टाग्राम|इंस्टा)\b/i.test(
             cleanCommand
           );
         if (isDirectAppWake) {
-          cleanCommand = cleanCommand.replace(/^(?:hey|hay|he|ey|a|ok|hi|हे|ऐ|ओ)[,\s]+/i, '').trim();
+          cleanCommand = cleanCommand.replace(/^(?:hey|hay|he|ey|a|ok|okay|yes|hi|hello|listen|हे|ऐ|ओ|ओके|यस|हाँ|हां|सुनो)[,\s]+/i, '').trim();
         } else {
           const escapedWake = normalizedWakeLabel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
           const wakePattern = new RegExp(
-            `^(?:hey|hay|he|ey|a|ok|okay|hi|hello|yo|हे|ऐ|अरे|ओ|सुनो)?[,\\s:-]*(?:${escapedWake}|jarvis|jarvish|jarvesh|jarvas|jarvice|jarves|jarviz|javis|jervis|charvis|jarwis|garvis|darvis|tarvis|harvis|parvis|yarvis|marvis|sarvis|chavis|jar[\\s-]+vs|service|jar|javed|george|जार्विस|जारविस|जारवीस|जर्विस|जरविस|जरवीस|जार्विश|जारवेश|जॉर्विस|सर्विस|जॉर्ज)[,\\s:-]*`,
+            `^(?:hey|hay|he|ey|ok|okay|yes|hi|hello|yo|ha|haan|listen|हे|है|हैं|ये|ऐ|अरे|ओ|ओके|यस|हाँ|हां|सुनो)?[,\\s:-]*(?:${escapedWake}|jarvis|jarvish|jarvesh|jarvis's|jarvas|jarvice|jarves|jarviz|javis|jervis|charvis|jarwis|sarvis|chavis|jar[\\s-]+vs|service|george|जार्विस|जारविस|जारवीस|जर्विस|जरविस|जरवीस|जार्विश|जारवेश|जॉर्विस|सर्विस)[,\\s:-]*`,
             'i'
           );
           for (let i = 0; i < 4; i++) {
@@ -1652,12 +1676,12 @@ export default function App() {
     } else if (!isListening) {
       const ok = jarvisSpeech.startListening(true);
       setIsListening(true);
-      jarvisSpeech.openCommandWindow(12000);
+      jarvisSpeech.openCommandWindow(10000);
       setWakeWordDetected(true);
       jarvisAudio.playWakeWordDetected();
       setHudStatus(ok ? 'Active // Listening now...' : 'Standby // Tap to enable microphone permission');
     } else {
-      jarvisSpeech.openCommandWindow(12000);
+      jarvisSpeech.openCommandWindow(10000);
       setWakeWordDetected(true);
       jarvisAudio.playWakeWordDetected();
       setHudStatus('Active // Listening now...');
@@ -1851,8 +1875,10 @@ export default function App() {
               </div>
             </div>
             <span className="absolute -top-1 -right-1 flex h-3 w-3">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-cyan-400 opacity-75" />
-              <span className="relative inline-flex rounded-full h-3 w-3 bg-cyan-500" />
+              {(wakeWordDetected || isSpeaking || isProcessing) && (
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-cyan-400 opacity-75" />
+              )}
+              <span className={`relative inline-flex rounded-full h-3 w-3 ${wakeWordDetected ? 'bg-amber-400' : 'bg-cyan-500'}`} />
             </span>
           </div>
 
@@ -2318,9 +2344,9 @@ export default function App() {
             onClick={toggleListening}
             className={`p-3 rounded-xl border font-bold flex items-center justify-center transition-all ${
               wakeWordDetected
-                ? 'border-amber-400 bg-amber-950/70 text-amber-300 shadow-[0_0_20px_rgba(245,158,11,0.45)]'
+                ? 'border-amber-400 bg-amber-950/70 text-amber-300 shadow-[0_0_16px_rgba(245,158,11,0.45)]'
                 : isListening
-                ? 'border-cyan-800 bg-slate-900 text-cyan-400 hover:border-cyan-500'
+                ? 'border-cyan-900/70 bg-slate-900/90 text-cyan-400/80 hover:border-cyan-500/70'
                 : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
             }`}
             title={

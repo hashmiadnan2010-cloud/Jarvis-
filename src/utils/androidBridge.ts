@@ -33,8 +33,13 @@ interface JarvisAndroidInterface {
   hasDeviceLockPin?: () => boolean;
   unlockPhoneScreen?: () => string;
   enrollOwnerVoice?: () => boolean;
+  enrollOwnerVoiceTone?: (toneLabel: string) => boolean;
   setOwnerVoiceLockEnabled?: (enabled: boolean) => boolean;
+  setOwnerCommandShieldEnabled?: (enabled: boolean) => boolean;
   clearOwnerVoiceProfile?: () => boolean;
+  answerIncomingCall?: (spokenReason: string) => string;
+  endActivePhoneCall?: () => string;
+  setBusyCallAutoMode?: (enabled: boolean, reason: string) => boolean;
   saveUserName?: (name: string) => boolean;
   getUserName?: () => string;
   openDefaultAssistantSettings?: () => boolean;
@@ -42,6 +47,8 @@ interface JarvisAndroidInterface {
   consumePendingWakeCommand?: () => string;
   startNativeListening: () => boolean;
   stopNativeListening: () => boolean;
+  openNativeCommandWindow?: (durationMs: number) => boolean;
+  closeNativeCommandWindow?: () => boolean;
   speakNativeText: (text: string, langCode: string, rate: number, pitch: number) => boolean;
   speakNativeHindi: (text: string, rate: number, pitch: number) => boolean;
   stopNativeSpeaking: () => boolean;
@@ -260,12 +267,18 @@ export interface AndroidBackgroundStatus {
   alwaysOnServiceRunning: boolean;
   accessibilityEnabled: boolean;
   hasCallPermission: boolean;
+  hasAnswerCallsPermission: boolean;
   hasContactsPermission: boolean;
   hasDndAccess: boolean;
   canWriteSettings: boolean;
   hasDeviceLockPin: boolean;
   hasOwnerVoiceProfile: boolean;
+  hasSleepyToneSample: boolean;
+  ownerVoiceSampleCount: number;
   ownerVoiceLockEnabled: boolean;
+  ownerCommandShieldEnabled: boolean;
+  busyCallAutoEnabled: boolean;
+  busyCallReason: string;
 }
 
 let wakeLockSentinel: WakeLockSentinel | null = null;
@@ -283,12 +296,18 @@ export function getAndroidBackgroundStatus(): AndroidBackgroundStatus {
     alwaysOnServiceRunning: false,
     accessibilityEnabled: false,
     hasCallPermission: false,
+    hasAnswerCallsPermission: false,
     hasContactsPermission: false,
     hasDndAccess: false,
     canWriteSettings: false,
     hasDeviceLockPin: false,
     hasOwnerVoiceProfile: false,
+    hasSleepyToneSample: false,
+    ownerVoiceSampleCount: 0,
     ownerVoiceLockEnabled: false,
+    ownerCommandShieldEnabled: false,
+    busyCallAutoEnabled: false,
+    busyCallReason: 'taking a bath',
   };
   if (typeof window === 'undefined' || !window.JarvisAndroid?.getBackgroundStatus) {
     return fallback;
@@ -304,12 +323,18 @@ export function getAndroidBackgroundStatus(): AndroidBackgroundStatus {
       alwaysOnServiceRunning: Boolean(parsed.alwaysOnServiceRunning),
       accessibilityEnabled: Boolean(parsed.accessibilityEnabled),
       hasCallPermission: Boolean(parsed.hasCallPermission),
+      hasAnswerCallsPermission: Boolean(parsed.hasAnswerCallsPermission),
       hasContactsPermission: Boolean(parsed.hasContactsPermission),
       hasDndAccess: Boolean(parsed.hasDndAccess),
       canWriteSettings: Boolean(parsed.canWriteSettings),
       hasDeviceLockPin: Boolean(parsed.hasDeviceLockPin),
       hasOwnerVoiceProfile: Boolean(parsed.hasOwnerVoiceProfile),
+      hasSleepyToneSample: Boolean(parsed.hasSleepyToneSample),
+      ownerVoiceSampleCount: Number(parsed.ownerVoiceSampleCount || (parsed.hasOwnerVoiceProfile ? 1 : 0)),
       ownerVoiceLockEnabled: Boolean(parsed.ownerVoiceLockEnabled),
+      ownerCommandShieldEnabled: Boolean(parsed.ownerCommandShieldEnabled),
+      busyCallAutoEnabled: Boolean(parsed.busyCallAutoEnabled),
+      busyCallReason: String(parsed.busyCallReason || 'taking a bath'),
     };
   } catch {
     return fallback;
@@ -429,10 +454,16 @@ export function unlockDeviceScreen(): string {
   }
 }
 
-export function enrollOwnerVoiceProfile(): boolean {
-  if (typeof window === 'undefined' || !window.JarvisAndroid?.enrollOwnerVoice) return false;
+export function enrollOwnerVoiceProfile(toneLabel: 'normal' | 'sleepy' = 'normal'): boolean {
+  if (typeof window === 'undefined') return false;
   try {
-    return Boolean(window.JarvisAndroid.enrollOwnerVoice());
+    if (window.JarvisAndroid?.enrollOwnerVoiceTone) {
+      return Boolean(window.JarvisAndroid.enrollOwnerVoiceTone(toneLabel));
+    }
+    if (window.JarvisAndroid?.enrollOwnerVoice) {
+      return Boolean(window.JarvisAndroid.enrollOwnerVoice());
+    }
+    return false;
   } catch {
     return false;
   }
@@ -447,10 +478,46 @@ export function setOwnerVoiceLockEnabled(enabled: boolean): boolean {
   }
 }
 
+export function setOwnerCommandShieldEnabled(enabled: boolean): boolean {
+  if (typeof window === 'undefined' || !window.JarvisAndroid?.setOwnerCommandShieldEnabled) return false;
+  try {
+    return Boolean(window.JarvisAndroid.setOwnerCommandShieldEnabled(Boolean(enabled)));
+  } catch {
+    return false;
+  }
+}
+
 export function clearOwnerVoiceProfile(): boolean {
   if (typeof window === 'undefined' || !window.JarvisAndroid?.clearOwnerVoiceProfile) return false;
   try {
     return Boolean(window.JarvisAndroid.clearOwnerVoiceProfile());
+  } catch {
+    return false;
+  }
+}
+
+export function answerIncomingPhoneCall(spokenReason: string = ''): string {
+  if (typeof window === 'undefined' || !window.JarvisAndroid?.answerIncomingCall) return 'web_simulated';
+  try {
+    return String(window.JarvisAndroid.answerIncomingCall(spokenReason || '') || 'ok');
+  } catch {
+    return 'error';
+  }
+}
+
+export function endActivePhoneCall(): string {
+  if (typeof window === 'undefined' || !window.JarvisAndroid?.endActivePhoneCall) return 'web_simulated';
+  try {
+    return String(window.JarvisAndroid.endActivePhoneCall() || 'ok');
+  } catch {
+    return 'error';
+  }
+}
+
+export function setBusyCallAutoMode(enabled: boolean, reason: string = 'taking a bath'): boolean {
+  if (typeof window === 'undefined' || !window.JarvisAndroid?.setBusyCallAutoMode) return false;
+  try {
+    return Boolean(window.JarvisAndroid.setBusyCallAutoMode(Boolean(enabled), reason || 'taking a bath'));
   } catch {
     return false;
   }
@@ -490,6 +557,24 @@ export function consumeNativePendingWakeCommand(): string {
     return String(window.JarvisAndroid.consumePendingWakeCommand() || '').trim();
   } catch {
     return '';
+  }
+}
+
+export function openNativeCommandWindow(durationMs: number = 10000): boolean {
+  if (typeof window === 'undefined' || !window.JarvisAndroid?.openNativeCommandWindow) return false;
+  try {
+    return Boolean(window.JarvisAndroid.openNativeCommandWindow(Math.max(1000, Math.round(durationMs))));
+  } catch {
+    return false;
+  }
+}
+
+export function closeNativeCommandWindow(): boolean {
+  if (typeof window === 'undefined' || !window.JarvisAndroid?.closeNativeCommandWindow) return false;
+  try {
+    return Boolean(window.JarvisAndroid.closeNativeCommandWindow());
+  } catch {
+    return false;
   }
 }
 

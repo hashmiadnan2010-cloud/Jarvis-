@@ -21,6 +21,8 @@ export type IntentType =
   | 'SYSTEM_DIAGNOSTIC'
   | 'SEARCH_WEB'
   | 'STOP_SPEAKING'
+  | 'CALL_CONTROL'
+  | 'BUSY_CALL_MODE'
   | 'GENERAL_CONVERSATION';
 
 export interface Contact {
@@ -109,6 +111,9 @@ export interface CommandLog {
     ringerMode?: 'normal' | 'vibrate' | 'silent';
     pinCode?: string;
     userName?: string;
+    callAction?: 'answer' | 'end';
+    callReason?: string;
+    busyEnabled?: boolean;
   };
   quickFollowUps?: string[];
 }

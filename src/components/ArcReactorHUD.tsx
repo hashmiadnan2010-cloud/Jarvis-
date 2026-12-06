@@ -177,7 +177,7 @@ export const ArcReactorHUD: React.FC<ArcReactorHUDProps> = ({
               : isSpeaking
               ? 'bg-gradient-to-tr from-cyan-600/40 via-sky-400/20 to-black shadow-[0_0_50px_rgba(0,240,255,0.7)] border-2 border-cyan-300'
               : isListening
-              ? 'bg-slate-950/90 border border-emerald-500/60 hover:border-cyan-400/80 shadow-[0_0_22px_rgba(16,185,129,0.2)]'
+              ? 'bg-slate-950/90 border border-emerald-500/45 hover:border-cyan-400/70'
               : 'bg-black/80 border border-slate-700 hover:border-cyan-500/60'
           }`}
         >
@@ -225,7 +225,17 @@ export const ArcReactorHUD: React.FC<ArcReactorHUDProps> = ({
       {/* Voice Status & Subtitle Cards */}
       <div className="w-full max-w-xl mt-4 flex flex-col items-center text-center space-y-2">
         <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-mono bg-cyan-950/60 border border-cyan-500/30 text-cyan-300">
-          <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
+          <span
+            className={`w-2 h-2 rounded-full ${
+              wakeWordDetected
+                ? 'bg-amber-400 animate-pulse'
+                : isSpeaking || isProcessing
+                ? 'bg-cyan-400 animate-pulse'
+                : isListening
+                ? 'bg-emerald-400'
+                : 'bg-slate-500'
+            }`}
+          />
           <span>STATUS: {statusText.toUpperCase()}</span>
         </div>
 

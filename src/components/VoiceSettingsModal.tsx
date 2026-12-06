@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Settings, Volume2, Mic, Sparkles, Check, X, Play, Radio, ShieldCheck, Smartphone, BatteryCharging, Layers, Lock } from 'lucide-react';
+import { Settings, Volume2, Mic, Sparkles, Check, X, Play, Radio, ShieldCheck, Smartphone, BatteryCharging, Layers, Lock, PhoneCall } from 'lucide-react';
 import { PersonalityMode, VoiceSettings } from '../types/jarvis';
 import { JarvisSpeechEngine, VoiceOption } from '../utils/speech';
 import { jarvisAudio } from '../utils/audioFx';
@@ -16,6 +16,8 @@ import {
   requestUnrestrictedBatteryPermission,
   requestWriteSystemSettingsPermission,
   saveDeviceLockPin,
+  setBusyCallAutoMode,
+  setOwnerCommandShieldEnabled,
   setOwnerVoiceLockEnabled,
 } from '../utils/androidBridge';
 
@@ -65,6 +67,7 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
   const [bgStatus, setBgStatus] = useState<AndroidBackgroundStatus>(() => getAndroidBackgroundStatus());
   const [lockPinInput, setLockPinInput] = useState('');
   const [pinSavedMsg, setPinSavedMsg] = useState('');
+  const [busyReasonInput, setBusyReasonInput] = useState('He is taking a bath right now and cannot take your call.');
   const [voiceAuthState, setVoiceAuthState] = useState<{ status: string; message: string }>({
     status: 'idle',
     message: '',
@@ -84,7 +87,9 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
       setLanguage(settings.language || 'English');
       setLanguageCode(settings.languageCode || 'en-US');
       setSelectedVoiceName(settings.preferredHindiVoiceName || '');
-      setBgStatus(getAndroidBackgroundStatus());
+      const nextStatus = getAndroidBackgroundStatus();
+      setBgStatus(nextStatus);
+      setBusyReasonInput(nextStatus.busyCallReason || 'He is taking a bath right now and cannot take your call.');
       setVoiceAuthState({ status: 'idle', message: '' });
     }
   }, [isOpen, settings]);
@@ -513,7 +518,7 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
                   requestCoreRuntimePermissions();
                 }}
                 className={`p-2.5 rounded-lg border text-left transition-all cursor-pointer ${
-                  bgStatus.hasCallPermission && bgStatus.hasContactsPermission && bgStatus.hasMicPermission
+                  bgStatus.hasCallPermission && bgStatus.hasContactsPermission && bgStatus.hasMicPermission && bgStatus.hasAnswerCallsPermission
                     ? 'border-emerald-500/50 bg-emerald-950/40 text-emerald-200'
                     : 'border-amber-500/40 bg-slate-900/80 text-amber-200 hover:border-amber-400'
                 }`}
@@ -525,14 +530,14 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
                   </span>
                   <span className="text-[9px] px-1.5 py-0.5 rounded bg-black/50">
                     {bgStatus.isNativeAndroid
-                      ? bgStatus.hasCallPermission && bgStatus.hasContactsPermission
+                      ? bgStatus.hasCallPermission && bgStatus.hasContactsPermission && bgStatus.hasAnswerCallsPermission
                         ? 'GRANTED'
                         : 'ALLOW'
                       : 'APK'}
                   </span>
                 </div>
                 <div className="text-[10px] text-slate-400 mt-1 leading-tight">
-                  Direct phone calling &amp; real contact lookup without dialer prompt
+                  Direct phone calling, incoming call pickup &amp; real contact lookup
                 </div>
               </button>
 
@@ -612,12 +617,12 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
               {pinSavedMsg && <div className="text-[10px] font-mono text-emerald-300">{pinSavedMsg}</div>}
             </div>
 
-            {/* Owner Voice Recognition Lock Security */}
+            {/* Owner Voice Recognition Lock & Command Shield */}
             <div className="p-3 rounded-lg border border-emerald-500/30 bg-black/50 space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-bold font-mono text-emerald-300 flex items-center gap-1.5">
                   <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                  OWNER VOICE RECOGNITION (VOICE UNLOCK)
+                  OWNER VOICE RECOGNITION (MULTI-TONE)
                 </span>
                 <span
                   className={`text-[9px] font-mono px-1.5 py-0.5 rounded ${
@@ -626,11 +631,15 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
                       : 'bg-slate-900 text-amber-300 border border-amber-500/40'
                   }`}
                 >
-                  {bgStatus.hasOwnerVoiceProfile ? 'ENROLLED' : 'NOT ENROLLED'}
+                  {bgStatus.hasSleepyToneSample
+                    ? 'NORMAL + SLEEPY'
+                    : bgStatus.hasOwnerVoiceProfile
+                    ? `ENROLLED (${bgStatus.ownerVoiceSampleCount || 1})`
+                    : 'NOT ENROLLED'}
                 </span>
               </div>
               <p className="text-[10px] text-slate-400 leading-tight">
-                Enroll your voice once on this device. When enabled, ONLY your voice can unlock the phone lock screen via JARVIS speaker; others can use apps once unlocked.
+                Enroll both your normal voice and a sleepy/low-tone sample for reliable biometric verification across morning or tired vocal states while blocking unauthorized speakers.
               </p>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -647,9 +656,9 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
                     }
                     setVoiceAuthState({
                       status: 'listening',
-                      message: 'Speak clearly for 3 seconds: "Hey Jarvis unlock my phone"...',
+                      message: 'Speak clearly for 3 seconds in your normal voice: "Hey Jarvis unlock my phone"...',
                     });
-                    enrollOwnerVoiceProfile();
+                    enrollOwnerVoiceProfile('normal');
                   }}
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-black text-xs font-mono font-bold transition-colors cursor-pointer"
                 >
@@ -658,9 +667,32 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
                     {voiceAuthState.status === 'listening'
                       ? 'LISTENING (3s)...'
                       : bgStatus.hasOwnerVoiceProfile
-                      ? 'RE-RECORD VOICE'
+                      ? 'RE-RECORD NORMAL'
                       : 'RECORD OWNER VOICE'}
                   </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={voiceAuthState.status === 'listening'}
+                  onClick={() => {
+                    if (!bgStatus.isNativeAndroid) {
+                      setVoiceAuthState({
+                        status: 'error',
+                        message: 'Sleepy/low-tone calibration requires the Android APK.',
+                      });
+                      return;
+                    }
+                    setVoiceAuthState({
+                      status: 'listening',
+                      message: 'Speak naturally in a low or sleepy tone for 3 seconds...',
+                    });
+                    enrollOwnerVoiceProfile('sleepy');
+                  }}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-500/50 bg-cyan-950/60 hover:bg-cyan-900/60 disabled:opacity-50 text-cyan-200 text-xs font-mono font-bold transition-colors cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>{bgStatus.hasSleepyToneSample ? 'UPDATE SLEEPY TONE' : 'ADD SLEEPY / LOW TONE'}</span>
                 </button>
 
                 {bgStatus.hasOwnerVoiceProfile && (
@@ -695,6 +727,23 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
                 />
               </label>
 
+              <label className="flex items-center justify-between pt-0.5 cursor-pointer">
+                <span className="text-[11px] font-mono text-slate-200">
+                  Owner Command Shield (Verify BG Commands)
+                </span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(bgStatus.ownerCommandShieldEnabled)}
+                  disabled={!bgStatus.hasOwnerVoiceProfile && bgStatus.isNativeAndroid}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setOwnerCommandShieldEnabled(checked);
+                    setBgStatus(getAndroidBackgroundStatus());
+                  }}
+                  className="w-4 h-4 accent-cyan-400"
+                />
+              </label>
+
               {voiceAuthState.message && (
                 <div
                   className={`text-[10px] font-mono ${
@@ -708,6 +757,50 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
                   {voiceAuthState.message}
                 </div>
               )}
+            </div>
+
+            {/* Automated Bath / Busy Call Handler */}
+            <div className="p-3 rounded-lg border border-amber-500/35 bg-amber-950/10 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold font-mono text-amber-300 flex items-center gap-1.5">
+                  <PhoneCall className="w-3.5 h-3.5 text-amber-400" />
+                  AUTO CALL HANDLER (BATH / BUSY MODE)
+                </span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(bgStatus.busyCallAutoEnabled)}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setBusyCallAutoMode(checked, busyReasonInput);
+                    setBgStatus(getAndroidBackgroundStatus());
+                    if (checked) jarvisAudio.playTaskSuccess();
+                  }}
+                  className="w-4 h-4 accent-amber-400 cursor-pointer"
+                />
+              </div>
+              <p className="text-[10px] text-slate-400 leading-tight">
+                Say &quot;Main naha raha hun, koi call aaye toh utha ke bol dena busy hun&quot; or toggle here. Automatically answers incoming calls on speakerphone and speaks your busy message aloud.
+              </p>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={busyReasonInput}
+                  onChange={(e) => setBusyReasonInput(e.target.value)}
+                  placeholder="Spoken message when busy..."
+                  className="flex-1 bg-slate-900 border border-amber-900/60 text-xs text-amber-100 px-2.5 py-1.5 rounded-lg font-mono focus:outline-none focus:border-amber-400"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBusyCallAutoMode(Boolean(bgStatus.busyCallAutoEnabled), busyReasonInput);
+                    setBgStatus(getAndroidBackgroundStatus());
+                    jarvisAudio.playTaskSuccess();
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-black text-xs font-mono font-bold transition-colors cursor-pointer"
+                >
+                  SAVE
+                </button>
+              </div>
             </div>
           </div>
 

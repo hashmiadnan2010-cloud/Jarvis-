@@ -674,17 +674,62 @@ function parseCommandLocally(
   let mediaAction: 'play' | 'pause' | 'next' | 'previous' | undefined;
   let pinCode: string | undefined;
   let userNamePayload: string | undefined;
+  let callAction: 'answer' | 'end' | undefined;
+  let callReason: string | undefined;
+  let busyEnabled: boolean | undefined;
+
+  const isBusyDisableCue =
+    /\b(?:disable|turn\s+off|off|stop|band)\s+(?:the\s+)?(?:busy|bath|auto\s*answer|auto\s*call)\s*(?:mode)?\b/i.test(lower) ||
+    /\b(?:i\s+am\s+back|main\s+aa\s+gaya|naha\s+liya|ab\s+free)\b/i.test(lower) ||
+    /बिजी\s*मोड\s*बंद|मैं\s*नहा\s*लिया/.test(command);
+  const isBusyEnableCue =
+    (/\b(?:naha|nahane|bath|shower|meeting|driving|busy)\b/i.test(lower) && /\b(?:call|aaye|aayega|answer|utha|mode|on|enable|chalu|bol)\b/i.test(lower)) ||
+    /\b(?:enable|turn\s+on|activate)\s+(?:the\s+)?(?:busy|bath|auto\s*answer)\s*(?:mode)?\b/i.test(lower) ||
+    /नहा\s*रहा|नहाने\s*जा/.test(command);
+  const isCallAnswerCue =
+    /\b(?:pick\s*up|answer|receive|accept|utha(?:o|lo|le)|uthaiye)\b/i.test(lower) &&
+    (/\b(?:call|phone)\b/i.test(lower) || /कॉल|फोन/.test(command));
+  const isCallEndCue =
+    /\b(?:end|cut|hang\s*up|disconnect|decline|reject|kaat(?:o|\s*do)?)\b/i.test(lower) &&
+    (/\b(?:call|phone)\b/i.test(lower) || /कॉल|फोन/.test(command));
 
   const cleanForStop = command.toLowerCase().replace(/[.,!?।]+/g, ' ').replace(/\s+/g, ' ').trim();
   const isStopSpeaking =
-    cleanForStop.split(' ').filter(Boolean).length <= 4 &&
-    (/^(?:(?:hey\s+)?jarvis\s+)?(?:stop(?:\s+please|\s+it|\s+now|\s+speaking|\s+talking)?|please\s+stop|shut\s*up|be\s+quiet|quiet|cancel|enough|stop\s+jarvis)$/i.test(cleanForStop) ||
-      /^(?:(?:हे\s+)?जार्विस\s+)?(?:ruko|ruk\s*jao|bas|bas\s*karo|chup|band\s*karo|stop\s*karo)$/i.test(cleanForStop) ||
-      /^(?:स्टॉप|रुको|रुक\s*जाओ|बस|बस\s*करो|चुप|चुप\s*हो\s*जाओ|बंद\s*करो)(?:\s+प्लीज)?$/.test(command.trim()));
+    cleanForStop.split(' ').filter(Boolean).length <= 5 &&
+    (/^(?:(?:hey|hay|he|ok|okay|yes|hi|haan|ha|listen)[,\s]+)?(?:jarvis[,\s]+)?(?:stop(?:\s+please|\s+it|\s+now|\s+speaking|\s+talking)?|please\s+stop|shut\s*up|be\s+quiet|quiet|cancel|enough|stop\s+jarvis)$/i.test(cleanForStop) ||
+      /^(?:(?:hey|hay|he|ok|okay|yes|hi|haan|ha|listen|हे|ओके|यस|हाँ|हां|सुनो)[,\s]+)?(?:जार्विस[,\s]+|jarvis[,\s]+)?(?:ruko|ruk\s*jao|bas|bas\s*karo|chup|band\s*karo|stop\s*karo)$/i.test(cleanForStop) ||
+      /^(?:(?:हे|ओके|यस|हाँ|हां|सुनो)[,\s]+)?(?:जार्विस[,\s]+)?(?:स्टॉप|रुको|रुक\s*जाओ|बस|बस\s*करो|चुप|चुप\s*हो\s*जाओ|बंद\s*करो)(?:\s+प्लीज)?$/.test(command.trim()));
 
-  // 0. Stop speaking, Lock unlock, Lock PIN setup, Permissions, Name setup, Standby, or Device Settings
+  // 0. Stop speaking, Lock unlock, Lock PIN setup, Permissions, Call controls, Name setup, Standby, or Device Settings
   if (isStopSpeaking) {
     intent = 'STOP_SPEAKING';
+  } else if (isBusyDisableCue) {
+    intent = 'BUSY_CALL_MODE';
+    busyEnabled = false;
+  } else if (isBusyEnableCue && !isCallAnswerCue && !isCallEndCue) {
+    intent = 'BUSY_CALL_MODE';
+    busyEnabled = true;
+    callReason = /\b(?:naha|bath|shower)\b|नहा/i.test(command)
+      ? 'He is taking a bath right now and cannot take your call.'
+      : /\bmeeting\b/i.test(lower)
+      ? 'He is in a meeting right now and cannot take your call.'
+      : /\bdriv/i.test(lower)
+      ? 'He is driving right now and cannot take your call.'
+      : 'He is busy right now and cannot take your call.';
+  } else if (isCallEndCue) {
+    intent = 'CALL_CONTROL';
+    callAction = 'end';
+  } else if (isCallAnswerCue) {
+    intent = 'CALL_CONTROL';
+    callAction = 'answer';
+    const speakMatch = command.match(/(?:tell\s+(?:them|him|her)|say(?:\s+that)?|bol\s*(?:do|dena|de)(?:\s+ki)?|bata\s*(?:do|dena)(?:\s+ki)?|कह\s*दो|बता\s*दो|बोल\s*दो)\s+(.+)$/i);
+    if (speakMatch && speakMatch[1]) {
+      callReason = speakMatch[1].trim();
+    } else if (/\b(?:naha|bath)\b|नहा/i.test(command)) {
+      callReason = 'He is taking a bath right now and will call you back soon.';
+    } else if (/\bbusy\b|व्यस्त/i.test(command)) {
+      callReason = 'He is busy right now and will call you back shortly.';
+    }
   } else if (lockPinToSave) {
     intent = 'SET_LOCK_PIN';
     pinCode = lockPinToSave;
@@ -845,6 +890,27 @@ function parseCommandLocally(
   if (intent === 'STOP_SPEAKING') {
     englishText = 'Stopped speaking.';
     spokenText = '';
+  } else if (intent === 'BUSY_CALL_MODE') {
+    englishText = busyEnabled
+      ? 'Yes sir, auto call handler enabled. If anyone calls while you are busy, I will answer on speaker and inform them.'
+      : 'Yes sir, auto call handler disabled.';
+    spokenText = isHindiMode
+      ? busyEnabled
+        ? 'जी सर, ऑटो कॉल हैंडलर चालू हो गया है। कोई कॉल आने पर मैं स्पीकर पर उठाकर उन्हें आपकी व्यस्तता बता दूँगा।'
+        : 'जी सर, ऑटो कॉल हैंडलर बंद कर दिया गया है।'
+      : englishText;
+  } else if (intent === 'CALL_CONTROL') {
+    englishText =
+      callAction === 'end'
+        ? 'Yes sir, ending the call.'
+        : callReason
+        ? `Yes sir, answering the call and speaking: "${callReason}".`
+        : 'Yes sir, answering the incoming call.';
+    spokenText = isHindiMode
+      ? callAction === 'end'
+        ? 'जी सर, कॉल काट रहा हूँ।'
+        : callReason || 'जी सर, कॉल उठा रहा हूँ।'
+      : englishText;
   } else if (intent === 'SET_LOCK_PIN') {
     englishText = 'Yes sir, your device lock PIN has been saved securely on this phone for voice unlock.';
     spokenText = isHindiMode
@@ -1177,6 +1243,9 @@ function parseCommandLocally(
       ringerMode,
       pinCode,
       userName: userNamePayload || undefined,
+      callAction,
+      callReason,
+      busyEnabled,
       terminalCommand: intent === 'SYSTEM_TERMINAL' ? 'status --report' : undefined,
     },
     quickFollowUps: ['Call Mom', 'Search on YouTube', 'Turn on Wi-Fi'],
@@ -1329,6 +1398,8 @@ TASK CLASSIFICATION:
 - SET_USER_NAME: When the user tells you their name (e.g. "my name is Ali", "call me Zaid", "मेरा नाम राहुल है"). Set actionPayload.userName to their clean name and confirm warmly.
 - OPEN_OVERLAY_PERMISSION: When the user asks to enable "Display over other apps", "floating logo permission", or "appear on top".
 - OPEN_ACCESSIBILITY_PERMISSION: When the user asks to enable "WhatsApp auto send", "auto send permission", or "accessibility service".
+- BUSY_CALL_MODE: Enable or disable automatic incoming call answering on speakerphone with a spoken busy message ("Main naha raha hun koi call aaye toh utha ke bol dena busy hun", "turn off busy mode"). Set actionPayload.busyEnabled (boolean) and actionPayload.callReason.
+- CALL_CONTROL: Pick up or end an incoming/active phone call ("call uthao", "pick up the call", "end call", "call kaat do"). Set actionPayload.callAction ("answer"|"end") and optional actionPayload.callReason.
 - SYSTEM_DIAGNOSTIC: Check phone battery level, charging state, network status, or system diagnostics using LIVE DEVICE CLOCK & TELEMETRY.
 - SYSTEM_TERMINAL: Run bash/diagnostics/ping commands.
 - GENERAL_CONVERSATION: Answer any knowledge question, today's date/day/time, math, coding, advice, joke, or friendly chat completely! If asked "what is my name", check LIVE DEVICE CLOCK & TELEMETRY userName (${resolvedDeviceContext?.userName || 'not saved yet'}).
@@ -1347,7 +1418,7 @@ Produce pure structured JSON conforming to the schema.`;
         properties: {
           intent: {
             type: Type.STRING,
-            description: 'Primary intent (SET_LANGUAGE, SET_USER_NAME, OPEN_OVERLAY_PERMISSION, OPEN_ACCESSIBILITY_PERMISSION, DEVICE_SETTING, CALL_CONTACT, INSTAGRAM_SEND, PLAY_MUSIC, WHATSAPP_SEND, SEARCH_WEB, LAUNCH_APP, SYSTEM_VOLUME, SYSTEM_BRIGHTNESS, SYSTEM_TERMINAL, SYSTEM_DIAGNOSTIC, GENERAL_CONVERSATION)',
+            description: 'Primary intent (SET_LANGUAGE, SET_USER_NAME, OPEN_OVERLAY_PERMISSION, OPEN_ACCESSIBILITY_PERMISSION, CALL_CONTROL, BUSY_CALL_MODE, DEVICE_SETTING, CALL_CONTACT, INSTAGRAM_SEND, PLAY_MUSIC, WHATSAPP_SEND, SEARCH_WEB, LAUNCH_APP, SYSTEM_VOLUME, SYSTEM_BRIGHTNESS, SYSTEM_TERMINAL, SYSTEM_DIAGNOSTIC, GENERAL_CONVERSATION)',
           },
           englishActionSummary: {
             type: Type.STRING,
@@ -1380,6 +1451,9 @@ Produce pure structured JSON conforming to the schema.`;
               targetLanguage: { type: Type.STRING, description: 'Target language label when intent is SET_LANGUAGE (e.g. Hindi, English, Spanish)' },
               targetLanguageCode: { type: Type.STRING, description: 'BCP-47 language code when intent is SET_LANGUAGE (e.g. hi-IN, en-US, es-ES)' },
               userName: { type: Type.STRING, description: 'User name when intent is SET_USER_NAME' },
+              callAction: { type: Type.STRING, description: 'answer or end when intent is CALL_CONTROL' },
+              callReason: { type: Type.STRING, description: 'Spoken busy reason for callers' },
+              busyEnabled: { type: Type.BOOLEAN, description: 'Whether auto busy call handler is enabled' },
             },
           },
           quickFollowUps: {
@@ -1468,6 +1542,8 @@ Produce pure structured JSON conforming to the schema.`;
         'SET_USER_NAME',
         'OPEN_OVERLAY_PERMISSION',
         'OPEN_ACCESSIBILITY_PERMISSION',
+        'CALL_CONTROL',
+        'BUSY_CALL_MODE',
         'STANDBY_BACKGROUND',
         'CALL_CONTACT',
         'INSTAGRAM_SEND',

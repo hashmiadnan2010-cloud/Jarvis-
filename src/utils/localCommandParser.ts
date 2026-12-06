@@ -44,12 +44,86 @@ export function isStopSpeakingCommandClient(command: string): boolean {
   const clean = command.toLowerCase().replace(/[.,!?।]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (!clean) return false;
   const words = clean.split(' ').filter(Boolean);
-  if (words.length > 4) return false;
+  if (words.length > 5) return false;
   return (
-    /^(?:(?:hey\s+)?jarvis\s+)?(?:stop(?:\s+please|\s+it|\s+now|\s+speaking|\s+talking)?|please\s+stop|shut\s*up|be\s+quiet|quiet|cancel|enough|stop\s+jarvis)$/i.test(clean) ||
-    /^(?:(?:हे\s+)?जार्विस\s+)?(?:ruko|ruk\s*jao|bas|bas\s*karo|chup|band\s*karo|stop\s*karo)$/i.test(clean) ||
-    /^(?:स्टॉप|रुको|रुक\s*जाओ|बस|बस\s*करो|चुप|चुप\s*हो\s*जाओ|बंद\s*करो)(?:\s+प्लीज)?$/.test(command.trim())
+    /^(?:(?:hey|ok|okay|yes|hi)\s+)?(?:jarvis\s+)?(?:stop(?:\s+please|\s+it|\s+now|\s+speaking|\s+talking)?|please\s+stop|shut\s*up|be\s+quiet|quiet|cancel|enough|stop\s+jarvis)$/i.test(clean) ||
+    /^(?:(?:हे|ओके|यस|हाँ)\s+)?(?:जार्विस\s+)?(?:ruko|ruk\s*jao|bas|bas\s*karo|chup|band\s*karo|stop\s*karo)$/i.test(clean) ||
+    /^(?:(?:हे|ओके|यस|हाँ)\s+)?(?:जार्विस\s+)?(?:स्टॉप|रुको|रुक\s*जाओ|बस|बस\s*करो|चुप|चुप\s*हो\s*जाओ|बंद\s*करो)(?:\s+प्लीज)?$/.test(command.trim())
   );
+}
+
+function extractCallControlClient(command: string): { callAction: 'answer' | 'end'; callReason?: string } | null {
+  const trimmed = command.trim();
+  const lower = trimmed.toLowerCase();
+
+  const isAnswer =
+    /\b(?:pick\s*up|answer|accept|attend|receive)\s+(?:the\s+|this\s+|incoming\s+|my\s+)?(?:phone\s+)?(?:call|phone)\b/i.test(lower) ||
+    /\b(?:call|phone)\s+(?:uthao|utha\s*lo|utha\s*de|utha\s*do|pick\s*karo|receive\s*karo|accept\s*karo)\b/i.test(lower) ||
+    /(?:कॉल|फोन)\s*(?:उठाओ|उठा\s*लो|उठा\s*दो|पिक\s*करो|रिसीव\s*करो)/.test(trimmed);
+
+  const isEnd =
+    /\b(?:end|cut|disconnect|hang\s*up|decline|reject|drop)\s+(?:the\s+|this\s+|current\s+|ongoing\s+)?(?:phone\s+)?call\b/i.test(lower) ||
+    /\b(?:call|phone)\s+(?:kaat\s*do|kat\s*do|kaato|band\s*karo|disconnect\s*karo|end\s*karo)\b/i.test(lower) ||
+    /\bhang\s*up\b/i.test(lower) ||
+    /(?:कॉल|फोन)\s*(?:काट\s*दो|काटो|बंद\s*करो|कट\s*करो)/.test(trimmed);
+
+  // Exclude auto-mode conditional phrases ("if someone calls / koi call aaye toh")
+  if (/\b(koi\s+call\s+aaye|if\s+anyone\s+calls|if\s+someone\s+calls|when\s+anyone\s+calls|jab\s+call\s+aaye|taking\s+a\s+bath|taking\s+a\s+shower|naha\s+raha)\b/i.test(lower) && !isAnswer) {
+    return null;
+  }
+  if (/\b(koi\s+call\s+aaye|if\s+anyone\s+calls|if\s+someone\s+calls|कोई\s+कॉल\s+आए)\b/i.test(trimmed)) {
+    return null;
+  }
+
+  if (isEnd) {
+    return { callAction: 'end' };
+  }
+  if (isAnswer) {
+    let reason = '';
+    const m =
+      trimmed.match(/\b(?:aur|and)\s+(?:bol\s*do|bol\s*dena|say|tell\s+(?:them|him|her)|batana)\s+(?:ki\s+|that\s+)?(.+)$/i) ||
+      trimmed.match(/\b(?:say|saying|tell\s+them|bol\s*do|bol\s*dena)\s+(?:ki\s+|that\s+)?(.+)$/i) ||
+      trimmed.match(/(?:बोल\s*दो|बोल\s*देना|बता\s*देना)\s*(?:कि\s+)?(.+)$/);
+    if (m && m[1]) {
+      reason = m[1].trim();
+    }
+    return { callAction: 'answer', callReason: reason };
+  }
+  return null;
+}
+
+function extractBusyCallModeClient(command: string): { enabled: boolean; reason: string } | null {
+  const trimmed = command.trim();
+  const lower = trimmed.toLowerCase();
+
+  const turnsOff =
+    /\b(?:turn\s+off|stop|disable|band\s+karo|hatado|cancel)\s+(?:the\s+)?(?:busy|bath|auto\s*call|auto\s*answer)\s*(?:mode|handler)?\b/i.test(lower) ||
+    /\b(?:i\s*am\s+back|main\s+aa\s+gaya|naha\s+liya|free\s+ho\s+gaya)\b/i.test(lower) ||
+    /(?:मैं\s*आ\s*गया|नहा\s*लिया|बिजी\s*मोड\s*बंद|कॉल\s*मोड\s*बंद)/.test(trimmed);
+  if (turnsOff) {
+    return { enabled: false, reason: '' };
+  }
+
+  const hasAutoCue =
+    /\b(?:taking\s+a\s+(?:bath|shower)|in\s+(?:the\s+)?(?:bath|bathroom|shower)|naha\s+raha|nahane\s+ja\s+raha|auto\s*(?:answer|call)\s*(?:mode)?|handle\s+(?:my\s+)?(?:incoming\s+)?calls)\b/i.test(lower) ||
+    /(?:नहा\s*रहा|नहाने\s*जा\s*रहा|कोई\s*कॉल\s*आए|कॉल\s*आए\s*तो)/.test(trimmed) ||
+    (/\b(busy|occupied|unavailable)\b/i.test(lower) && /\b(call|calls|answer|pick|utha|handle)\b/i.test(lower));
+
+  if (!hasAutoCue) return null;
+
+  let reason = 'taking a bath';
+  if (/naha|bath|shower|bathroom|नहा/.test(lower + trimmed)) {
+    reason = 'taking a bath';
+  } else if (/meeting|class|office|मीटिंग/.test(lower)) {
+    reason = 'in a meeting';
+  } else if (/sleep|so\s+raha|सो\s*रहा/.test(lower)) {
+    reason = 'sleeping';
+  } else if (/driv|गाड़ी/.test(lower)) {
+    reason = 'driving';
+  } else {
+    reason = 'busy right now';
+  }
+  return { enabled: true, reason };
 }
 
 export function isHighConfidenceFastAction(command: string, parsedLocal: { intent?: string; actionPayload?: { searchQuery?: string } }): boolean {
@@ -57,6 +131,8 @@ export function isHighConfidenceFastAction(command: string, parsedLocal: { inten
   const intent = parsedLocal?.intent || 'GENERAL_CONVERSATION';
   if (
     intent === 'STOP_SPEAKING' ||
+    intent === 'CALL_CONTROL' ||
+    intent === 'BUSY_CALL_MODE' ||
     intent === 'SET_LANGUAGE' ||
     intent === 'DEVICE_SETTING' ||
     intent === 'PLAY_MUSIC' ||
@@ -261,7 +337,7 @@ function matchContactClient(lower: string, contacts: Contact[] = [], rawCommand:
 
 function extractSpokenPersonNameClient(command: string): string {
   const withoutBody = command
-    .replace(/^(?:hey|hay|he|ok|hi|hello|हे)[,\s]+(?:jarvis|जार्विस|जर्विस)[,\s:-]*/i, '')
+    .replace(/^(?:hey|hay|he|ok|okay|yes|hi|hello|yo|ha|haan|listen|हे|ओके|यस|हाँ|सुनो)[,\s]+(?:jarvis|जार्विस|जर्विस)[,\s:-]*/i, '')
     .replace(/(?:\b(?:that|saying|ki)\b|कि|:).*$/i, '')
     .trim();
 
@@ -340,7 +416,7 @@ function extractAppSearchClient(command: string): { appId: string; appLabel: str
   }
 
   let query = trimmed
-    .replace(/^(?:hey|hay|he|ok|hi|hello|हे)[,\s]+(?:jarvis|जार्विस|जर्विस|youtube|yt|यूट्यूब|google|गूगल|spotify|स्पॉटिफाई|instagram|insta|ig|इंस्टाग्राम|इंस्टा)[,\s:-]*/i, '')
+    .replace(/^(?:hey|hay|he|ok|okay|yes|hi|hello|yo|ha|haan|listen|हे|ओके|यस|हाँ|सुनो)[,\s]+(?:jarvis|जार्विस|जर्विस|youtube|yt|यूट्यूब|google|गूगल|spotify|स्पॉटिफाई|instagram|insta|ig|इंस्टाग्राम|इंस्टा)[,\s:-]*/i, '')
     .replace(/^(?:please|kindly)?\s*(?:open|launch|start|kholo)\s+(?:the\s+)?(?:app|application)?\s*(?:and\s+)?/i, '')
     .replace(/^(?:on|in|pe|par|mein|me|पर|में|पे|ऑन)?\s*(?:youtube|yt|यूट्यूब|google|गूगल|chrome|browser|spotify|स्पॉटिफाई|instagram|insta|ig|इंस्टाग्राम|इंस्टा|google\s*maps?|maps?|play\s*store)[,\s:-]*/i, '')
     .replace(/\s+(?:on|in|pe|par|mein|me|पर|में|पे|ऑन)\s*(?:youtube|yt|यूट्यूब|google|गूगल|chrome|browser|spotify|स्पॉटिफाई|instagram|insta|ig|इंस्टाग्राम|इंस्टा|google\s*maps?|maps?|play\s*store)\b.*$/i, '')
@@ -787,13 +863,26 @@ export function parseCommandLocallyClient(
   const userNameToSave = extractUserNameSetupClient(command);
   const wantsOverlayPermission = isOverlayPermissionCommandClient(command);
   const wantsAccessibilityAutoSend = isAccessibilityAutoSendCommandClient(command);
+  const busyCallCmd = extractBusyCallModeClient(command);
+  const callCtrlCmd = extractCallControlClient(command);
 
   let mediaAction: 'play' | 'pause' | 'next' | 'previous' | undefined;
   let pinCode: string | undefined;
   let userNamePayload: string | undefined;
+  let callAction: 'answer' | 'end' | undefined;
+  let callReason: string | undefined;
+  let busyEnabled: boolean | undefined;
 
   if (isStopSpeakingCommandClient(command)) {
     intent = 'STOP_SPEAKING';
+  } else if (busyCallCmd) {
+    intent = 'BUSY_CALL_MODE';
+    busyEnabled = busyCallCmd.enabled;
+    callReason = busyCallCmd.reason;
+  } else if (callCtrlCmd) {
+    intent = 'CALL_CONTROL';
+    callAction = callCtrlCmd.callAction;
+    callReason = callCtrlCmd.callReason;
   } else if (lockPinToSave) {
     intent = 'SET_LOCK_PIN';
     pinCode = lockPinToSave;
@@ -900,6 +989,30 @@ export function parseCommandLocallyClient(
   if (intent === 'STOP_SPEAKING') {
     englishActionSummary = 'Stopped speaking.';
     hindiVoiceReply = '';
+  } else if (intent === 'BUSY_CALL_MODE') {
+    if (busyEnabled) {
+      englishActionSummary = `Yes sir, Busy Call Auto-Handler enabled (${callReason || 'busy'}). I will answer incoming calls on speakerphone and inform the caller.`;
+      hindiVoiceReply = isHindiMode
+        ? 'जी सर, आप आराम से नहाइए। कोई भी कॉल आएगी तो मैं स्पीकर पर उठाकर उन्हें बता दूँगा कि आप अभी बिज़ी हैं।'
+        : englishActionSummary;
+    } else {
+      englishActionSummary = 'Yes sir, Busy Call Auto-Handler has been turned off.';
+      hindiVoiceReply = isHindiMode ? 'जी सर, ऑटो कॉल हैंडलर मोड बंद कर दिया गया है।' : englishActionSummary;
+    }
+  } else if (intent === 'CALL_CONTROL') {
+    if (callAction === 'end') {
+      englishActionSummary = 'Yes sir, ending the phone call now.';
+      hindiVoiceReply = isHindiMode ? 'जी सर, कॉल काट रहा हूँ।' : englishActionSummary;
+    } else {
+      englishActionSummary = callReason
+        ? `Yes sir, answering the call on speakerphone and saying: "${callReason}".`
+        : 'Yes sir, answering the incoming call on speakerphone.';
+      hindiVoiceReply = isHindiMode
+        ? callReason
+          ? `जी सर, कॉल स्पीकर पर उठाकर बोल रहा हूँ: ${callReason}`
+          : 'जी सर, कॉल स्पीकर पर उठा रहा हूँ।'
+        : englishActionSummary;
+    }
   } else if (intent === 'SET_LOCK_PIN') {
     englishActionSummary = 'Yes sir, your device lock PIN has been saved securely on this phone for voice unlock.';
     hindiVoiceReply = isHindiMode
@@ -1203,6 +1316,9 @@ export function parseCommandLocallyClient(
       ringerMode,
       pinCode,
       userName: userNamePayload,
+      callAction,
+      callReason,
+      busyEnabled,
     },
     quickFollowUps: ['Call Mom', 'Search on YouTube', 'Turn on Wi-Fi'],
   };
