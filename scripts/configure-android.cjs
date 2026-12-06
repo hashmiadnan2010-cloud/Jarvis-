@@ -1901,33 +1901,43 @@ public class JarvisCommandHelper {
     }
 
     public static void enableSpeakerForCall(Context ctx) {
+        enableSpeakerForCall(ctx, true);
+    }
+
+    public static void enableSpeakerForCall(Context ctx, boolean enable) {
         if (ctx == null) return;
         try {
             AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
             if (am == null) return;
             try {
-                am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                am.setMode(enable ? AudioManager.MODE_IN_COMMUNICATION : AudioManager.MODE_NORMAL);
             } catch (Throwable ignored) {
             }
             try {
-                am.setSpeakerphoneOn(true);
+                am.setSpeakerphoneOn(enable);
             } catch (Throwable ignored) {
             }
-            try {
-                int maxMusic = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
-                int curMusic = am.getStreamVolume(AudioManager.STREAM_MUSIC);
-                if (curMusic < Math.round(maxMusic * 0.85f)) {
-                    am.setStreamVolume(AudioManager.STREAM_MUSIC, Math.round(maxMusic * 0.90f), 0);
+            if (enable) {
+                try {
+                    int maxMusic = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                    int curMusic = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+                    if (curMusic < Math.round(maxMusic * 0.85f)) {
+                        am.setStreamVolume(AudioManager.STREAM_MUSIC, Math.round(maxMusic * 0.90f), 0);
+                    }
+                    int maxVoice = am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL);
+                    int curVoice = am.getStreamVolume(AudioManager.STREAM_VOICE_CALL);
+                    if (curVoice < Math.round(maxVoice * 0.85f)) {
+                        am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, Math.round(maxVoice * 0.90f), 0);
+                    }
+                } catch (Throwable ignored) {
                 }
-                int maxVoice = am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL);
-                int curVoice = am.getStreamVolume(AudioManager.STREAM_VOICE_CALL);
-                if (curVoice < Math.round(maxVoice * 0.85f)) {
-                    am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, Math.round(maxVoice * 0.90f), 0);
-                }
-            } catch (Throwable ignored) {
             }
         } catch (Throwable ignored) {
         }
+    }
+
+    public static String answerIncomingCall(Context ctx) {
+        return answerIncomingCall(ctx, true);
     }
 
     public static String answerIncomingCall(Context ctx, boolean enableSpeaker) {
@@ -1955,14 +1965,14 @@ public class JarvisCommandHelper {
         }
 
         if (enableSpeaker) {
-            enableSpeakerForCall(ctx);
-            new Handler(Looper.getMainLooper()).postDelayed(() -> enableSpeakerForCall(ctx), 750L);
-            new Handler(Looper.getMainLooper()).postDelayed(() -> enableSpeakerForCall(ctx), 1600L);
+            enableSpeakerForCall(ctx, true);
+            new Handler(Looper.getMainLooper()).postDelayed(() -> enableSpeakerForCall(ctx, true), 750L);
+            new Handler(Looper.getMainLooper()).postDelayed(() -> enableSpeakerForCall(ctx, true), 1600L);
         }
 
         if (answered) return "ok:answered";
         if (a11yReady) return "armed_accessibility";
-        return hasPerm ? "no_ringing_call" : "needs_call_permission";
+        return hasPerm ? "no_ringing_call" : "needs_answer_permission";
     }
 
     public static String endActivePhoneCall(Context ctx) {
@@ -1988,7 +1998,7 @@ public class JarvisCommandHelper {
 
         if (ended) return "ok:ended";
         if (a11yReady) return "armed_accessibility";
-        return hasPerm ? "no_active_call" : "needs_call_permission";
+        return hasPerm ? "no_active_call" : "needs_answer_permission";
     }
 
     public static boolean isPackageInstalled(Context ctx, String pkgName) {
@@ -8231,12 +8241,26 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public String answerIncomingCall() {
+            return answerIncomingCall("");
+        }
+
+        @JavascriptInterface
+        public String answerIncomingCall(String spokenReason) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                     && ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.ANSWER_PHONE_CALLS) != PackageManager.PERMISSION_GRANTED) {
                 runOnUiThread(MainActivity.this::requestJarvisPermissions);
                 return "needs_answer_permission";
             }
-            return JarvisCommandHelper.answerIncomingCall(MainActivity.this);
+            String res = JarvisCommandHelper.answerIncomingCall(MainActivity.this, true);
+            if (spokenReason != null && !spokenReason.trim().isEmpty()
+                    && (res.startsWith("ok") || res.startsWith("armed_accessibility"))) {
+                final String msg = spokenReason.trim();
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                    JarvisCommandHelper.enableSpeakerForCall(MainActivity.this, true);
+                    speakNativeText(msg, "en-US", 1.02f, 1.0f);
+                }, 1350L);
+            }
+            return res;
         }
 
         @JavascriptInterface
