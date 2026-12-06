@@ -35,7 +35,7 @@ import { LowBatteryWarningOverlay } from './components/LowBatteryWarningOverlay'
 import { DownloadModal } from './components/DownloadModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { Contact, PCApp, SystemState, VoiceSettings, CommandLog, TerminalEntry } from './types/jarvis';
+import { Contact, IntentType, PCApp, SystemState, VoiceSettings, CommandLog, TerminalEntry } from './types/jarvis';
 import { jarvisSpeech } from './utils/speech';
 import { jarvisAudio } from './utils/audioFx';
 import {
@@ -438,7 +438,19 @@ export default function App() {
       const saved = localStorage.getItem('jarvis_contacts');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed
+            .filter((c) => c && typeof c === 'object')
+            .map((c, idx) => ({
+              id: String(c.id || `c-saved-${idx}`),
+              name: String(c.name || ''),
+              relation: String(c.relation || 'Contact'),
+              phone: String(c.phone || ''),
+              avatar: String(c.avatar || ''),
+              status: c.status === 'online' || c.status === 'away' || c.status === 'busy' ? c.status : 'online',
+              lastMessage: typeof c.lastMessage === 'string' ? c.lastMessage : undefined,
+            }));
+        }
       }
     } catch {}
     return INITIAL_CONTACTS;
@@ -535,10 +547,10 @@ export default function App() {
           );
           const merged = [...customSaved];
           const seenPhones = new Set(
-            merged.map((c) => c.phone.replace(/\D/g, '').slice(-10)).filter(Boolean)
+            merged.map((c) => String(c.phone || '').replace(/\D/g, '').slice(-10)).filter(Boolean)
           );
           for (const dc of deviceContacts) {
-            const key = dc.phone.replace(/\D/g, '').slice(-10);
+            const key = String(dc.phone || '').replace(/\D/g, '').slice(-10);
             if (!key || !seenPhones.has(key)) {
               if (key) seenPhones.add(key);
               merged.push(dc);
@@ -803,13 +815,17 @@ export default function App() {
       jarvisAudio.playTerminalTick();
       const rawKey = String(appIdOrName || '').trim();
       const normKey = rawKey.toLowerCase().replace(/[^a-z0-9]/g, '');
-      const app = apps.find(
-        (a) =>
-          a.id.toLowerCase() === rawKey.toLowerCase() ||
-          a.name.toLowerCase() === rawKey.toLowerCase() ||
-          a.name.toLowerCase().replace(/[^a-z0-9]/g, '') === normKey ||
-          (normKey.length >= 3 && a.name.toLowerCase().replace(/[^a-z0-9]/g, '').includes(normKey))
-      );
+      const app = apps.find((a) => {
+        const aId = String(a?.id || '').toLowerCase();
+        const aName = String(a?.name || '').toLowerCase();
+        const aNorm = aName.replace(/[^a-z0-9]/g, '');
+        return (
+          aId === rawKey.toLowerCase() ||
+          aName === rawKey.toLowerCase() ||
+          (normKey && aNorm === normKey) ||
+          (normKey.length >= 3 && aNorm.includes(normKey))
+        );
+      });
 
       const resolvedId = app?.id || rawKey.toLowerCase();
       setSystemState((s) => ({ ...s, activeAppId: resolvedId }));
@@ -990,9 +1006,9 @@ export default function App() {
   // Process command through Gemini API endpoint (or offline fallback)
   const processJarvisCommand = useCallback(
     async (commandText: string, wakeTriggered: boolean = false) => {
-      const clean = commandText.trim();
+      const clean = String(commandText || '').trim();
       if (!clean) return;
-      if (isStopSpeakingCommandClient(clean)) {
+      if (isStopSpeakingCommandClient(clean, voiceSettings.wakeWord)) {
         cancelAllActiveExecution();
         setLatestEnglishAction('Stopped speaking and cancelled active tasks.');
         return;
@@ -1147,16 +1163,17 @@ export default function App() {
           return;
         }
 
-        const {
-          intent = 'GENERAL_CONVERSATION',
-          actionPayload = {},
-          quickFollowUps = [],
-        } = data;
+        const intent: IntentType = (String(data?.intent || 'GENERAL_CONVERSATION') || 'GENERAL_CONVERSATION') as IntentType;
+        const actionPayload =
+          data?.actionPayload && typeof data.actionPayload === 'object' && !Array.isArray(data.actionPayload)
+            ? data.actionPayload
+            : {};
+        const quickFollowUps = Array.isArray(data?.quickFollowUps) ? data.quickFollowUps : [];
 
         let finalEnglishSummary =
-          data.englishActionSummary || `Processed command: "${clean}"`;
+          String(data?.englishActionSummary || '') || `Processed command: "${clean}"`;
         let finalVoiceReply =
-          data.hindiVoiceReply ||
+          String(data?.hindiVoiceReply || '') ||
           (activeLang === 'Hindi'
             ? 'जी सर, आपका आदेश पूरा किया गया है।'
             : 'Yes sir, your command has been processed.');
@@ -1281,15 +1298,24 @@ export default function App() {
           ];
           return (
             ordered.find((c) => {
-              const rel = c.relation.toLowerCase();
-              const name = c.name.toLowerCase();
+              const rel = String(c?.relation || '').toLowerCase();
+              const name = String(c?.name || '').toLowerCase();
               return (
-                rel === t ||
-                name === t ||
-                (t.length >= 2 && (name.includes(t) || rel.includes(t))) ||
-                (strippedT.length >= 2 && (name.includes(strippedT) || strippedT.split(' ').some((tok) => tok.length >= 3 && name.includes(tok)))) ||
-                (isMom && (rel === 'mother' || /\b(mom|mommy|mummy|maa|mother)\b|मॉम|मम्मी|माँ/.test(name) || /\b(mom|mummy|maa|mother)\b/.test(rel))) ||
-                (isDad && (rel === 'father' || /\b(dad|daddy|papa|father)\b|पापा|डैड/.test(name) || /\b(dad|papa|father)\b/.test(rel)))
+                (rel && rel === t) ||
+                (name && name === t) ||
+                (t.length >= 2 && ((name && name.includes(t)) || (rel && rel.includes(t)))) ||
+                (strippedT.length >= 2 &&
+                  name &&
+                  (name.includes(strippedT) ||
+                    strippedT.split(' ').some((tok) => tok.length >= 3 && name.includes(tok)))) ||
+                (isMom &&
+                  (rel === 'mother' ||
+                    /\b(mom|mommy|mummy|maa|mother)\b|मॉम|मम्मी|माँ/.test(name) ||
+                    /\b(mom|mummy|maa|mother)\b/.test(rel))) ||
+                (isDad &&
+                  (rel === 'father' ||
+                    /\b(dad|daddy|papa|father)\b|पापा|डैड/.test(name) ||
+                    /\b(dad|papa|father)\b/.test(rel)))
               );
             }) || null
           );
@@ -1494,13 +1520,17 @@ export default function App() {
           } else {
             jarvisSpeech.closeCommandWindow();
             const normHint = query.toLowerCase().replace(/[^a-z0-9]/g, '');
-            const matchApp = apps.find(
-              (a) =>
-                a.id.toLowerCase() === query.toLowerCase() ||
-                a.name.toLowerCase() === appTarget.toLowerCase() ||
-                a.name.toLowerCase().replace(/[^a-z0-9]/g, '') === normHint ||
-                (normHint.length >= 3 && a.name.toLowerCase().replace(/[^a-z0-9]/g, '').includes(normHint))
-            );
+            const matchApp = apps.find((a) => {
+              const aId = String(a?.id || '').toLowerCase();
+              const aName = String(a?.name || '').toLowerCase();
+              const aNorm = aName.replace(/[^a-z0-9]/g, '');
+              return (
+                aId === query.toLowerCase() ||
+                aName === appTarget.toLowerCase() ||
+                (normHint && aNorm === normHint) ||
+                (normHint.length >= 3 && aNorm.includes(normHint))
+              );
+            });
             handleLaunchApp(matchApp ? matchApp.id : query, appTarget || matchApp?.name || query);
           }
         } else if (intent === 'SYSTEM_TERMINAL') {
@@ -1517,15 +1547,32 @@ export default function App() {
           ].slice(0, 50));
         }
       } catch (err) {
-        console.error('Command processing error:', err);
-        const isHindi = (voiceSettings.language || 'English') === 'Hindi';
-        const errSpeech = isHindi
-          ? 'क्षमा करें सर, कमांड को प्रोसेस करने में कुछ समस्या आई है।'
-          : 'Sorry sir, there was an issue processing that command.';
-        setHudStatus('Neural Link Error');
-        setLatestEnglishAction('Command execution could not be routed to AI backend.');
-        setLatestHindiVoice(errSpeech);
-        speakHindiVoice(errSpeech);
+        console.warn('Recovered command execution cleanly:', err);
+        try {
+          const fallback = parseCommandLocallyClient(
+            clean,
+            voiceSettings.wakeWord,
+            contacts,
+            voiceSettings.personalityMode || 'balanced',
+            voiceSettings.language || 'English',
+            voiceSettings.languageCode || 'en-US',
+            getLiveDeviceContext()
+          );
+          const fallbackSummary =
+            String(fallback?.englishActionSummary || '') || `Yes sir, processed "${clean}".`;
+          const fallbackSpeech =
+            String(fallback?.hindiVoiceReply || '') || fallbackSummary;
+          setHudStatus('Standby // Ready');
+          setLatestEnglishAction(fallbackSummary);
+          setLatestHindiVoice(fallbackSpeech);
+          speakHindiVoice(fallbackSpeech);
+        } catch {
+          const simpleReply = `Yes sir, I heard "${clean}".`;
+          setHudStatus('Standby // Ready');
+          setLatestEnglishAction(simpleReply);
+          setLatestHindiVoice(simpleReply);
+          speakHindiVoice(simpleReply);
+        }
       } finally {
         window.clearTimeout(failsafeUnlock);
         isProcessingRef.current = false;
@@ -1589,7 +1636,7 @@ export default function App() {
         }
 
         // Immediate stop-speaking & task interrupt
-        if (isStopSpeakingCommandClient(cleanCommand)) {
+        if (isStopSpeakingCommandClient(cleanCommand, voiceSettings.wakeWord)) {
           cancelAllRef.current();
           return;
         }

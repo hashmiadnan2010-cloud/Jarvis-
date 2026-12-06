@@ -2696,6 +2696,7 @@ public class JarvisBackgroundService extends Service {
     private volatile long activeSpeechWindowUntilMs = 0L;
     private volatile long vadGateCooldownUntilMs = 0L;
     private int standbyGateFailCount = 0;
+    private volatile boolean preferMicSourceInVad = false;
     private final Object standbyGateLock = new Object();
     private volatile boolean standbyGateRunning = false;
     private volatile Thread standbyGateThread = null;
@@ -3568,7 +3569,8 @@ public class JarvisBackgroundService extends Service {
 
     private boolean isInActiveSpeechSession() {
         long now = System.currentTimeMillis();
-        return (now < activeSpeechWindowUntilMs)
+        return isActivityVisible
+            || (now < activeSpeechWindowUntilMs)
             || (now < manualWindowUntilMs)
             || (now < bgCommandWindowUntil)
             || (isTtsSpeaking && allowBargeInStopDuringTts);
@@ -3674,10 +3676,12 @@ public class JarvisBackgroundService extends Service {
             if (minBuf <= 0) minBuf = 3200;
             int bufBytes = Math.max(minBuf, 4096);
 
-            // Use MIC first (enables hardware AGC for 1-2m far-field pickup); fall back to VOICE_RECOGNITION if busy
+            // Match SpeechRecognizer HAL preset (VOICE_RECOGNITION) first for fast zero-drop handoff, or flip on fallback
+            int primarySource = preferMicSourceInVad ? MediaRecorder.AudioSource.MIC : MediaRecorder.AudioSource.VOICE_RECOGNITION;
+            int secondarySource = preferMicSourceInVad ? MediaRecorder.AudioSource.VOICE_RECOGNITION : MediaRecorder.AudioSource.MIC;
             try {
                 localRec = new AudioRecord(
-                    MediaRecorder.AudioSource.MIC,
+                    primarySource,
                     VAD_SAMPLE_RATE,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
@@ -3695,7 +3699,7 @@ public class JarvisBackgroundService extends Service {
             }
             if (localRec == null) {
                 localRec = new AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    secondarySource,
                     VAD_SAMPLE_RATE,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
@@ -3726,6 +3730,7 @@ public class JarvisBackgroundService extends Service {
             int speechStreak = 0;
             int warmupFrames = 3; // 60ms quick settle
             int mediaPollCounter = 0;
+            int zeroFrames = 0;
 
             while (standbyGateRunning && shouldListenNow() && !isInActiveSpeechSession() && !isVoiceAuthSampling && !isTtsSpeaking) {
                 int read = localRec.read(frame, 0, frame.length);
@@ -3761,6 +3766,18 @@ public class JarvisBackgroundService extends Service {
                         prev = frame[i];
                     }
                 }
+                if (peakAbs == 0.0) {
+                    zeroFrames++;
+                    if (zeroFrames >= 150) {
+                        // ~3s of all-zero silenced frames from OEM mic restriction -> flip audio source & recover
+                        preferMicSourceInVad = !preferMicSourceInVad;
+                        openFailed = true;
+                        break;
+                    }
+                    continue;
+                }
+                zeroFrames = 0;
+
                 double rms = Math.sqrt(sumSq / read);
                 double zcr = (double) zc / read;
                 long nowMs = System.currentTimeMillis();
@@ -3785,9 +3802,9 @@ public class JarvisBackgroundService extends Service {
                     }
                 } else {
                     // Quiet / Home Screen / WhatsApp: ultra-sensitive 1-2 meter far-field vocal pickup
-                    double triggerThresh = Math.max(0.0030, Math.min(0.026, noiseFloor * 1.65));
+                    double triggerThresh = Math.max(0.0028, Math.min(0.025, noiseFloor * 1.60));
                     boolean validSpeechZcr = zcr >= 0.008 && zcr <= 0.48;
-                    if (validSpeechZcr && (rms > triggerThresh * 1.35 || peakAbs > triggerThresh * 3.8)) {
+                    if (validSpeechZcr && (rms > triggerThresh * 1.35 || peakAbs > triggerThresh * 3.6)) {
                         voiceTriggered = true;
                         break;
                     } else if (validSpeechZcr && rms > triggerThresh) {
@@ -4327,7 +4344,11 @@ public class JarvisBackgroundService extends Service {
                     mainHandler.removeCallbacks(restoreBeepVolRunnable);
                     restoreBeepVolRunnable = null;
                 }
-                silenceRecognizerBeep(false);
+                // Delay unmute slightly so MIUI/Redmi recognizer start chimes are completely silenced
+                if (mutedSystemForBeep && mainHandler != null) {
+                    restoreBeepVolRunnable = () -> silenceRecognizerBeep(false);
+                    mainHandler.postDelayed(restoreBeepVolRunnable, 340L);
+                }
                 if (!hasBroadcastInitialState || !lastBroadcastListening) {
                     broadcastState(true);
                 }
@@ -4345,7 +4366,13 @@ public class JarvisBackgroundService extends Service {
             @Override
             public void onEndOfSpeech() {
                 recognizerActive = false;
-                silenceRecognizerBeep(false);
+                if (mutedSystemForBeep && mainHandler != null) {
+                    if (restoreBeepVolRunnable != null) {
+                        mainHandler.removeCallbacks(restoreBeepVolRunnable);
+                    }
+                    restoreBeepVolRunnable = () -> silenceRecognizerBeep(false);
+                    mainHandler.postDelayed(restoreBeepVolRunnable, 260L);
+                }
             }
 
             @Override
@@ -4393,7 +4420,8 @@ public class JarvisBackgroundService extends Service {
                         && !vadWakeMatchedInWindow
                         && !vadHotRetryUsed
                         && (now - vadTriggeredAtMs) < 3500L;
-                    boolean keepHot = (now < manualWindowUntilMs)
+                    boolean keepHot = isActivityVisible
+                        || (now < manualWindowUntilMs)
                         || (now < bgCommandWindowUntil)
                         || (isTtsSpeaking && allowBargeInStopDuringTts)
                         || (standbyGateFailCount >= 8)
@@ -4404,10 +4432,10 @@ public class JarvisBackgroundService extends Service {
                         }
                         if (isTimeoutOrNoMatch) {
                             consecutiveErrors = 0;
-                            scheduleRecognizerRestart(isTtsSpeaking ? 420L : (allowOneHotRetry ? 65L : 220L));
+                            scheduleRecognizerRestart(isTtsSpeaking ? 420L : (allowOneHotRetry ? 65L : 180L));
                         } else {
                             consecutiveErrors = Math.min(consecutiveErrors + 1, 5);
-                            scheduleRecognizerRestart(Math.min(4500L, consecutiveErrors * 1100L));
+                            scheduleRecognizerRestart(Math.min(4500L, consecutiveErrors * 900L));
                         }
                     } else {
                         if (mediaPlaying && !vadWakeMatchedInWindow) {
@@ -4449,12 +4477,13 @@ public class JarvisBackgroundService extends Service {
                     silenceRecognizerBeep(false);
                     long now = System.currentTimeMillis();
                     boolean mediaPlaying = hasExternalMediaPlaybackActive((AudioManager) getSystemService(AUDIO_SERVICE));
-                    boolean keepHot = (now < manualWindowUntilMs)
+                    boolean keepHot = isActivityVisible
+                        || (now < manualWindowUntilMs)
                         || (now < bgCommandWindowUntil)
                         || (isTtsSpeaking && allowBargeInStopDuringTts)
                         || (standbyGateFailCount >= 8);
                     if (keepHot) {
-                        scheduleRecognizerRestart(isTtsSpeaking ? 400L : 200L);
+                        scheduleRecognizerRestart(isTtsSpeaking ? 400L : 160L);
                     } else {
                         if (mediaPlaying && !vadWakeMatchedInWindow) {
                             postFalseMediaCooldownUntilMs = now + 1800L;
@@ -4682,7 +4711,11 @@ public class JarvisBackgroundService extends Service {
             }
             isFollowUpWindow = false;
             JarvisCommandHelper.wakeScreenBriefly(this, 6000L);
-            showOrbIfChanged("Yes, sir...", true);
+            if (!JarvisFloatingOrb.canAttachOverlay(this)) {
+                wakeMainActivityFromBackground("");
+            } else {
+                showOrbIfChanged("Yes, sir...", true);
+            }
             if (!isFinal) {
                 if (wakeAckRunnable == null) {
                     wakeAckRunnable = () -> {
@@ -4696,7 +4729,11 @@ public class JarvisBackgroundService extends Service {
                             JarvisCommandHelper.wakeScreenBriefly(this, 6000L);
                             boolean isHindiPref = recognitionLang != null && recognitionLang.toLowerCase(Locale.ROOT).startsWith("hi");
                             String prompt = isHindiPref ? "जी सर!" : "Yes, sir!";
-                            showOrbIfChanged("Yes, sir...", true);
+                            if (!JarvisFloatingOrb.canAttachOverlay(this)) {
+                                wakeMainActivityFromBackground("");
+                            } else {
+                                showOrbIfChanged("Yes, sir!", true);
+                            }
                             speakInBackground(prompt, 1.32f, true);
                         }
                     };
@@ -4716,7 +4753,11 @@ public class JarvisBackgroundService extends Service {
                 JarvisCommandHelper.wakeScreenBriefly(this, 6000L);
                 boolean isHindiPref = recognitionLang != null && recognitionLang.toLowerCase(Locale.ROOT).startsWith("hi");
                 String prompt = isHindiPref ? "जी सर!" : "Yes, sir!";
-                showOrbIfChanged("Yes, sir...", true);
+                if (!JarvisFloatingOrb.canAttachOverlay(this)) {
+                    wakeMainActivityFromBackground("");
+                } else {
+                    showOrbIfChanged("Yes, sir!", true);
+                }
                 speakInBackground(prompt, 1.32f, true);
             }
             return;
@@ -5353,11 +5394,12 @@ public class JarvisBackgroundService extends Service {
         if (prefixedFallback.matcher(transcript).find() || prefixedFallback.matcher(lower).find()) {
             return true;
         }
-        // When AudioRecord VAD consumed "Hey", allow clipped short ASR mishears like "service" / "सर्विस" inside the fresh VAD wake window
+        // When AudioRecord VAD consumed "Hey", allow clipped short ASR mishears like "arvis" / "service" / "सर्विस" inside the fresh VAD wake window
         if (isDefaultJarvisWakeConfigured() && (System.currentTimeMillis() - vadTriggeredAtMs) < 4200L) {
             String[] words = lower.replaceAll("[.,!?।]+", " ").trim().split("\\\\s+");
             if (words.length >= 1 && words.length <= 3) {
-                if (lower.matches(".*\\\\b(?:service|sarvis|chavis|jarvish|jarvis)\\\\b.*") || transcript.contains("सर्विस")) {
+                if (lower.matches(".*\\\\b(?:arvis|darvis|tarvis|service|sarvis|chavis|jarvish|jarvis)\\\\b.*")
+                        || transcript.contains("सर्विस") || transcript.contains("अर्विस")) {
                     return true;
                 }
             }
@@ -5401,10 +5443,13 @@ public class JarvisBackgroundService extends Service {
                 String recLocale = resolveRecognizerLocale();
                 recognizerIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, recLocale);
                 recognizerIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, recLocale);
+                recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, isActivityVisible ? 2600L : 2000L);
+                recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, isActivityVisible ? 1800L : 1400L);
+                recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, isActivityVisible ? 15000L : 9000L);
                 long sinceTts = System.currentTimeMillis() - lastTtsEndMs;
                 if (!isTtsSpeaking && !isWakePromptSpeaking && sinceTts >= 550L
                         && !hasExternalMediaPlaybackActive((AudioManager) getSystemService(AUDIO_SERVICE))) {
-                    silenceBeepTemporarily(200L);
+                    silenceBeepTemporarily(650L);
                 }
                 speechRecognizer.startListening(recognizerIntent);
             }
@@ -5573,7 +5618,7 @@ public class JarvisBackgroundService extends Service {
 `;
 fs.writeFileSync(servicePath, serviceCode);
 
-// 4a. Generate JarvisFloatingOrb.java: Siri-style glowing blue orb + cyan mesh waveform overlay (NO 'J' symbol; shown ONLY outside app on wake reaction)
+// 4a. Generate JarvisFloatingOrb.java: Google-Assistant-style compact bottom sheet with glowing cyan waveform orb (NO 'J' symbol; shown ONLY outside app on wake reaction)
 const floatingOrbPath = path.join(javaDir, 'JarvisFloatingOrb.java');
 const floatingOrbCode = `package com.jarvis.assistant;
 
@@ -5582,6 +5627,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
@@ -5593,6 +5639,10 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.Layout;
+import android.text.StaticLayout;
+import android.text.TextPaint;
+import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -5610,6 +5660,13 @@ public class JarvisFloatingOrb {
         return Math.round(TypedValue.applyDimension(
             TypedValue.COMPLEX_UNIT_DIP, val, ctx.getResources().getDisplayMetrics()
         ));
+    }
+
+    public static boolean canAttachOverlay(Context ctx) {
+        if (ctx == null) return false;
+        boolean canSystemOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(ctx);
+        return canSystemOverlay
+            || (JarvisAccessibilityService.instance != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1);
     }
 
     public static void show(Context ctx, String statusText, boolean activePulse) {
@@ -5663,16 +5720,18 @@ public class JarvisFloatingOrb {
                 | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
                 | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
 
-            int orbPx = dp(ctx, 156);
+            int screenW = ctx.getResources().getDisplayMetrics().widthPixels;
+            int sheetW = Math.min(Math.max(dp(ctx, 280), screenW - dp(ctx, 24)), dp(ctx, 390));
+            int sheetH = dp(ctx, 168);
             WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                orbPx,
-                orbPx,
+                sheetW,
+                sheetH,
                 windowType,
                 flags,
                 PixelFormat.TRANSLUCENT
             );
             lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-            lp.y = dp(ctx, 26);
+            lp.y = dp(ctx, 16);
 
             wm.addView(view, lp);
             activeWm = wm;
@@ -5765,25 +5824,43 @@ public class JarvisFloatingOrb {
     }
 
     private static class OrbCanvasView extends View {
+        private final Paint cardPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint cardBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint bottomBarPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint haloPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint corePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint coreAuraPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint rimGlowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint rimSharpPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint wavePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint brandPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint hintPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint bodyPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         private final Path clipPath = new Path();
         private final Path wavePath = new Path();
+        private final RectF cardRect = new RectF();
+        private final RectF barRect = new RectF();
         private final RectF ringRect = new RectF();
         private RadialGradient cachedHalo = null;
         private RadialGradient cachedCoreAura = null;
+        private LinearGradient cachedBarGrad = null;
         private float cachedR = -1f;
+        private float cachedW = -1f;
         private float phase = 0f;
         private boolean pulse = true;
-        private String statusText = "Yes, sir...";
+        private String statusText = "Yes, sir! How can I help?";
 
         OrbCanvasView(Context ctx) {
             super(ctx);
+            cardPaint.setStyle(Paint.Style.FILL);
+            cardPaint.setColor(Color.parseColor("#EB040B18"));
+
+            cardBorderPaint.setStyle(Paint.Style.STROKE);
+            cardBorderPaint.setStrokeWidth(dp(ctx, 1));
+            cardBorderPaint.setColor(Color.parseColor("#7700DCFF"));
+
+            bottomBarPaint.setStyle(Paint.Style.FILL);
+
             haloPaint.setStyle(Paint.Style.FILL);
             corePaint.setStyle(Paint.Style.FILL);
             corePaint.setColor(Color.parseColor("#FA010612"));
@@ -5798,9 +5875,17 @@ public class JarvisFloatingOrb {
             wavePaint.setStyle(Paint.Style.STROKE);
             wavePaint.setStrokeCap(Paint.Cap.ROUND);
 
-            textPaint.setColor(Color.parseColor("#F0F9FF"));
-            textPaint.setTextAlign(Paint.Align.CENTER);
-            textPaint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL));
+            brandPaint.setColor(Color.parseColor("#67E8F9"));
+            brandPaint.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12, ctx.getResources().getDisplayMetrics()));
+            brandPaint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+
+            bodyPaint.setColor(Color.parseColor("#F8FAFC"));
+            bodyPaint.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 15, ctx.getResources().getDisplayMetrics()));
+            bodyPaint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL));
+
+            hintPaint.setColor(Color.parseColor("#94A3B8"));
+            hintPaint.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 11, ctx.getResources().getDisplayMetrics()));
+            hintPaint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL));
         }
 
         void setPhase(float deg) {
@@ -5811,9 +5896,11 @@ public class JarvisFloatingOrb {
         void setStatusText(String raw) {
             String clean = raw != null ? raw.trim() : "";
             if (clean.isEmpty() || "Listening...".equalsIgnoreCase(clean)) {
-                clean = "Hi, how can I help...";
-            } else if (clean.length() > 22) {
-                clean = clean.substring(0, 19) + "...";
+                clean = "Hi, how can I help?";
+            } else if ("Yes, sir...".equalsIgnoreCase(clean)) {
+                clean = "Yes, sir! Listening...";
+            } else if (clean.length() > 110) {
+                clean = clean.substring(0, 107) + "...";
             }
             if (!clean.equals(this.statusText)) {
                 this.statusText = clean;
@@ -5843,12 +5930,45 @@ public class JarvisFloatingOrb {
             super.onDraw(canvas);
             float w = getWidth();
             float h = getHeight();
-            float cx = w * 0.5f;
-            float cy = h * 0.5f;
+            if (w <= 0 || h <= 0) return;
+
+            Context ctx = getContext();
+            float cornerR = dp(ctx, 26);
+            float pad = dp(ctx, 4);
+            cardRect.set(pad, pad, w - pad, h - pad);
+
+            // 1. Frosted dark Google-Assistant-style rounded bottom sheet
+            canvas.drawRoundRect(cardRect, cornerR, cornerR, cardPaint);
+            canvas.drawRoundRect(cardRect, cornerR, cornerR, cardBorderPaint);
+
+            // 2. Bottom cyan-blue Assistant light bar
+            if (cachedBarGrad == null || Math.abs(cachedW - w) > 2f) {
+                cachedBarGrad = new LinearGradient(
+                    cardRect.left, 0f, cardRect.right, 0f,
+                    new int[]{
+                        Color.parseColor("#000088FF"),
+                        Color.parseColor("#DD0088FF"),
+                        Color.parseColor("#FF78FAFF"),
+                        Color.parseColor("#DD0088FF"),
+                        Color.parseColor("#000088FF")
+                    },
+                    new float[]{ 0.0f, 0.22f, 0.5f, 0.78f, 1.0f },
+                    Shader.TileMode.CLAMP
+                );
+                cachedW = w;
+            }
+            bottomBarPaint.setShader(cachedBarGrad);
+            float barH = dp(ctx, 4);
+            barRect.set(cardRect.left + cornerR * 0.5f, cardRect.bottom - barH - dp(ctx, 2), cardRect.right - cornerR * 0.5f, cardRect.bottom - dp(ctx, 2));
+            canvas.drawRoundRect(barRect, barH, barH, bottomBarPaint);
+
+            // 3. Luminous spinning cyan waveform orb on the left (ZERO 'J' symbol)
+            float cx = dp(ctx, 56);
+            float cy = h * 0.48f;
             float radPhase = (float) Math.toRadians(phase);
-            float breath = pulse ? (1.0f + 0.035f * (float) Math.sin(radPhase * 2f)) : 0.96f;
-            float outerR = Math.min(w, h) * 0.48f * breath;
-            float coreR = outerR * 0.67f;
+            float breath = pulse ? (1.0f + 0.04f * (float) Math.sin(radPhase * 2f)) : 0.96f;
+            float outerR = dp(ctx, 40) * breath;
+            float coreR = outerR * 0.68f;
 
             if (cachedHalo == null || Math.abs(cachedR - outerR) > 1.5f) {
                 cachedHalo = new RadialGradient(
@@ -5859,7 +5979,7 @@ public class JarvisFloatingOrb {
                         Color.parseColor("#B000B4FF"),
                         Color.parseColor("#00001833")
                     },
-                    new float[]{ 0.52f, 0.74f, 0.88f, 1.0f },
+                    new float[]{ 0.50f, 0.72f, 0.88f, 1.0f },
                     Shader.TileMode.CLAMP
                 );
                 cachedCoreAura = new RadialGradient(
@@ -5875,32 +5995,28 @@ public class JarvisFloatingOrb {
                 cachedR = outerR;
             }
 
-            // 1. Vibrant electric-blue outer halo glow
             haloPaint.setShader(cachedHalo);
             canvas.drawCircle(cx, cy, outerR, haloPaint);
 
-            // Subtle sweeping blue light highlights on the outer ring like the reference sphere
-            rimGlowPaint.setStrokeWidth(Math.max(3f, outerR * 0.14f));
+            rimGlowPaint.setStrokeWidth(Math.max(2f, outerR * 0.14f));
             rimGlowPaint.setColor(Color.parseColor("#441496FF"));
             float haloMidR = outerR * 0.78f;
             ringRect.set(cx - haloMidR, cy - haloMidR, cx + haloMidR, cy + haloMidR);
             canvas.drawArc(ringRect, phase, 110f, false, rimGlowPaint);
             canvas.drawArc(ringRect, phase + 180f, 110f, false, rimGlowPaint);
 
-            // 2. Deep midnight-black center orb + blue center mist behind waveform
             canvas.drawCircle(cx, cy, coreR, corePaint);
             coreAuraPaint.setShader(cachedCoreAura);
             canvas.drawCircle(cx, cy, coreR * 0.96f, coreAuraPaint);
 
-            // 3. Multi-layered translucent cyan-blue Siri mesh waveform inside the orb
             int saveCount = canvas.save();
             clipPath.reset();
             clipPath.addCircle(cx, cy, coreR * 0.96f, Path.Direction.CW);
             canvas.clipPath(clipPath);
 
-            float waveMidY = cy - coreR * 0.08f;
+            float waveMidY = cy;
             float halfSpan = coreR * 0.88f;
-            int steps = 40;
+            int steps = 32;
             int[] waveColors = new int[]{
                 Color.parseColor("#700068FF"),
                 Color.parseColor("#880098FF"),
@@ -5910,7 +6026,7 @@ public class JarvisFloatingOrb {
                 Color.parseColor("#AA18B8FF"),
                 Color.parseColor("#800080FF")
             };
-            float ampBase = pulse ? coreR * 0.34f : coreR * 0.12f;
+            float ampBase = pulse ? coreR * 0.42f : coreR * 0.14f;
 
             for (int layer = 0; layer < waveColors.length; layer++) {
                 wavePath.reset();
@@ -5931,23 +6047,48 @@ public class JarvisFloatingOrb {
                         wavePath.lineTo(x, y);
                     }
                 }
-                wavePaint.setStrokeWidth(layer == 4 ? Math.max(2f, coreR * 0.032f) : Math.max(1.2f, coreR * 0.018f));
+                wavePaint.setStrokeWidth(layer == 4 ? Math.max(2f, coreR * 0.04f) : Math.max(1.2f, coreR * 0.022f));
                 wavePaint.setColor(waveColors[layer]);
                 canvas.drawPath(wavePath, wavePaint);
             }
-
-            // 4. Clean prompt text below the waveform (zero 'J' symbol)
-            textPaint.setTextSize(Math.max(16f, coreR * 0.16f));
-            canvas.drawText(statusText, cx, cy + coreR * 0.38f, textPaint);
             canvas.restoreToCount(saveCount);
 
-            // 5. Crisp bright cyan glowing rim border around the core sphere
             rimGlowPaint.setColor(Color.parseColor("#6600F0FF"));
-            rimGlowPaint.setStrokeWidth(Math.max(4f, outerR * 0.055f));
+            rimGlowPaint.setStrokeWidth(Math.max(3f, outerR * 0.06f));
             canvas.drawCircle(cx, cy, coreR, rimGlowPaint);
-
-            rimSharpPaint.setStrokeWidth(Math.max(2f, outerR * 0.025f));
+            rimSharpPaint.setStrokeWidth(Math.max(1.5f, outerR * 0.03f));
             canvas.drawCircle(cx, cy, coreR, rimSharpPaint);
+
+            // 4. Right column: Readable Google-Assistant-style text (multi-line, no truncation at 19 chars)
+            float textLeft = dp(ctx, 110);
+            int textWidth = Math.max(80, Math.round(w - textLeft - dp(ctx, 18)));
+            String header = JarvisBackgroundService.isTtsSpeaking
+                ? "J.A.R.V.I.S. • Speaking"
+                : (pulse ? "J.A.R.V.I.S. • Listening" : "J.A.R.V.I.S. • Ready");
+            canvas.drawText(header, textLeft, dp(ctx, 34), brandPaint);
+
+            canvas.save();
+            canvas.translate(textLeft, dp(ctx, 44));
+            StaticLayout bodyLayout;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                bodyLayout = StaticLayout.Builder.obtain(statusText, 0, statusText.length(), bodyPaint, textWidth)
+                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                    .setLineSpacing(0f, 1.15f)
+                    .setMaxLines(3)
+                    .setEllipsize(TextUtils.TruncateAt.END)
+                    .build();
+            } else {
+                @SuppressWarnings("deprecation")
+                StaticLayout legacyLayout = new StaticLayout(
+                    statusText, bodyPaint, textWidth, Layout.Alignment.ALIGN_NORMAL, 1.15f, 0f, false
+                );
+                bodyLayout = legacyLayout;
+            }
+            bodyLayout.draw(canvas);
+            canvas.restore();
+
+            String hint = JarvisBackgroundService.isTtsSpeaking ? "Tap card to stop speaking" : "Tap card to open JARVIS";
+            canvas.drawText(hint, textLeft, h - dp(ctx, 20), hintPaint);
         }
     }
 }
@@ -7233,6 +7374,7 @@ public class MainActivity extends BridgeActivity {
             webView.addJavascriptInterface(new JarvisNativeBridge(), "JarvisAndroid");
         }
 
+        JarvisBackgroundService.isActivityVisible = true;
         handleWakeIntent(getIntent());
         ensureBackgroundServiceIfAllowed();
     }

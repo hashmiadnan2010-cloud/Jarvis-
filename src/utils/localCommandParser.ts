@@ -41,15 +41,17 @@ export function isDirectClockQuery(command: string): boolean {
   );
 }
 
-export function isStopSpeakingCommandClient(command: string): boolean {
-  const clean = command.toLowerCase().replace(/[.,!?।]+/g, ' ').replace(/\s+/g, ' ').trim();
+export function isStopSpeakingCommandClient(command: string, customWakeWord: string = 'Jarvis'): boolean {
+  const safeCmd = String(command || '');
+  const stripped = stripWakeWordPrefixes(safeCmd.trim(), customWakeWord) || safeCmd.trim();
+  const clean = stripped.toLowerCase().replace(/[.,!?।]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (!clean) return false;
   const words = clean.split(' ').filter(Boolean);
   if (words.length > 5) return false;
   return (
     /^(?:(?:hey|ok|okay|yes|hi)\s+)?(?:jarvis\s+)?(?:stop(?:\s+please|\s+it|\s+now|\s+speaking|\s+talking)?|please\s+stop|shut\s*up|be\s+quiet|quiet|cancel|enough|stop\s+jarvis)$/i.test(clean) ||
     /^(?:(?:हे|ओके|यस|हाँ)\s+)?(?:जार्विस\s+)?(?:ruko|ruk\s*jao|bas|bas\s*karo|chup|band\s*karo|stop\s*karo)$/i.test(clean) ||
-    /^(?:(?:हे|ओके|यस|हाँ)\s+)?(?:जार्विस\s+)?(?:स्टॉप|रुको|रुक\s*जाओ|बस|बस\s*करो|चुप|चुप\s*हो\s*जाओ|बंद\s*करो)(?:\s+प्लीज)?$/.test(command.trim())
+    /^(?:(?:हे|ओके|यस|हाँ)\s+)?(?:जार्विस\s+)?(?:स्टॉप|रुको|रुक\s*जाओ|बस|बस\s*करो|चुप|चुप\s*हो\s*जाओ|बंद\s*करो)(?:\s+प्लीज)?$/.test(stripped)
   );
 }
 
@@ -291,10 +293,10 @@ function matchContactClient(lower: string, contacts: Contact[] = [], rawCommand:
       (isMotherAlias && entryIsMom) ||
       (isFatherAlias && entryIsDad)
     ) {
-      const hasDistinctRel = c.relation && c.relation.toLowerCase() !== c.name.toLowerCase();
+      const hasDistinctRel = Boolean(c.relation) && String(c.relation || '').toLowerCase() !== String(c.name || '').toLowerCase();
       return {
-        targetContact: hasDistinctRel ? `${c.relation} (${c.name})` : c.name || c.relation,
-        shortName: isMotherAlias ? 'Mom' : isFatherAlias ? 'Dad' : c.relation || c.name,
+        targetContact: hasDistinctRel ? `${c.relation} (${c.name || ''})` : String(c.name || c.relation || ''),
+        shortName: isMotherAlias ? 'Mom' : isFatherAlias ? 'Dad' : String(c.relation || c.name || ''),
         phone: String(c.phone || ''),
       };
     }
@@ -751,15 +753,16 @@ export function parseCommandLocallyClient(
     userName?: string;
   }
 ) {
-  const lower = command.toLowerCase().trim();
+  const safeCommand = String(command || '');
+  const lower = safeCommand.toLowerCase().trim();
   const isFriendTone = personalityMode === 'friend';
   const hasHindiOrHinglishUtterance =
-    /[\u0900-\u097F]/.test(command) ||
+    /[\u0900-\u097F]/.test(safeCommand) ||
     /\b(?:kitne|baj\s*rahe|baje|kya\s+time|samay|tarikh|taarikh|karo|bhejo|kholo|chalao|bajao|mera\s+naam|tumhara\s+naam|aapka\s+naam|batao|bataiye|ruko|chup)\b/i.test(lower);
   const isHindiMode =
-    activeLanguage.toLowerCase() === 'hindi' ||
-    activeLanguage.toLowerCase() === 'hinglish' ||
-    activeLanguageCode.toLowerCase().startsWith('hi') ||
+    String(activeLanguage || '').toLowerCase() === 'hindi' ||
+    String(activeLanguage || '').toLowerCase() === 'hinglish' ||
+    String(activeLanguageCode || '').toLowerCase().startsWith('hi') ||
     hasHindiOrHinglishUtterance;
 
   const switchedLang = detectLanguageSwitchClient(command);
@@ -874,7 +877,7 @@ export function parseCommandLocallyClient(
   let callReason: string | undefined;
   let busyEnabled: boolean | undefined;
 
-  if (isStopSpeakingCommandClient(command)) {
+  if (isStopSpeakingCommandClient(command, customWakeWord)) {
     intent = 'STOP_SPEAKING';
   } else if (busyCallCmd) {
     intent = 'BUSY_CALL_MODE';

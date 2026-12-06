@@ -92,59 +92,79 @@ export function matchesDirectAppCommandWake(text: string): boolean {
 }
 
 export function matchesWakeWord(text: string, wakeWordInput: string = 'Jarvis'): boolean {
-  const trimmed = (text || '').trim();
+  const trimmed = String(text || '').trim();
   if (!trimmed) return false;
   const lower = trimmed.toLowerCase();
 
-  const userAliases = parseWakeWordAliases(wakeWordInput);
-  const allStandaloneAliases = Array.from(new Set([...userAliases, ...BUILTIN_JARVIS_ALIASES]));
-  const aliasAlternation = allStandaloneAliases.map(escapeRegex).join('|');
+  try {
+    const userAliases = parseWakeWordAliases(wakeWordInput);
+    const allStandaloneAliases = Array.from(new Set([...userAliases, ...BUILTIN_JARVIS_ALIASES])).filter(Boolean);
+    if (allStandaloneAliases.length > 0) {
+      const aliasAlternation = allStandaloneAliases.map(escapeRegex).join('|');
+      // Unicode-safe word boundary check (handles Devanagari & custom multi-word wake phrases reliably)
+      const customOrJarvisRe = new RegExp(
+        `(?:^|[\\s,.;:!?'\\"()-])(?:${WAKE_PREFIX_PATTERN}[,\\s:-]+)?(?:${aliasAlternation})(?=$|[\\s,.;:!?'\\"()।-]|'s)`,
+        'iu'
+      );
+      if (customOrJarvisRe.test(lower) || customOrJarvisRe.test(trimmed)) {
+        return true;
+      }
+    }
 
-  // Unicode-safe word boundary check (handles Devanagari & custom multi-word wake phrases reliably)
-  const customOrJarvisRe = new RegExp(
-    `(?:^|[\\s,.;:!?'\\"()-])(?:${WAKE_PREFIX_PATTERN}[,\\s:-]+)?(?:${aliasAlternation})(?=$|[\\s,.;:!?'\\"()।-]|'s)`,
-    'iu'
-  );
-  if (customOrJarvisRe.test(lower) || customOrJarvisRe.test(trimmed)) {
-    return true;
-  }
-
-  const fallbackAlt = PREFIXED_ASR_FALLBACK_ALIASES.map(escapeRegex).join('|');
-  const prefixedFallbackRe = new RegExp(
-    `(?:^|[\\s,.;:!?'\\"()-])${WAKE_PREFIX_PATTERN}[,\\s:-]+(?:${fallbackAlt})(?=$|[\\s,.;:!?'\\"()।-])`,
-    'iu'
-  );
-  if (prefixedFallbackRe.test(lower) || prefixedFallbackRe.test(trimmed)) {
-    return true;
+    const fallbackAlt = PREFIXED_ASR_FALLBACK_ALIASES.map(escapeRegex).join('|');
+    const prefixedFallbackRe = new RegExp(
+      `(?:^|[\\s,.;:!?'\\"()-])${WAKE_PREFIX_PATTERN}[,\\s:-]+(?:${fallbackAlt})(?=$|[\\s,.;:!?'\\"()।-])`,
+      'iu'
+    );
+    if (prefixedFallbackRe.test(lower) || prefixedFallbackRe.test(trimmed)) {
+      return true;
+    }
+  } catch {
+    const userAliases = parseWakeWordAliases(wakeWordInput);
+    if (userAliases.some((a) => a && lower.includes(a)) || lower.includes('jarvis')) {
+      return true;
+    }
   }
 
   return matchesDirectAppCommandWake(trimmed);
 }
 
 export function stripWakeWordPrefixes(text: string, wakeWordInput: string = 'Jarvis'): string {
-  let out = (text || '').trim();
+  let out = String(text || '').trim();
   if (!out) return '';
 
-  if (matchesDirectAppCommandWake(out)) {
-    return out
-      .replace(new RegExp(`^${WAKE_PREFIX_PATTERN}[,\\s:-]+`, 'i'), '')
-      .trim();
-  }
+  try {
+    if (matchesDirectAppCommandWake(out)) {
+      return out
+        .replace(new RegExp(`^${WAKE_PREFIX_PATTERN}[,\\s:-]+`, 'i'), '')
+        .trim();
+    }
 
-  const allAliases = Array.from(
-    new Set([...parseWakeWordAliases(wakeWordInput), ...BUILTIN_JARVIS_ALIASES, ...PREFIXED_ASR_FALLBACK_ALIASES])
-  ).sort((a, b) => b.length - a.length);
+    const allAliases = Array.from(
+      new Set([...parseWakeWordAliases(wakeWordInput), ...BUILTIN_JARVIS_ALIASES, ...PREFIXED_ASR_FALLBACK_ALIASES])
+    )
+      .filter(Boolean)
+      .sort((a, b) => b.length - a.length);
 
-  const aliasAlt = allAliases.map(escapeRegex).join('|');
-  const singleWakeRe = new RegExp(
-    `^(?:${WAKE_PREFIX_PATTERN}[,\\s:-]+)?(?:${aliasAlt})(?=$|[\\s,.;:!?'\\"()।-]|'s)(?:'s)?[,\\s:-]*`,
-    'iu'
-  );
+    if (allAliases.length === 0) return out;
+    const aliasAlt = allAliases.map(escapeRegex).join('|');
+    const singleWakeRe = new RegExp(
+      `^(?:${WAKE_PREFIX_PATTERN}[,\\s:-]+)?(?:${aliasAlt})(?=$|[\\s,.;:!?'\\"()।-]|'s)(?:'s)?[,\\s:-]*`,
+      'iu'
+    );
 
-  for (let i = 0; i < 4; i++) {
-    const next = out.replace(singleWakeRe, '').trim();
-    if (next === out) break;
-    out = next;
+    for (let i = 0; i < 4; i++) {
+      const next = out.replace(singleWakeRe, '').trim();
+      if (next === out) break;
+      out = next;
+    }
+  } catch {
+    const aliases = parseWakeWordAliases(wakeWordInput);
+    for (const alias of aliases) {
+      if (alias && out.toLowerCase().startsWith(alias)) {
+        out = out.slice(alias.length).replace(/^[,.\s:-]+/, '').trim();
+      }
+    }
   }
   return out;
 }

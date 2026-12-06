@@ -408,7 +408,7 @@ export class JarvisSpeechEngine {
             this.emitCommandDeduped(interimTranscript, true);
           }
         }, 210);
-      } else {
+      } else if (!this.useNativeAndroidSpeech) {
         const waitMs = this.isBargeInStopPhrase(stripped) ? 140 : this.computeInterimCommitWaitMs(stripped);
         this.interimCommitTimer = setTimeout(() => {
           if (!this.isSpeaking || this.isWakeAckSpeaking) {
@@ -425,6 +425,11 @@ export class JarvisSpeechEngine {
             this.emitCommandDeduped(interimTranscript, true);
           }
         }, waitMs);
+      } else if (this.isBargeInStopPhrase(stripped)) {
+        // On native Android speech, allow instant barge-in stop on interim while waiting for isFinal on normal commands
+        this.interimCommitTimer = setTimeout(() => {
+          this.emitCommandDeduped(interimTranscript, true);
+        }, 120);
       }
     } else if (this.isCommandWindowOpen()) {
       if (this.isPostAnswerFollowUp && !this.isIntentionalFollowUpCommand(candidate)) {
@@ -433,7 +438,7 @@ export class JarvisSpeechEngine {
       if (interimTranscript && !finalTranscript) {
         this.scheduleSilenceClose(7500, this.isPostAnswerFollowUp);
         clearTimeout(this.interimCommitTimer);
-        if (interimTranscript.trim().length >= 3) {
+        if (!this.useNativeAndroidSpeech && interimTranscript.trim().length >= 3) {
           const waitMs = this.isBargeInStopPhrase(interimTranscript)
             ? 140
             : this.computeInterimCommitWaitMs(interimTranscript);
@@ -442,6 +447,10 @@ export class JarvisSpeechEngine {
               this.emitCommandDeduped(interimTranscript, false);
             }
           }, waitMs);
+        } else if (this.useNativeAndroidSpeech && this.isBargeInStopPhrase(interimTranscript)) {
+          this.interimCommitTimer = setTimeout(() => {
+            this.emitCommandDeduped(interimTranscript, false);
+          }, 120);
         }
         return;
       }
@@ -917,15 +926,17 @@ export class JarvisSpeechEngine {
   }
 
   public stopSpeaking(skipNativeCall: boolean = false) {
-    clearTimeout(this.speechFallbackTimer);
-    clearTimeout(this.interimCommitTimer);
-    clearTimeout(this.wakeAckTimer);
-    if (!skipNativeCall && typeof window !== 'undefined' && window.JarvisAndroid?.stopNativeSpeaking) {
-      window.JarvisAndroid.stopNativeSpeaking();
-    }
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-    }
+    try {
+      clearTimeout(this.speechFallbackTimer);
+      clearTimeout(this.interimCommitTimer);
+      clearTimeout(this.wakeAckTimer);
+      if (!skipNativeCall && typeof window !== 'undefined' && window.JarvisAndroid?.stopNativeSpeaking) {
+        window.JarvisAndroid.stopNativeSpeaking();
+      }
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    } catch {}
     this.isSpeaking = false;
     this.isWakeAckSpeaking = false;
     this.lastTtsEndAt = Date.now();
