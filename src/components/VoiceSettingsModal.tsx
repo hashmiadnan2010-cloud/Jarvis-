@@ -58,7 +58,7 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
   const [autoOpenWhatsApp, setAutoOpenWhatsApp] = useState(settings.autoOpenWhatsApp);
   const [soundEffects, setSoundEffects] = useState(settings.soundEffects);
   const [backgroundMode, setBackgroundMode] = useState(settings.backgroundMode ?? true);
-  const [alwaysOnWakeWord, setAlwaysOnWakeWord] = useState(settings.alwaysOnWakeWord ?? false);
+  const [alwaysOnWakeWord, setAlwaysOnWakeWord] = useState(settings.alwaysOnWakeWord ?? true);
   const [personalityMode, setPersonalityMode] = useState<PersonalityMode>(settings.personalityMode || 'balanced');
   const [language, setLanguage] = useState<string>(settings.language || 'English');
   const [languageCode, setLanguageCode] = useState<string>(settings.languageCode || 'en-US');
@@ -82,7 +82,7 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
       setAutoOpenWhatsApp(settings.autoOpenWhatsApp);
       setSoundEffects(settings.soundEffects);
       setBackgroundMode(settings.backgroundMode ?? true);
-      setAlwaysOnWakeWord(settings.alwaysOnWakeWord ?? false);
+      setAlwaysOnWakeWord(settings.alwaysOnWakeWord ?? true);
       setPersonalityMode(settings.personalityMode || 'balanced');
       setLanguage(settings.language || 'English');
       setLanguageCode(settings.languageCode || 'en-US');
@@ -198,21 +198,21 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
             <span className="text-[10px] font-mono text-cyan-400">VOICE TRIGGER</span>
           </div>
           <p className="text-xs text-slate-400 font-sans">
-            Say this word aloud to wake Jarvis hands-free without clicking any button.
+            Give any custom name (or comma-separated names like <span className="text-cyan-300 font-mono">Jarvis, Hey Jarvis, Ok Jarvis</span>). Saying that name alone or with <span className="text-cyan-300 font-mono">Hey / Ok / Hi</span> reacts anywhere!
           </p>
           <div className="flex gap-2">
             <input
               type="text"
               value={wakeWord}
               onChange={(e) => setWakeWord(e.target.value)}
-              placeholder="e.g. Jarvis, Friday, Edith, Computer"
-              className="flex-1 bg-slate-900 border border-cyan-900 text-sm text-cyan-200 px-3 py-2 rounded-lg font-mono focus:outline-none focus:border-cyan-400 uppercase tracking-wider"
+              placeholder="e.g. Jarvis, Hey Jarvis, Ok Jarvis, Friday, Alex"
+              className="flex-1 bg-slate-900 border border-cyan-900 text-sm text-cyan-200 px-3 py-2 rounded-lg font-mono focus:outline-none focus:border-cyan-400 tracking-wide"
             />
           </div>
 
           {/* Quick presets */}
           <div className="flex flex-wrap gap-2 pt-1 text-xs font-mono">
-            {['Jarvis', 'Hey Jarvis', 'Friday', 'Edith', 'Computer'].map((preset) => (
+            {['Jarvis', 'Hey Jarvis', 'Ok Jarvis', 'Friday', 'Edith', 'Computer'].map((preset) => (
               <button
                 key={preset}
                 onClick={() => setWakeWord(preset)}
@@ -362,10 +362,10 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
               <div>
                 <div className="text-xs font-orbitron font-bold text-emerald-300 flex items-center gap-1.5">
                   <Smartphone className="w-4 h-4 text-emerald-400" />
-                  ALWAYS-ON BACKGROUND HOTWORD MIC (OPTIONAL)
+                  ALWAYS-ON HOME SCREEN &amp; BACKGROUND MIC
                 </div>
                 <p className="text-[11px] text-slate-300 mt-0.5">
-                  When OFF (Recommended Cool Standby), the corner green mic dot stays completely OFF outside JARVIS — tap "Wake JARVIS" in notifications anytime. When ON, JARVIS listens for "Hey {wakeWord || 'Jarvis'}" while idle and automatically pauses during YouTube, Instagram Reels, Spotify, songs, calls &amp; screen-off.
+                  Active by default. On your Home Screen or non-media apps, the steady green mic indicator stays ON so saying &quot;{wakeWord || 'Jarvis'}&quot; responds immediately over speaker — and pauses smoothly during YouTube, Instagram Reels, Spotify, songs, calls &amp; screen-off.
                 </p>
               </div>
               <input

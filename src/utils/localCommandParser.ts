@@ -1,4 +1,5 @@
 import { Contact, PersonalityMode } from '../types/jarvis';
+import { matchesWakeWord, stripWakeWordPrefixes } from './wakeWord';
 
 export function getJarvisApiBaseUrl(): string {
   if (typeof window === 'undefined') return '';
@@ -773,7 +774,7 @@ export function parseCommandLocallyClient(
       intent: 'SET_LANGUAGE',
       englishActionSummary: `Language switched to ${switchedLang.label} (${switchedLang.code}).`,
       hindiVoiceReply: reply,
-      wakeWordDetected: lower.includes(customWakeWord.toLowerCase()),
+      wakeWordDetected: matchesWakeWord(command, customWakeWord),
       actionPayload: {
         target: switchedLang.label,
         targetLanguage: switchedLang.label,
@@ -1296,7 +1297,7 @@ export function parseCommandLocallyClient(
     intent,
     englishActionSummary,
     hindiVoiceReply,
-    wakeWordDetected: lower.includes(customWakeWord.toLowerCase()),
+    wakeWordDetected: matchesWakeWord(command, customWakeWord),
     actionPayload: {
       target:
         intent === 'LAUNCH_APP' || intent === 'SEARCH_WEB'

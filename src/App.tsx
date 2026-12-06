@@ -44,6 +44,7 @@ import {
   isStopSpeakingCommandClient,
   parseCommandLocallyClient,
 } from './utils/localCommandParser';
+import { getPrimaryWakeDisplay, stripWakeWordPrefixes } from './utils/wakeWord';
 import {
   AndroidBackgroundStatus,
   answerIncomingPhoneCall,
@@ -362,24 +363,24 @@ const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   soundEffects: true,
   autoOpenWhatsApp: true,
   backgroundMode: true,
-  alwaysOnWakeWord: false,
+  alwaysOnWakeWord: true,
   personalityMode: 'balanced',
   language: 'English',
   languageCode: 'en-US',
 };
 
 export default function App() {
-  // Voice Settings & State (persisted in localStorage, cool standby enabled by default)
+  // Voice Settings & State (persisted in localStorage, Home-Screen Always-On Standby enabled by default)
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettings>(() => {
     try {
       const saved = localStorage.getItem('jarvis_voice_settings');
       if (saved) {
         const parsed = JSON.parse(saved);
-        const migratedStandby = localStorage.getItem('jarvis_standby_v2') === '1';
-        let alwaysOnPref = typeof parsed.alwaysOnWakeWord === 'boolean' ? parsed.alwaysOnWakeWord : false;
-        if (!migratedStandby) {
-          alwaysOnPref = false;
-          localStorage.setItem('jarvis_standby_v2', '1');
+        const migratedAlwaysOnV3 = localStorage.getItem('jarvis_standby_v3') === '1';
+        let alwaysOnPref = typeof parsed.alwaysOnWakeWord === 'boolean' ? parsed.alwaysOnWakeWord : true;
+        if (!migratedAlwaysOnV3) {
+          alwaysOnPref = true;
+          localStorage.setItem('jarvis_standby_v3', '1');
         }
         return {
           ...DEFAULT_VOICE_SETTINGS,
@@ -390,7 +391,7 @@ export default function App() {
           languageCode: parsed.languageCode || 'en-US',
         };
       }
-      localStorage.setItem('jarvis_standby_v2', '1');
+      localStorage.setItem('jarvis_standby_v3', '1');
     } catch {}
     return DEFAULT_VOICE_SETTINGS;
   });
@@ -652,7 +653,7 @@ export default function App() {
 
   useEffect(() => {
     const bgEnabled = Boolean(voiceSettings.backgroundMode ?? true);
-    const alwaysOnEnabled = Boolean(voiceSettings.alwaysOnWakeWord ?? false);
+    const alwaysOnEnabled = Boolean(voiceSettings.alwaysOnWakeWord ?? true);
     toggleBackgroundKeepAlive(bgEnabled);
     syncAssistantNativeConfig(
       voiceSettings.wakeWord,
@@ -675,25 +676,7 @@ export default function App() {
     window.addEventListener('jarvis-always-on-changed', handleNativeAlwaysOnToggle);
 
     const stripIncomingWake = (raw: string): string => {
-      const trimmed = raw.trim();
-      if (/^(?:hey|hay|he|ey|a|ok|okay|yes|hi|hello|listen|हे|ऐ|ओ|ओके|यस|हाँ|हां|सुनो)[,\s]+(?:youtube|yt|यूट्यूब|google|गूगल|spotify|स्पॉटिफाई|instagram|insta|इंस्टाग्राम|इंस्टा)\b/i.test(trimmed)) {
-        return trimmed.replace(/^(?:hey|hay|he|ey|a|ok|okay|yes|hi|hello|listen|हे|ऐ|ओ|ओके|यस|हाँ|हां|सुनो)[,\s]+/i, '').trim();
-      }
-      const normalizedWake = (voiceSettings.wakeWord || 'Jarvis')
-        .replace(/^(hey|hay|he|ey|ok|okay|yes|hi|hello|yo|ha|haan|listen)[,\s]+/i, '')
-        .trim() || 'Jarvis';
-      const escapedWake = normalizedWake.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const wakePattern = new RegExp(
-        `^(?:hey|hay|he|ey|ok|okay|yes|hi|hello|yo|ha|haan|listen|हे|है|हैं|ये|ऐ|अरे|ओ|ओके|यस|हाँ|हां|सुनो)?[,\\s:-]*(?:${escapedWake}|jarvis|jarvish|jarvesh|jarvis's|jarvas|jarvice|jarves|jarviz|javis|jervis|charvis|jarwis|sarvis|chavis|jar[\\s-]+vs|service|george|जार्विस|जारविस|जारवीस|जर्विस|जरविस|जरवीस|जार्विश|जारवेश|जॉर्विस|सर्विस)[,\\s:-]*`,
-        'i'
-      );
-      let out = trimmed;
-      for (let i = 0; i < 4; i++) {
-        const next = out.replace(wakePattern, '').trim();
-        if (next === out) break;
-        out = next;
-      }
-      return out;
+      return stripWakeWordPrefixes(raw, voiceSettings.wakeWord);
     };
 
     const handleVisibility = () => {
@@ -1577,8 +1560,7 @@ export default function App() {
   // Setup Always-On Mic Standby + Fast Wake-Word Reaction
   useEffect(() => {
     jarvisSpeech.setWakeWord(voiceSettings.wakeWord);
-    const normalizedWakeLabel =
-      (voiceSettings.wakeWord || 'Jarvis').replace(/^(hey|hay|ok|hi|hello)[,\s]+/i, '').trim() || 'Jarvis';
+    const primaryWakeDisplay = getPrimaryWakeDisplay(voiceSettings.wakeWord);
 
     jarvisSpeech.setCallbacks({
       onWakeWordTriggered: () => {
@@ -1587,26 +1569,7 @@ export default function App() {
         setHudStatus('Active // Listening now...');
       },
       onCommandHeard: (command: string, wakeMatched: boolean) => {
-        let cleanCommand = command.trim();
-
-        const isDirectAppWake =
-          /^(?:hey|hay|he|ey|a|ok|okay|yes|hi|hello|listen|हे|ऐ|ओ|ओके|यस|हाँ|हां|सुनो)[,\s]+(?:youtube|yt|यूट्यूब|google|गूगल|spotify|स्पॉटिफाई|instagram|insta|इंस्टाग्राम|इंस्टा)\b/i.test(
-            cleanCommand
-          );
-        if (isDirectAppWake) {
-          cleanCommand = cleanCommand.replace(/^(?:hey|hay|he|ey|a|ok|okay|yes|hi|hello|listen|हे|ऐ|ओ|ओके|यस|हाँ|हां|सुनो)[,\s]+/i, '').trim();
-        } else {
-          const escapedWake = normalizedWakeLabel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          const wakePattern = new RegExp(
-            `^(?:hey|hay|he|ey|ok|okay|yes|hi|hello|yo|ha|haan|listen|हे|है|हैं|ये|ऐ|अरे|ओ|ओके|यस|हाँ|हां|सुनो)?[,\\s:-]*(?:${escapedWake}|jarvis|jarvish|jarvesh|jarvis's|jarvas|jarvice|jarves|jarviz|javis|jervis|charvis|jarwis|sarvis|chavis|jar[\\s-]+vs|service|george|जार्विस|जारविस|जारवीस|जर्विस|जरविस|जरवीस|जार्विश|जारवेश|जॉर्विस|सर्विस)[,\\s:-]*`,
-            'i'
-          );
-          for (let i = 0; i < 4; i++) {
-            const next = cleanCommand.replace(wakePattern, '').trim();
-            if (next === cleanCommand) break;
-            cleanCommand = next;
-          }
-        }
+        const cleanCommand = stripWakeWordPrefixes(command, voiceSettings.wakeWord);
 
         // If the user ONLY said "Hey Jarvis" / "Jarvis" without a task: instant "Yes sir!" + 15s fast-command window
         if (!cleanCommand) {
@@ -1636,8 +1599,8 @@ export default function App() {
       },
       onCommandWindowClosed: () => {
         setWakeWordDetected(false);
-        // Never turn off standby mic — stay permanently ready for "Hey Jarvis"
-        setHudStatus(`Always-On Standby // Say "Hey ${normalizedWakeLabel}"`);
+        // Never turn off standby mic — stay permanently ready for custom wake name
+        setHudStatus(`Always-On Standby // Say "${primaryWakeDisplay}"`);
         jarvisSpeech.ensureStandbyActive();
       },
       onListeningStateChanged: (listening: boolean) => {
@@ -1649,7 +1612,7 @@ export default function App() {
     });
 
     jarvisSpeech.startListening(true);
-    setHudStatus(`Always-On Standby // Say "Hey ${normalizedWakeLabel}"`);
+    setHudStatus(`Always-On Standby // Say "${primaryWakeDisplay}"`);
 
     const kickMicOnGesture = () => {
       jarvisSpeech.ensureStandbyActive();
@@ -1666,13 +1629,12 @@ export default function App() {
 
   // Toggle Active Command Window (Standby mic always remains ON)
   const toggleListening = () => {
-    const normalizedWakeLabel =
-      (voiceSettings.wakeWord || 'Jarvis').replace(/^(hey|hay|ok|hi|hello)[,\s]+/i, '').trim() || 'Jarvis';
+    const primaryWakeDisplay = getPrimaryWakeDisplay(voiceSettings.wakeWord);
 
     if (wakeWordDetected) {
       jarvisSpeech.closeCommandWindow();
       setWakeWordDetected(false);
-      setHudStatus(`Always-On Standby // Say "Hey ${normalizedWakeLabel}"`);
+      setHudStatus(`Always-On Standby // Say "${primaryWakeDisplay}"`);
     } else if (!isListening) {
       const ok = jarvisSpeech.startListening(true);
       setIsListening(true);

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { Mic, MicOff, Volume2, Shield, Activity, Radio } from 'lucide-react';
 import { jarvisAudio } from '../utils/audioFx';
+import { getPrimaryWakeDisplay } from '../utils/wakeWord';
 
 interface ArcReactorHUDProps {
   isListening: boolean;
@@ -168,7 +169,7 @@ export const ArcReactorHUD: React.FC<ArcReactorHUDProps> = ({
             wakeWordDetected
               ? 'Active listening open (tap to return to standby)'
               : isListening
-              ? `Always-On Standby for "Hey ${wakeWord}" (tap to speak immediately)`
+              ? `Always-On Standby for "${getPrimaryWakeDisplay(wakeWord)}" (tap to speak immediately)`
               : 'Tap to enable Always-On Mic Standby'
           }
           className={`group relative w-32 h-32 sm:w-36 sm:h-36 rounded-full flex flex-col items-center justify-center cursor-pointer transition-all duration-500 z-10 ${

@@ -2634,8 +2634,10 @@ import androidx.core.content.ContextCompat;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -2683,8 +2685,9 @@ public class JarvisBackgroundService extends Service {
     private long lastStartAttemptMs = 0L;
     private String lastPartialTranscript = "";
     private boolean listeningDesired = true;
-    private boolean alwaysOnWakeWord = false;
+    private boolean alwaysOnWakeWord = true;
     private String wakeWord = "jarvis";
+    private List<String> wakeAliases = new ArrayList<>();
     private String recognitionLang = "en-US";
     private long lastWakeLaunchMs = 0L;
     private volatile long bgCommandWindowUntil = 0L;
@@ -2728,6 +2731,28 @@ public class JarvisBackgroundService extends Service {
     private long lastAutoAnsweredCallMs = 0L;
     private String lastCallState = "";
 
+    private volatile String pendingBgSpeechText = "";
+    private volatile float pendingBgSpeechRate = 1.05f;
+    private volatile boolean pendingBgSpeechIsWake = false;
+    private int pendingBgSpeechRetries = 0;
+
+    public static void notifyActivityPausedFast() {
+        isActivityVisible = false;
+        JarvisBackgroundService svc = activeServiceInstance;
+        if (svc == null || svc.mainHandler == null) return;
+        svc.mainHandler.post(() -> {
+            if (!isActivityVisible) {
+                svc.manualWindowUntilMs = 0L;
+                svc.mediaCooldownUntilMs = 0L;
+                if (!svc.alwaysOnWakeWord && System.currentTimeMillis() >= svc.bgCommandWindowUntil) {
+                    svc.activeSpeechWindowUntilMs = 0L;
+                }
+                svc.syncListeningPipeline();
+                svc.promoteForegroundNotification();
+            }
+        });
+    }
+
     public static void onForegroundPackageChanged(String pkg) {
         JarvisBackgroundService svc = activeServiceInstance;
         if (svc == null || svc.mainHandler == null) return;
@@ -2739,6 +2764,20 @@ public class JarvisBackgroundService extends Service {
                     svc.stopStandbyGateSync();
                     svc.pauseRecognizerForMedia();
                     svc.promoteForegroundNotification();
+                }
+            });
+        } else {
+            svc.mainHandler.post(() -> {
+                if (!isActivityVisible && svc.alwaysOnWakeWord && svc.listeningDesired) {
+                    AudioManager am = (AudioManager) svc.getSystemService(AUDIO_SERVICE);
+                    boolean inCall = am != null && (am.getMode() == AudioManager.MODE_IN_CALL
+                        || am.getMode() == AudioManager.MODE_IN_COMMUNICATION
+                        || am.getMode() == AudioManager.MODE_RINGTONE);
+                    if (!inCall && !svc.hasExternalMediaPlaybackActive(am)) {
+                        svc.mediaCooldownUntilMs = 0L;
+                        svc.syncListeningPipeline();
+                        svc.promoteForegroundNotification();
+                    }
                 }
             });
         }
@@ -2812,15 +2851,14 @@ public class JarvisBackgroundService extends Service {
                             if (attrs != null) {
                                 int usage = attrs.getUsage();
                                 if (usage == AudioAttributes.USAGE_MEDIA
-                                        || usage == AudioAttributes.USAGE_GAME
-                                        || usage == AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
-                                        || usage == AudioAttributes.USAGE_UNKNOWN) {
+                                        || usage == AudioAttributes.USAGE_GAME) {
                                     externalActive = true;
                                     break;
                                 }
                             }
                         }
                     }
+                    boolean wasMediaActive = mediaPlaybackActive;
                     mediaPlaybackActive = externalActive;
                     if (externalActive) {
                         mediaCooldownUntilMs = System.currentTimeMillis() + 5000L;
@@ -2833,6 +2871,16 @@ public class JarvisBackgroundService extends Service {
                                 }
                             });
                         }
+                    } else if (wasMediaActive && mainHandler != null) {
+                        mainHandler.postDelayed(() -> {
+                            String fgPkg = JarvisAccessibilityService.getCurrentForegroundPackage();
+                            AudioManager localAm = (AudioManager) getSystemService(AUDIO_SERVICE);
+                            if (!isMediaOrBusyPackage(fgPkg) && !hasExternalMediaPlaybackActive(localAm)) {
+                                mediaCooldownUntilMs = 0L;
+                                syncListeningPipeline();
+                                promoteForegroundNotification();
+                            }
+                        }, 450L);
                     }
                 }
             };
@@ -3316,6 +3364,14 @@ public class JarvisBackgroundService extends Service {
                         }
                     });
                     bgTtsReady = true;
+                    String queuedText = pendingBgSpeechText;
+                    if (queuedText != null && !queuedText.isEmpty() && mainHandler != null) {
+                        float queuedRate = pendingBgSpeechRate;
+                        boolean queuedWake = pendingBgSpeechIsWake;
+                        pendingBgSpeechText = "";
+                        pendingBgSpeechRetries = 0;
+                        mainHandler.post(() -> speakInBackground(queuedText, queuedRate, queuedWake));
+                    }
                 }
             });
         } catch (Exception ignored) {
@@ -3334,11 +3390,40 @@ public class JarvisBackgroundService extends Service {
         if (!isActivityVisible) {
             showOrbIfChanged(isWakePrompt ? "Yes, sir..." : cleanText, true);
         }
-        if (!bgTtsReady || bgTts == null) return;
+        if (!bgTtsReady || bgTts == null) {
+            pendingBgSpeechText = cleanText;
+            pendingBgSpeechRate = rate;
+            pendingBgSpeechIsWake = isWakePrompt;
+            if (mainHandler != null && pendingBgSpeechRetries < 6) {
+                pendingBgSpeechRetries++;
+                mainHandler.postDelayed(() -> {
+                    String retryText = pendingBgSpeechText;
+                    if (retryText != null && !retryText.isEmpty()) {
+                        pendingBgSpeechText = "";
+                        speakInBackground(retryText, pendingBgSpeechRate, pendingBgSpeechIsWake);
+                    }
+                }, 350L);
+            }
+            return;
+        }
+        pendingBgSpeechText = "";
+        pendingBgSpeechRetries = 0;
+        isTtsSpeaking = true;
+        isWakePromptSpeaking = isWakePrompt;
+        lastTtsEndMs = System.currentTimeMillis();
         acquireTempWakeLock(15000L);
         mainHandler.post(() -> {
             try {
                 silenceRecognizerBeep(false);
+                AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+                if (am != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    try {
+                        if (am.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
                 Locale targetLoc = detectTtsLocale(cleanText, recognitionLang);
                 int res = bgTts.setLanguage(targetLoc);
                 if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
@@ -3627,7 +3712,7 @@ public class JarvisBackgroundService extends Service {
                 }
                 double rms = Math.sqrt(sumSq / read);
                 double zcr = (double) zc / read;
-                double triggerThresh = Math.max(0.013, Math.min(0.075, noiseFloor * 2.35));
+                double triggerThresh = Math.max(0.0085, Math.min(0.055, noiseFloor * 1.95));
 
                 if (rms > triggerThresh && zcr >= 0.010 && zcr <= 0.45) {
                     speechStreak++;
@@ -3714,12 +3799,38 @@ public class JarvisBackgroundService extends Service {
         return ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
     }
 
+    private static final String WAKE_PREFIX_PATTERN =
+        "(?:hey|hay|he|ey|a|o|ok|okay|o\\\\s+k|yes|hi|hello|yo|ha|haan|oye|arre|arey|listen|हे|है|हैं|ये|ऐ|अरे|ओ|ओके|ओ\\\\s+के|यस|हाँ|हां|सुनो)";
+
+    private List<String> buildWakeAliases(String rawWakeInput) {
+        Set<String> set = new LinkedHashSet<>();
+        String raw = rawWakeInput != null ? rawWakeInput.trim() : "Jarvis";
+        if (raw.isEmpty()) raw = "Jarvis";
+        String[] parts = raw.split("[,;|/\\\\n]+");
+        Pattern stripPrefix = Pattern.compile("^" + WAKE_PREFIX_PATTERN + "[,\\\\s:-]+", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+        for (String p : parts) {
+            String clean = p != null ? p.replaceAll("\\\\s+", " ").trim() : "";
+            if (clean.isEmpty()) continue;
+            set.add(clean.toLowerCase(Locale.ROOT));
+            String base = stripPrefix.matcher(clean).replaceFirst("").replaceAll("\\\\s+", " ").trim();
+            if (!base.isEmpty()) {
+                set.add(base.toLowerCase(Locale.ROOT));
+            }
+        }
+        if (set.isEmpty()) {
+            set.add("jarvis");
+        }
+        return new ArrayList<>(set);
+    }
+
     private void loadPrefs() {
         SharedPreferences prefs = getSharedPreferences("jarvis_prefs", MODE_PRIVATE);
-        wakeWord = prefs.getString("wakeWord", "Jarvis").trim().toLowerCase(Locale.ROOT);
-        if (wakeWord.isEmpty()) wakeWord = "jarvis";
+        String rawWake = prefs.getString("wakeWord", "Jarvis").trim();
+        if (rawWake.isEmpty()) rawWake = "Jarvis";
+        wakeAliases = buildWakeAliases(rawWake);
+        wakeWord = wakeAliases.get(0);
         recognitionLang = prefs.getString("langCode", "en-US");
-        alwaysOnWakeWord = prefs.getBoolean("alwaysOnWakeWord", false);
+        alwaysOnWakeWord = prefs.getBoolean("alwaysOnWakeWord", true);
         listeningDesired = prefs.getBoolean("listeningDesired", true);
     }
 
@@ -3938,9 +4049,7 @@ public class JarvisBackgroundService extends Service {
                         if (attrs != null) {
                             int usage = attrs.getUsage();
                             if (usage == AudioAttributes.USAGE_MEDIA
-                                    || usage == AudioAttributes.USAGE_GAME
-                                    || usage == AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
-                                    || usage == AudioAttributes.USAGE_UNKNOWN) {
+                                    || usage == AudioAttributes.USAGE_GAME) {
                                 return true;
                             }
                         }
@@ -4011,7 +4120,12 @@ public class JarvisBackgroundService extends Service {
         if (!isActivityVisible && System.currentTimeMillis() >= bgCommandWindowUntil && !isSafeToPollMicInBackground()) {
             return "Standby (Paused cleanly for media / screen off)";
         }
-        return "Always-On Standby: Say \\"Hey " + capitalize(wakeWord) + "\\" anywhere";
+        String rawPref = getSharedPreferences("jarvis_prefs", MODE_PRIVATE).getString("wakeWord", "Jarvis").trim();
+        String firstLabel = rawPref.split("[,;|/\\\\n]+")[0].trim();
+        if (firstLabel.isEmpty()) firstLabel = capitalize(wakeWord);
+        boolean hasPrefix = firstLabel.toLowerCase(Locale.ROOT).matches("^" + WAKE_PREFIX_PATTERN + "[,\\\\s]+.*");
+        String displayPhrase = hasPrefix ? capitalize(firstLabel) : ("Hey " + capitalize(firstLabel));
+        return "Always-On Standby: Say \\"" + displayPhrase + "\\" anywhere";
     }
 
     private void promoteForegroundNotification() {
@@ -4137,11 +4251,11 @@ public class JarvisBackgroundService extends Service {
                 if (restoreBeepVolRunnable != null) {
                     mainHandler.removeCallbacks(restoreBeepVolRunnable);
                 }
-                if (isTtsSpeaking || hasExternalMediaPlaybackActive((AudioManager) getSystemService(AUDIO_SERVICE))) {
+                if (isTtsSpeaking || isWakePromptSpeaking || hasExternalMediaPlaybackActive((AudioManager) getSystemService(AUDIO_SERVICE))) {
                     silenceRecognizerBeep(false);
                 } else {
                     restoreBeepVolRunnable = () -> silenceRecognizerBeep(false);
-                    mainHandler.postDelayed(restoreBeepVolRunnable, 280L);
+                    mainHandler.postDelayed(restoreBeepVolRunnable, 220L);
                 }
                 if (!hasBroadcastInitialState || !lastBroadcastListening) {
                     broadcastState(true);
@@ -4160,8 +4274,10 @@ public class JarvisBackgroundService extends Service {
             @Override
             public void onEndOfSpeech() {
                 recognizerActive = false;
-                if (!isTtsSpeaking && !hasExternalMediaPlaybackActive((AudioManager) getSystemService(AUDIO_SERVICE))) {
-                    silenceBeepTemporarily(360L);
+                long sinceTts = System.currentTimeMillis() - lastTtsEndMs;
+                if (!isTtsSpeaking && !isWakePromptSpeaking && sinceTts >= 550L
+                        && !hasExternalMediaPlaybackActive((AudioManager) getSystemService(AUDIO_SERVICE))) {
+                    silenceBeepTemporarily(260L);
                 }
             }
 
@@ -4325,7 +4441,8 @@ public class JarvisBackgroundService extends Service {
 
     private boolean isBargeInStopPhrase(String text) {
         if (text == null) return false;
-        String trimmedRaw = text.trim();
+        String strippedWake = stripWakeWordsLoop(text);
+        String trimmedRaw = !strippedWake.isEmpty() ? strippedWake.trim() : text.trim();
         String clean = trimmedRaw.toLowerCase(Locale.ROOT).replaceAll("[.,!?।]+", " ").replaceAll("\\\\s+", " ").trim();
         if (clean.isEmpty()) return false;
         String[] words = clean.split(" ");
@@ -4603,6 +4720,28 @@ public class JarvisBackgroundService extends Service {
         processBackgroundCommandAutonomously(cleanCmd);
     }
 
+    private String buildWakeAlternationRegex() {
+        Set<String> all = new LinkedHashSet<>();
+        if (wakeAliases != null) {
+            all.addAll(wakeAliases);
+        }
+        String[] builtIns = new String[]{
+            "jarvis", "jarvish", "jarvesh", "jarvis's", "jarvas", "jarvice",
+            "jarves", "jarviz", "javis", "jervis", "charvis", "jarwis",
+            "jarvisss", "jar vs", "jar-vs",
+            "जार्विस", "जारविस", "जारवीस", "जर्विस", "जरविस", "जरवीस", "जार्विश", "जारवेश", "जॉर्विस"
+        };
+        for (String b : builtIns) all.add(b);
+        List<String> sorted = new ArrayList<>(all);
+        sorted.sort((a, b) -> Integer.compare(b.length(), a.length()));
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < sorted.size(); i++) {
+            if (i > 0) sb.append("|");
+            sb.append(Pattern.quote(sorted.get(i)));
+        }
+        return sb.toString();
+    }
+
     private String stripWakeWordsLoop(String text) {
         String out = text == null ? "" : text.trim();
         if (out.isEmpty()) return "";
@@ -4611,12 +4750,9 @@ public class JarvisBackgroundService extends Service {
             || out.matches("^(?:हे|ऐ|ओ|ओके|यस|हाँ|हां|सुनो)[\\\\s,]+(?:youtube|यूट्यूब|google|गूगल|spotify|स्पॉटिफाई|instagram|इंस्टाग्राम|इंस्टा).*")) {
             return out.replaceFirst("^(?:hey|hay|he|ey|a|ok|okay|yes|hi|hello|listen|हे|ऐ|ओ|ओके|यस|हाँ|हां|सुनो)[,\\\\s]+", "").trim();
         }
-        String normalizedWake = wakeWord.replaceFirst("^(hey|hay|he|ey|ok|okay|yes|hi|hello|yo|ha|haan|listen)[,\\\\s]+", "").trim();
-        if (normalizedWake.isEmpty()) normalizedWake = "jarvis";
+        String aliasAlt = buildWakeAlternationRegex();
         Pattern wakeRe = Pattern.compile(
-            "^(?:hey|hay|he|ey|ok|okay|yes|hi|hello|yo|ha|haan|listen|हे|है|हैं|ये|ऐ|अरे|ओ|ओके|यस|हाँ|हां|सुनो)?[,\\\\s:-]*(?:"
-            + Pattern.quote(normalizedWake)
-            + "|jarvis|jarvish|jarvesh|jarvis's|jarvas|jarvice|jarves|jarviz|javis|jervis|charvis|jarwis|sarvis|chavis|jar[\\\\s-]+vs|service|george|जार्विस|जारविस|जारवीस|जर्विस|जरविस|जरवीस|जार्विश|जारवेश|जॉर्विस|सर्विस)[,\\\\s:-]*",
+            "^(?:" + WAKE_PREFIX_PATTERN + "[,\\\\s:-]+)?(?:" + aliasAlt + "|sarvis|chavis|service|george|सर्विस)(?=$|[\\\\s,.;:!?\\'\\"()।-]|'s)(?:'s)?[,\\\\s:-]*",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
         );
         for (int i = 0; i < 4; i++) {
@@ -5100,17 +5236,25 @@ public class JarvisBackgroundService extends Service {
     }
 
     private boolean containsWakeWord(String transcript) {
+        if (transcript == null || transcript.trim().isEmpty()) return false;
         String lower = transcript.toLowerCase(Locale.ROOT).trim();
-        String normalizedWake = wakeWord.replaceFirst("^(hey|hay|he|ey|ok|okay|yes|hi|hello|yo|ha|haan|listen)[,\\\\s]+", "").trim();
-        if (normalizedWake.isEmpty()) normalizedWake = "jarvis";
-        boolean standardWake = lower.matches(".*\\\\b(?:(?:hey|hay|ok|okay|yes|hi|hello|yo|ha|haan|listen)[,\\\\s]+)?" + java.util.regex.Pattern.quote(normalizedWake) + "\\\\b.*")
-            || lower.matches(".*\\\\b(?:(?:hey|hay|he|ey|ok|okay|yes|hi|hello|yo|ha|haan|listen)[,\\\\s]+)?(?:jarvis|jarvish|jarvesh|jarvis's|jarvas|jarvice|jarves|jarviz|javis|jervis|charvis|jarwis|jar[\\\\s-]+vs)\\\\b.*")
-            || lower.matches(".*\\\\b(?:hey|hay|ok|okay|yes|hi|haan|listen)[,\\\\s]+(?:service|sarvis|chavis|george)\\\\b.*")
-            || transcript.matches(".*(?:हे|है|हैं|ये|ऐ|अरे|ओ|ओके|यस|हाँ|हां|सुनो)?[\\\\s,]*(?:जार्विस|जारविस|जारवीस|जर्विस|जरविस|जरवीस|जार्विश|जारवेश|जॉर्विस).*")
-            || transcript.matches(".*(?:हे|ऐ|ओके|यस|हाँ)[\\\\s,]+(?:सर्विस).*");
-        if (standardWake) return true;
+        String aliasAlt = buildWakeAlternationRegex();
+        Pattern wakePattern = Pattern.compile(
+            "(?:^|[\\\\s,.;:!?\\'\\"()-])(?:" + WAKE_PREFIX_PATTERN + "[,\\\\s:-]+)?(?:" + aliasAlt + ")(?=$|[\\\\s,.;:!?\\'\\"()।-]|'s)",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+        );
+        if (wakePattern.matcher(transcript).find() || wakePattern.matcher(lower).find()) {
+            return true;
+        }
+        Pattern prefixedFallback = Pattern.compile(
+            "(?:^|[\\\\s,.;:!?\\'\\"()-])" + WAKE_PREFIX_PATTERN + "[,\\\\s:-]+(?:service|sarvis|chavis|george|सर्विस)(?=$|[\\\\s,.;:!?\\'\\"()।-])",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+        );
+        if (prefixedFallback.matcher(transcript).find() || prefixedFallback.matcher(lower).find()) {
+            return true;
+        }
 
-        boolean directAppWake = lower.matches(".*\\\\b(?:hey|hay|he|ey|a|ok|okay|yes|hi|listen)[,\\\\s]+(?:youtube|yt|google|spotify|instagram|insta)\\\\b.*")
+        boolean directAppWake = lower.matches(".*\\\\b(?:hey|hay|he|ey|a|o|ok|okay|yes|hi|listen)[,\\\\s]+(?:youtube|yt|google|spotify|instagram|insta)\\\\b.*")
             || transcript.matches(".*(?:हे|ऐ|ओ|ओके|यस|सुनो)[\\\\s,]+(?:youtube|यूट्यूब|google|गूगल|spotify|स्पॉटिफाई|instagram|इंस्टाग्राम|इंस्टा).*");
         boolean hasCommandVerb = lower.matches(".*\\\\b(?:search|find|watch|play|open|show|karo|chalao|kholo|dikhao)\\\\b.*")
             || transcript.matches(".*(?:सर्च|खोजो|ढूंढो|चलाओ|दिखाओ|खोलो).*");
@@ -5148,8 +5292,10 @@ public class JarvisBackgroundService extends Service {
                 String recLocale = resolveRecognizerLocale();
                 recognizerIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, recLocale);
                 recognizerIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, recLocale);
-                if (!isTtsSpeaking && !hasExternalMediaPlaybackActive((AudioManager) getSystemService(AUDIO_SERVICE))) {
-                    silenceBeepTemporarily(850L);
+                long sinceTts = System.currentTimeMillis() - lastTtsEndMs;
+                if (!isTtsSpeaking && !isWakePromptSpeaking && sinceTts >= 550L
+                        && !hasExternalMediaPlaybackActive((AudioManager) getSystemService(AUDIO_SERVICE))) {
+                    silenceBeepTemporarily(480L);
                 }
                 speechRecognizer.startListening(recognizerIntent);
             }
@@ -7206,12 +7352,16 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onPause() {
         super.onPause();
-        JarvisBackgroundService.isActivityVisible = false;
+        JarvisBackgroundService.notifyActivityPausedFast();
         if (backgroundModeEnabled) {
             try {
                 Intent serviceIntent = new Intent(this, JarvisBackgroundService.class);
                 serviceIntent.setAction(JarvisBackgroundService.ACTION_APP_PAUSED);
-                startService(serviceIntent);
+                if (!JarvisBackgroundService.isServiceRunning && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(serviceIntent);
+                } else {
+                    startService(serviceIntent);
+                }
             } catch (Exception ignored) {
             }
         }

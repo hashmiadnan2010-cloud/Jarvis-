@@ -1,4 +1,5 @@
 // Speech Recognition & Speech Synthesis Utility for Jarvis (Web + Android Native Bridge)
+import { matchesWakeWord, stripWakeWordPrefixes, getPrimaryWakeDisplay } from './wakeWord';
 
 interface IWindow extends Window {
   SpeechRecognition?: any;
@@ -96,22 +97,6 @@ export class JarvisSpeechEngine {
     return this.wakeWordActiveUntil > 0 && Date.now() < this.wakeWordActiveUntil;
   }
 
-  private matchesDirectAppCommandWake(text: string): boolean {
-    const lower = text.toLowerCase().trim();
-    const hasAppWake =
-      /\b(?:hey|hay|he|ey|a|ok|okay|yes|hi|hello|yo|ha|haan|listen)[,\s]+(?:youtube|yt|google|spotify|instagram|insta)\b/i.test(lower) ||
-      /(?:हे|ऐ|ओ|ओके|यस|हाँ|हां|सुनो)[,\s]+(?:youtube|यूट्यूब|google|गूगल|spotify|स्पॉटिफाई|instagram|इंस्टाग्राम|इंस्टा)/i.test(text);
-    if (!hasAppWake) return false;
-    return /\b(?:search|find|watch|play|open|show|karo|chalao|kholo|dikhao|dhundo|khojo)\b|सर्च|खोजो|ढूंढो|चलाओ|दिखाओ|खोलो|करो/i.test(
-      text
-    );
-  }
-
-  private getNormalizedWakeBase(): string {
-    const rawWake = (this.wakeWord || 'jarvis').trim().toLowerCase();
-    return rawWake.replace(/^(hey|hay|he|ey|ok|okay|yes|hi|hello|yo|ha|haan|listen)[,\s]+/i, '').trim() || 'jarvis';
-  }
-
   private pickBestTranscriptFromAlternatives(alternatives: string[]): string {
     const cleaned = alternatives.map((a) => String(a || '').trim()).filter(Boolean);
     if (cleaned.length === 0) return '';
@@ -125,39 +110,11 @@ export class JarvisSpeechEngine {
   }
 
   private matchesStrictWakePhrase(text: string): boolean {
-    const lower = text.toLowerCase().trim();
-    const normalizedWake = this.getNormalizedWakeBase();
-    const escapedWake = normalizedWake.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const customPattern = new RegExp(`\\b(?:(?:hey|hay|he|ey|ok|okay|yes|hi|hello|yo|ha|haan|listen)[,\\s]+)?${escapedWake}\\b`, 'i');
-    const jarvisAnyPattern =
-      /\b(?:(?:hey|hay|he|ey|ok|okay|yes|hi|hello|yo|ha|haan|listen)[,\s]+)?(?:jarvis|jarvish|jarvesh|jarvis's|jarvas|jarvice|jarves|jarviz|javis|jervis|charvis|jarwis|jarvisss|jar[\s-]+vs|जार्विस|जर्विस|जरविस|जार्विश|जारवेश|जॉर्विस)\b|\b(?:hey|hay|ok|okay|yes|hi|listen)[,\s]+(?:service|sarvis|chavis|george)\b/i;
-    const hindiWakePattern = /(?:हे|है|हैं|ये|ऐ|अरे|ओ|ओके|यस|हाँ|हां|सुनो)?[\s,]*(?:जार्विस|जारविस|जारवीस|जर्विस|जरविस|जरवीस|जार्विश|जारवेश|जॉर्विस)|(?:हे|ऐ|ओके|यस|सुनो)[\s,]+(?:सर्विस)/i;
-    return (
-      customPattern.test(lower) ||
-      jarvisAnyPattern.test(lower) ||
-      hindiWakePattern.test(text) ||
-      this.matchesDirectAppCommandWake(text)
-    );
+    return matchesWakeWord(text, this.wakeWord);
   }
 
   private stripWakePrefix(text: string): string {
-    if (this.matchesDirectAppCommandWake(text)) {
-      return text.replace(/^(?:hey|hay|he|ey|a|ok|okay|yes|hi|hello|yo|ha|haan|listen|हे|ऐ|ओ|ओके|यस|हाँ|हां|सुनो)[,\s]+/i, '').trim();
-    }
-    const normalizedWake = this.getNormalizedWakeBase();
-    const escapedWake = normalizedWake.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const singleWakeRe = new RegExp(
-      `^(?:hey|hay|he|ey|ok|okay|yes|hi|hello|yo|ha|haan|listen|हे|है|हैं|ये|ऐ|अरे|ओ|ओके|यस|हाँ|हां|सुनो)?[,\\s:-]*(?:${escapedWake}|jarvis|jarvish|jarvesh|jarvis's|jarvas|jarvice|jarves|jarviz|javis|jervis|charvis|jarwis|sarvis|chavis|jar[\\s-]+vs|service|george|जार्विस|जारविस|जारवीस|जर्विस|जरविस|जरवीस|जार्विश|जारवेश|जॉर्विस|सर्विस)[,\\s:-]*`,
-      'i'
-    );
-    // Strip repeated wake words (e.g. "Jarvis, Jarvis, Jarvis call mom" -> "call mom")
-    let out = text.trim();
-    for (let i = 0; i < 4; i++) {
-      const next = out.replace(singleWakeRe, '').trim();
-      if (next === out) break;
-      out = next;
-    }
-    return out;
+    return stripWakeWordPrefixes(text, this.wakeWord);
   }
 
   private initNativeAndroidListeners() {
@@ -213,7 +170,7 @@ export class JarvisSpeechEngine {
       } else {
         this.scheduleSilenceClose(10000, false);
         this.onWakeWordTriggered?.();
-        this.onCommandHeard?.(`hey ${this.wakeWord}`, true);
+        this.onCommandHeard?.(getPrimaryWakeDisplay(this.wakeWord), true);
       }
     });
 
@@ -281,7 +238,7 @@ export class JarvisSpeechEngine {
   }
 
   public isBargeInStopPhrase(text: string): boolean {
-    const trimmedRaw = text.trim();
+    const trimmedRaw = stripWakeWordPrefixes(text.trim(), this.wakeWord) || text.trim();
     const clean = trimmedRaw.toLowerCase().replace(/[.,!?।]+/g, ' ').replace(/\s+/g, ' ').trim();
     if (!clean) return false;
     const words = clean.split(' ').filter(Boolean);
