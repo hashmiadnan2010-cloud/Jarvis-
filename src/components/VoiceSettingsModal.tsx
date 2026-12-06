@@ -365,7 +365,7 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
                   ALWAYS-ON HOME SCREEN &amp; BACKGROUND MIC
                 </div>
                 <p className="text-[11px] text-slate-300 mt-0.5">
-                  Active by default. On your Home Screen or non-media apps, the steady green mic indicator stays ON so saying &quot;{wakeWord || 'Jarvis'}&quot; responds immediately over speaker — and pauses smoothly during YouTube, Instagram Reels, Spotify, songs, calls &amp; screen-off.
+                  Active by default. Keeps the steady green mic indicator ON across your Home Screen, YouTube &amp; music apps without interrupting songs — reacting immediately from 1–2m away when you say &quot;{wakeWord || 'Jarvis'}&quot;, and pausing only during calls &amp; screen-off.
                 </p>
               </div>
               <input
