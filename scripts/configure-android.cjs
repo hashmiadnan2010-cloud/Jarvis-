@@ -77,11 +77,12 @@ if (!manifest.includes('android.intent.action.ASSIST')) {
 
 if (!manifest.includes('JarvisBackgroundService')) {
   const serviceDecl = [
-    '        <service',
-    '            android:name=".JarvisBackgroundService"',
-    '            android:enabled="true"',
-    '            android:exported="false"',
-    '            android:foregroundServiceType="microphone" />',
+        '        <service',
+        '            android:name=".JarvisBackgroundService"',
+        '            android:enabled="true"',
+        '            android:exported="false"',
+        '            android:stopWithTask="false"',
+        '            android:foregroundServiceType="microphone" />',
     '',
   ].join('\n');
   manifest = manifest.replace('</application>', `${serviceDecl}    </application>`);
@@ -1258,6 +1259,7 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.database.Cursor;
 import android.hardware.camera2.CameraManager;
+import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
@@ -1910,8 +1912,34 @@ public class JarvisCommandHelper {
             AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
             if (am == null) return;
             try {
-                am.setMode(enable ? AudioManager.MODE_IN_COMMUNICATION : AudioManager.MODE_NORMAL);
+                if (enable) {
+                    int curMode = am.getMode();
+                    if (curMode != AudioManager.MODE_IN_CALL && curMode != AudioManager.MODE_IN_COMMUNICATION) {
+                        am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                    }
+                    am.setMicrophoneMute(false);
+                } else {
+                    am.setMode(AudioManager.MODE_NORMAL);
+                }
             } catch (Throwable ignored) {
+            }
+            if (Build.VERSION.SDK_INT >= 31) {
+                try {
+                    if (enable) {
+                        List<AudioDeviceInfo> devices = am.getAvailableCommunicationDevices();
+                        if (devices != null) {
+                            for (AudioDeviceInfo dev : devices) {
+                                if (dev != null && dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                                    am.setCommunicationDevice(dev);
+                                    break;
+                                }
+                            }
+                        }
+                    } else {
+                        am.clearCommunicationDevice();
+                    }
+                } catch (Throwable ignored) {
+                }
             }
             try {
                 am.setSpeakerphoneOn(enable);
@@ -1920,14 +1948,12 @@ public class JarvisCommandHelper {
             if (enable) {
                 try {
                     int maxMusic = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
-                    int curMusic = am.getStreamVolume(AudioManager.STREAM_MUSIC);
-                    if (curMusic < Math.round(maxMusic * 0.85f)) {
-                        am.setStreamVolume(AudioManager.STREAM_MUSIC, Math.round(maxMusic * 0.90f), 0);
+                    if (maxMusic > 0) {
+                        am.setStreamVolume(AudioManager.STREAM_MUSIC, maxMusic, 0);
                     }
                     int maxVoice = am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL);
-                    int curVoice = am.getStreamVolume(AudioManager.STREAM_VOICE_CALL);
-                    if (curVoice < Math.round(maxVoice * 0.85f)) {
-                        am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, Math.round(maxVoice * 0.90f), 0);
+                    if (maxVoice > 0) {
+                        am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, maxVoice, 0);
                     }
                 } catch (Throwable ignored) {
                 }
@@ -2698,7 +2724,11 @@ public class JarvisBackgroundService extends Service {
     private int standbyGateFailCount = 0;
     private volatile boolean preferMicSourceInVad = true;
     private volatile long speechRecognizerFailFallbackUntilMs = 0L;
+    private volatile boolean useSystemDefaultRecognizer = false;
     private int bgSpeechFailStreak = 0;
+    private Runnable mediaCheckDebounceRunnable = null;
+    private String pendingBusyCallMessage = "";
+    private long pendingBusyCallTimeMs = 0L;
     private final Object standbyGateLock = new Object();
     private volatile boolean standbyGateRunning = false;
     private volatile Thread standbyGateThread = null;
@@ -2833,36 +2863,32 @@ public class JarvisBackgroundService extends Service {
             AudioManager.AudioPlaybackCallback cb = new AudioManager.AudioPlaybackCallback() {
                 @Override
                 public void onPlaybackConfigChanged(List<AudioPlaybackConfiguration> configs) {
-                    boolean externalActive = false;
-                    if (!isTtsSpeaking && configs != null) {
-                        for (AudioPlaybackConfiguration cfg : configs) {
-                            if (cfg == null) continue;
-                            AudioAttributes attrs = cfg.getAudioAttributes();
-                            if (attrs != null) {
-                                int usage = attrs.getUsage();
-                                if (usage == AudioAttributes.USAGE_MEDIA
-                                        || usage == AudioAttributes.USAGE_GAME) {
-                                    externalActive = true;
-                                    break;
-                                }
-                            }
-                        }
+                    if (mainHandler == null) return;
+                    if (mediaCheckDebounceRunnable != null) {
+                        mainHandler.removeCallbacks(mediaCheckDebounceRunnable);
                     }
-                    boolean wasMediaActive = mediaPlaybackActive;
-                    mediaPlaybackActive = externalActive;
-                    if (externalActive && mainHandler != null) {
-                        mainHandler.post(() -> {
+                    // Debounce so SpeechRecognizer start/stop chimes or paused players NEVER hijack standby listening
+                    mediaCheckDebounceRunnable = () -> {
+                        mediaCheckDebounceRunnable = null;
+                        long now = System.currentTimeMillis();
+                        if ((now - lastStartAttemptMs) < 1100L || isTtsSpeaking || mutedSystemForBeep) {
+                            return;
+                        }
+                        AudioManager localAm = (AudioManager) getSystemService(AUDIO_SERVICE);
+                        boolean actuallyPlaying = localAm != null && localAm.isMusicActive();
+                        boolean wasMediaActive = mediaPlaybackActive;
+                        mediaPlaybackActive = actuallyPlaying;
+                        if (actuallyPlaying) {
                             silenceRecognizerBeep(false);
                             syncListeningPipeline();
                             promoteForegroundNotification();
-                        });
-                    } else if (wasMediaActive && mainHandler != null) {
-                        mainHandler.postDelayed(() -> {
+                        } else if (wasMediaActive) {
                             postFalseMediaCooldownUntilMs = 0L;
                             syncListeningPipeline();
                             promoteForegroundNotification();
-                        }, 300L);
-                    }
+                        }
+                    };
+                    mainHandler.postDelayed(mediaCheckDebounceRunnable, 380L);
                 }
             };
             am.registerAudioPlaybackCallback(cb, mainHandler);
@@ -2920,6 +2946,39 @@ public class JarvisBackgroundService extends Service {
         }
     }
 
+    private String buildCallerBusyScript(String callerName, String rawReason) {
+        String reason = rawReason != null ? rawReason.trim() : "";
+        if (reason.isEmpty()) reason = "is busy right now and cannot take your call";
+        String ownerName = JarvisCommandHelper.getUserName(this);
+        String ownerLabel = (ownerName != null && !ownerName.trim().isEmpty()) ? (ownerName.trim() + " boss") : "Boss";
+        String reasonLow = reason.toLowerCase(Locale.ROOT);
+        boolean mentionsOwner = (!ownerName.trim().isEmpty() && reasonLow.contains(ownerName.trim().toLowerCase(Locale.ROOT)))
+            || reasonLow.contains("boss") || reasonLow.startsWith("he ") || reasonLow.startsWith("she ") || reasonLow.startsWith("adnan");
+        boolean isHindiReason = reason.matches(".*[\\\\u0900-\\\\u097F].*")
+            || reasonLow.matches(".*\\\\b(?:naha|bahar|gaya|gayi|vyast|kar\\\\s+raha|kar\\\\s+rahi|baad|abhi)\\\\b.*");
+        String coreStatement = mentionsOwner ? reason : (ownerLabel + " is " + reason);
+        String greet = callerName != null && !callerName.isEmpty() ? callerName : "";
+        if (isHindiReason) {
+            String intro = greet.isEmpty() ? "नमस्ते, मैं जार्विस बोल रहा हूँ। " : ("नमस्ते " + greet + ", मैं जार्विस बोल रहा हूँ। ");
+            return intro + reason + "। कृपया थोड़ी देर बाद कॉल करें। दोबारा सुनिए: " + reason + "।";
+        }
+        String intro = greet.isEmpty()
+            ? ("Hello, this is Jarvis, " + ownerLabel + "'s AI assistant. ")
+            : ("Hello " + greet + ", this is Jarvis, " + ownerLabel + "'s AI assistant. ");
+        return intro + coreStatement + ". Please call back shortly. Repeating: " + coreStatement + ".";
+    }
+
+    private void dispatchCallerAnnouncement(String script) {
+        if (script == null || script.trim().isEmpty()) return;
+        reopenFollowUpAfterTts = false;
+        isFollowUpWindow = false;
+        bgCommandWindowUntil = 0L;
+        JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, true);
+        mainHandler.postDelayed(() -> JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, true), 500L);
+        mainHandler.postDelayed(() -> JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, true), 1200L);
+        speakInBackground(script, 0.96f, false);
+    }
+
     private void registerPhoneStateReceiver() {
         try {
             phoneStateReceiver = new BroadcastReceiver() {
@@ -2931,6 +2990,18 @@ public class JarvisBackgroundService extends Service {
                     if (state == null) return;
                     if (TelephonyManager.EXTRA_STATE_IDLE.equals(state)) {
                         lastCallState = TelephonyManager.EXTRA_STATE_IDLE;
+                        pendingBusyCallMessage = "";
+                        return;
+                    }
+                    if (TelephonyManager.EXTRA_STATE_OFFHOOK.equals(state)) {
+                        lastCallState = state;
+                        long nowOff = System.currentTimeMillis();
+                        if (!pendingBusyCallMessage.isEmpty() && (nowOff - pendingBusyCallTimeMs) < 12000L) {
+                            final String msgToSpeak = pendingBusyCallMessage;
+                            pendingBusyCallMessage = "";
+                            JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, true);
+                            mainHandler.postDelayed(() -> dispatchCallerAnnouncement(msgToSpeak), 1100L);
+                        }
                         return;
                     }
                     if (TelephonyManager.EXTRA_STATE_RINGING.equals(state) && !state.equals(lastCallState)) {
@@ -2942,21 +3013,22 @@ public class JarvisBackgroundService extends Service {
                             String incomingNum = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER);
                             String callerName = JarvisCommandHelper.resolveCallerDisplayName(JarvisBackgroundService.this, incomingNum);
                             String reason = JarvisCommandHelper.getBusyCallReason(JarvisBackgroundService.this);
+                            final String fullScript = buildCallerBusyScript(callerName, reason);
+                            pendingBusyCallMessage = fullScript;
+                            pendingBusyCallTimeMs = now;
                             mainHandler.postDelayed(() -> {
                                 String ansRes = JarvisCommandHelper.answerIncomingCall(JarvisBackgroundService.this);
-                                if (ansRes != null && (ansRes.startsWith("ok") || ansRes.startsWith("accessibility"))) {
+                                if (ansRes != null && (ansRes.startsWith("ok") || ansRes.startsWith("armed") || ansRes.startsWith("accessibility"))) {
+                                    // Backup timer if OFFHOOK broadcast lags behind acceptRingingCall
                                     mainHandler.postDelayed(() -> {
-                                        JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, true);
-                                        String callerGreeting = callerName != null && !callerName.isEmpty()
-                                            ? ("Hello " + callerName + ", ")
-                                            : "Hello, ";
-                                        reopenFollowUpAfterTts = false;
-                                        isFollowUpWindow = false;
-                                        bgCommandWindowUntil = 0L;
-                                        speakInBackground(callerGreeting + reason + " He will call you back shortly.", 1.02f, false);
-                                    }, 1600L);
+                                        if (!pendingBusyCallMessage.isEmpty() && (System.currentTimeMillis() - pendingBusyCallTimeMs) < 12000L) {
+                                            final String backupMsg = pendingBusyCallMessage;
+                                            pendingBusyCallMessage = "";
+                                            dispatchCallerAnnouncement(backupMsg);
+                                        }
+                                    }, 2300L);
                                 }
-                            }, 900L);
+                            }, 750L);
                         }
                     } else {
                         lastCallState = state;
@@ -3993,7 +4065,10 @@ public class JarvisBackgroundService extends Service {
             isActivityVisible = true;
             standbyGateFailCount = 0;
             vadGateCooldownUntilMs = 0L;
+            speechRecognizerFailFallbackUntilMs = 0L;
+            bgSpeechFailStreak = 0;
             consecutiveErrors = 0;
+            lastForegroundWithMicType = false;
             isFollowUpWindow = false;
             reopenFollowUpAfterTts = false;
             hideOrbIfShown();
@@ -4090,22 +4165,9 @@ public class JarvisBackgroundService extends Service {
     @Override
     public void onTaskRemoved(Intent rootIntent) {
         super.onTaskRemoved(rootIntent);
-        try {
-            SharedPreferences prefs = getSharedPreferences("jarvis_prefs", MODE_PRIVATE);
-            if (prefs.getBoolean("backgroundMode", true)) {
-                Intent restartBroadcast = new Intent(getApplicationContext(), JarvisBootReceiver.class);
-                restartBroadcast.setAction("com.jarvis.assistant.RESTART_SERVICE");
-                int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
-                    ? PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT
-                    : PendingIntent.FLAG_ONE_SHOT;
-                PendingIntent pi = PendingIntent.getBroadcast(getApplicationContext(), 4202, restartBroadcast, flags);
-                AlarmManager am = (AlarmManager) getSystemService(ALARM_SERVICE);
-                if (am != null) {
-                    am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 400L, pi);
-                }
-            }
-        } catch (Exception ignored) {
-        }
+        // Service is already START_STICKY with android:stopWithTask="false".
+        // Avoid triggering AlarmManager restart on Android 14+ unless service actually stops,
+        // so the foreground microphone permission lease stays intact across app switches.
     }
 
     private boolean isMediaOrBusyPackage(String pkg) {
@@ -4152,27 +4214,9 @@ public class JarvisBackgroundService extends Service {
     }
 
     private boolean hasExternalMediaPlaybackActive(AudioManager am) {
-        if (am == null || isTtsSpeaking) return false;
-        if (am.isMusicActive() || mediaPlaybackActive) return true;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            try {
-                List<AudioPlaybackConfiguration> configs = am.getActivePlaybackConfigurations();
-                if (configs != null) {
-                    for (AudioPlaybackConfiguration cfg : configs) {
-                        if (cfg == null) continue;
-                        AudioAttributes attrs = cfg.getAudioAttributes();
-                        if (attrs != null) {
-                            int usage = attrs.getUsage();
-                            if (usage == AudioAttributes.USAGE_MEDIA
-                                    || usage == AudioAttributes.USAGE_GAME) {
-                                return true;
-                            }
-                        }
-                    }
-                }
-            } catch (Throwable ignored) {
-            }
-        }
+        if (am == null || isTtsSpeaking || mutedSystemForBeep) return false;
+        if (am.isMusicActive()) return true;
+        mediaPlaybackActive = false;
         return false;
     }
 
@@ -4296,26 +4340,21 @@ public class JarvisBackgroundService extends Service {
     }
 
     private SpeechRecognizer createBestSpeechRecognizer() {
+        if (useSystemDefaultRecognizer) {
+            return SpeechRecognizer.createSpeechRecognizer(this);
+        }
         try {
             PackageManager pm = getPackageManager();
             List<ResolveInfo> services = pm.queryIntentServices(new Intent(RecognitionService.SERVICE_INTERFACE), 0);
             if (services != null && !services.isEmpty()) {
+                // Prefer Google App first; avoid forcing com.google.android.as which often rejects background callers on Android 12-15
                 String[] preferredPkgs = new String[]{
-                    "com.google.android.as",
-                    "com.google.android.tts",
-                    "com.google.android.googlequicksearchbox"
+                    "com.google.android.googlequicksearchbox",
+                    "com.google.android.tts"
                 };
                 for (String prefPkg : preferredPkgs) {
                     for (ResolveInfo ri : services) {
                         if (ri != null && ri.serviceInfo != null && prefPkg.equalsIgnoreCase(ri.serviceInfo.packageName)) {
-                            return SpeechRecognizer.createSpeechRecognizer(this, new ComponentName(ri.serviceInfo.packageName, ri.serviceInfo.name));
-                        }
-                    }
-                }
-                for (ResolveInfo ri : services) {
-                    if (ri != null && ri.serviceInfo != null) {
-                        String pkg = ri.serviceInfo.packageName != null ? ri.serviceInfo.packageName.toLowerCase(Locale.ROOT) : "";
-                        if (!pkg.contains("miui") && !pkg.contains("xiaomi")) {
                             return SpeechRecognizer.createSpeechRecognizer(this, new ComponentName(ri.serviceInfo.packageName, ri.serviceInfo.name));
                         }
                     }
@@ -4413,6 +4452,12 @@ public class JarvisBackgroundService extends Service {
                 if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                     bgSpeechFailStreak++;
                     if (!isActivityVisible && alwaysOnWakeWord && listeningDesired) {
+                        if (bgSpeechFailStreak == 1) {
+                            useSystemDefaultRecognizer = !useSystemDefaultRecognizer;
+                            resetRecognizerInstance();
+                            scheduleRecognizerRestart(180L);
+                            return;
+                        }
                         speechRecognizerFailFallbackUntilMs = System.currentTimeMillis() + 25000L;
                         silenceRecognizerBeep(false);
                         mainHandler.postDelayed(() -> syncListeningPipeline(), 120L);
@@ -4429,12 +4474,15 @@ public class JarvisBackgroundService extends Service {
                     boolean needsReset =
                         error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
                         error == SpeechRecognizer.ERROR_CLIENT ||
-                        error == SpeechRecognizer.ERROR_AUDIO;
+                        error == SpeechRecognizer.ERROR_AUDIO ||
+                        error == 12 ||
+                        error == 11;
                     if (needsReset) {
+                        useSystemDefaultRecognizer = !useSystemDefaultRecognizer;
                         resetRecognizerInstance();
                         if (!isActivityVisible) {
                             bgSpeechFailStreak++;
-                            if (bgSpeechFailStreak >= 2) {
+                            if (bgSpeechFailStreak >= 3) {
                                 speechRecognizerFailFallbackUntilMs = System.currentTimeMillis() + 25000L;
                                 silenceRecognizerBeep(false);
                                 mainHandler.postDelayed(() -> syncListeningPipeline(), 180L);
@@ -5056,27 +5104,37 @@ public class JarvisBackgroundService extends Service {
             return;
         }
 
-        boolean enableBusyCue = (lower.matches(".*\\\\b(?:naha|nahane|bath|shower|meeting|driving|busy)\\\\b.*") && lower.matches(".*\\\\b(?:call|aaye|aayega|answer|utha|mode|on|enable|chalu|bol)\\\\b.*"))
+        boolean enableBusyCue = (lower.matches(".*\\\\b(?:naha|nahane|bath|shower|meeting|driving|busy|bahar|outside)\\\\b.*") && lower.matches(".*\\\\b(?:call|aaye|aayega|answer|utha|mode|on|enable|chalu|bol|bata)\\\\b.*"))
             || lower.matches(".*\\\\b(?:enable|turn\\\\s+on|activate)\\\\s+(?:the\\\\s+)?(?:busy|bath|auto\\\\s*answer)\\\\s*(?:mode)?\\\\b.*")
-            || cmd.contains("नहा रहा") || cmd.contains("नहाने जा");
+            || cmd.contains("नहा रहा") || cmd.contains("नहाने जा") || cmd.contains("बाहर हूँ") || cmd.contains("बाहर जा");
         boolean isImmediateCallControl = lower.matches(".*\\\\b(?:pick\\\\s*up|answer|accept|receive|utha(?:o|lo|le)|uthaiye|end|cut|hang\\\\s*up|disconnect|decline|reject|kaat(?:o|\\\\s*do)?)\\\\b.*")
             && (lower.contains("call") || lower.contains("phone") || cmd.contains("कॉल") || cmd.contains("फोन"));
 
         if (enableBusyCue && !isImmediateCallControl) {
-            String busyReason = "He is busy right now and cannot take your call.";
-            if (lower.contains("naha") || lower.contains("bath") || lower.contains("shower") || cmd.contains("नहा")) {
-                busyReason = "He is taking a bath right now and cannot take your call.";
-            } else if (lower.contains("meeting")) {
-                busyReason = "He is in a meeting right now and cannot take your call.";
-            } else if (lower.contains("driv")) {
-                busyReason = "He is driving right now and cannot take your call.";
+            Matcher customSayMatch = Pattern.compile("(?i)(?:bol\\\\s*(?:dena|do)(?:\\\\s+ki)?|bata\\\\s*(?:dena|do)(?:\\\\s+ki)?|say(?:\\\\s+that)?|tell\\\\s+(?:them|caller)(?:\\\\s+that)?|बोल\\\\s*(?:देना|दो)(?:\\\\s+कि)?)\\\\s+(.+)$").matcher(cmd);
+            String busyReason = "";
+            if (customSayMatch.find() && customSayMatch.group(1) != null) {
+                busyReason = customSayMatch.group(1).trim();
+            }
+            if (busyReason.isEmpty()) {
+                if (lower.contains("naha") || lower.contains("bath") || lower.contains("shower") || cmd.contains("नहा")) {
+                    busyReason = "is taking a bath right now and cannot take your call";
+                } else if (lower.contains("outside") || lower.contains("bahar") || cmd.contains("बाहर")) {
+                    busyReason = "is outside right now and cannot take your call";
+                } else if (lower.contains("meeting")) {
+                    busyReason = "is in a meeting right now and cannot take your call";
+                } else if (lower.contains("driv")) {
+                    busyReason = "is driving right now and cannot take your call";
+                } else {
+                    busyReason = "is busy right now and cannot take your call";
+                }
             }
             JarvisCommandHelper.setBusyCallAutoMode(this, true, busyReason);
             reopenFollowUpAfterTts = true;
             speakInBackground(
                 isHindi
-                    ? "जी सर, ऑटो कॉल हैंडलर चालू हो गया है। अगर किसी का कॉल आया तो मैं स्पीकर पर उठाकर उन्हें बता दूँगा कि आप व्यस्त हैं।"
-                    : "Yes sir, auto call handler enabled. If anyone calls while you are busy, I will answer on speaker and inform them.",
+                    ? "जी सर, ऑटो कॉल हैंडलर चालू हो गया है। अगर किसी का कॉल आया तो मैं स्पीकर पर उठाकर सामने वाले को यही मैसेज सुना दूँगा।"
+                    : "Yes sir, auto call handler enabled. If anyone calls, I will answer on speaker and tell them: " + busyReason + ".",
                 1.08f
             );
             return;

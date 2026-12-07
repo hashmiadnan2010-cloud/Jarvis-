@@ -8,6 +8,7 @@ import {
   clearOwnerVoiceProfile,
   enrollOwnerVoiceProfile,
   getAndroidBackgroundStatus,
+  getStoredUserName,
   openAndroidDefaultAssistantSettings,
   requestAccessibilityAutoSendPermission,
   requestCoreRuntimePermissions,
@@ -764,7 +765,7 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-bold font-mono text-amber-300 flex items-center gap-1.5">
                   <PhoneCall className="w-3.5 h-3.5 text-amber-400" />
-                  AUTO CALL HANDLER (BATH / BUSY MODE)
+                  AUTO CALL HANDLER (BATH / OUTSIDE / BUSY)
                 </span>
                 <input
                   type="checkbox"
@@ -779,14 +780,37 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
                 />
               </div>
               <p className="text-[10px] text-slate-400 leading-tight">
-                Say &quot;Main naha raha hun, koi call aaye toh utha ke bol dena busy hun&quot; or toggle here. Automatically answers incoming calls on speakerphone and speaks your busy message aloud.
+                Type any message below (e.g. &quot;Adnan boss is outside right now&quot; or &quot;Adnan boss is taking a bath&quot;). When a call arrives, JARVIS answers automatically on max loudspeaker so the caller hears your message clearly.
               </p>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  'is taking a bath right now',
+                  'is outside right now',
+                  'is in a meeting right now',
+                ].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => {
+                      const savedOwner = getStoredUserName();
+                      const prefix = savedOwner ? `${savedOwner} boss ${preset}` : `Boss ${preset}`;
+                      setBusyReasonInput(prefix);
+                      setBusyCallAutoMode(true, prefix);
+                      setBgStatus(getAndroidBackgroundStatus());
+                      jarvisAudio.playTaskSuccess();
+                    }}
+                    className="px-2 py-1 rounded bg-amber-900/30 hover:bg-amber-800/40 border border-amber-700/40 text-[10px] font-mono text-amber-200 cursor-pointer"
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
               <div className="flex gap-2">
                 <input
                   type="text"
                   value={busyReasonInput}
                   onChange={(e) => setBusyReasonInput(e.target.value)}
-                  placeholder="Spoken message when busy..."
+                  placeholder="Type message JARVIS will speak to the caller..."
                   className="flex-1 bg-slate-900 border border-amber-900/60 text-xs text-amber-100 px-2.5 py-1.5 rounded-lg font-mono focus:outline-none focus:border-amber-400"
                 />
                 <button
