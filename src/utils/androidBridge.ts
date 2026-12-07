@@ -1,4 +1,4 @@
-import { Contact } from '../types/jarvis';
+import { Contact, OwnerPhoto, OwnerProfile } from '../types/jarvis';
 
 interface JarvisAndroidInterface {
   openApp: (packageName: string, fallbackUrl: string) => boolean;
@@ -42,6 +42,10 @@ interface JarvisAndroidInterface {
   setBusyCallAutoMode?: (enabled: boolean, reason: string) => boolean;
   saveUserName?: (name: string) => boolean;
   getUserName?: () => string;
+  saveOwnerProfileJson?: (json: string) => boolean;
+  getOwnerProfileJson?: () => string;
+  performUiControl?: (action: string, target: string, inputText: string) => string;
+  openDownloadFlow?: (query: string, url: string, autoTapDownload: boolean) => string;
   openDefaultAssistantSettings?: () => boolean;
   setTtsSpeakingState?: (speaking: boolean) => void;
   consumePendingWakeCommand?: () => string;
@@ -528,6 +532,10 @@ export function saveStoredUserName(name: string): string {
   if (!clean || typeof window === 'undefined') return '';
   try {
     localStorage.setItem('jarvis_user_name', clean);
+    const prof = getStoredOwnerProfile();
+    if (prof.fullName !== clean) {
+      saveStoredOwnerProfile({ ...prof, fullName: clean });
+    }
   } catch {}
   try {
     window.JarvisAndroid?.saveUserName?.(clean);
@@ -549,6 +557,162 @@ export function getStoredUserName(): string {
   } catch {
     return '';
   }
+}
+
+const OWNER_PROFILE_STORAGE_KEY = 'jarvis_owner_profile';
+
+export function getDefaultOwnerProfile(): OwnerProfile {
+  return {
+    fullName: '',
+    familyName: '',
+    familyMembers: '',
+    preferences: '',
+    notes: '',
+    photos: [],
+  };
+}
+
+export function syncOwnerProfileToNative(profile: OwnerProfile): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (profile.fullName) {
+      localStorage.setItem('jarvis_user_name', profile.fullName);
+      window.JarvisAndroid?.saveUserName?.(profile.fullName);
+    }
+    const lightweight = JSON.stringify({
+      fullName: profile.fullName || '',
+      familyName: profile.familyName || '',
+      familyMembers: profile.familyMembers || '',
+      preferences: profile.preferences || '',
+      notes: profile.notes || '',
+      photoCount: Array.isArray(profile.photos) ? profile.photos.length : 0,
+      photoLabels: Array.isArray(profile.photos) ? profile.photos.map((p) => p.label).filter(Boolean) : [],
+    });
+    window.JarvisAndroid?.saveOwnerProfileJson?.(lightweight);
+  } catch {}
+}
+
+export function getStoredOwnerProfile(): OwnerProfile {
+  const base = getDefaultOwnerProfile();
+  if (typeof window === 'undefined') return base;
+  try {
+    const raw = localStorage.getItem(OWNER_PROFILE_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        base.fullName = String(parsed.fullName || '').trim();
+        base.familyName = String(parsed.familyName || '').trim();
+        base.familyMembers = String(parsed.familyMembers || '').trim();
+        base.preferences = String(parsed.preferences || '').trim();
+        base.notes = String(parsed.notes || '').trim();
+        base.photos = Array.isArray(parsed.photos)
+          ? parsed.photos.filter((p: any) => p && typeof p.dataUrl === 'string').slice(0, 8)
+          : [];
+      }
+    }
+  } catch {}
+
+  try {
+    const nativeRaw = String(window.JarvisAndroid?.getOwnerProfileJson?.() || '').trim();
+    if (nativeRaw) {
+      const nativeParsed = JSON.parse(nativeRaw);
+      if (nativeParsed && typeof nativeParsed === 'object') {
+        if (!base.fullName && nativeParsed.fullName) base.fullName = String(nativeParsed.fullName).trim();
+        if (!base.familyName && nativeParsed.familyName) base.familyName = String(nativeParsed.familyName).trim();
+        if (!base.familyMembers && nativeParsed.familyMembers) base.familyMembers = String(nativeParsed.familyMembers).trim();
+        if (!base.preferences && nativeParsed.preferences) base.preferences = String(nativeParsed.preferences).trim();
+        if (!base.notes && nativeParsed.notes) base.notes = String(nativeParsed.notes).trim();
+      }
+    }
+  } catch {}
+
+  if (!base.fullName) {
+    try {
+      const legacyName = String(localStorage.getItem('jarvis_user_name') || window.JarvisAndroid?.getUserName?.() || '').trim();
+      if (legacyName) base.fullName = legacyName;
+    } catch {}
+  }
+  return base;
+}
+
+export function saveStoredOwnerProfile(profile: OwnerProfile): OwnerProfile {
+  const sanitized: OwnerProfile = {
+    fullName: String(profile.fullName || '').trim().slice(0, 80),
+    familyName: String(profile.familyName || '').trim().slice(0, 80),
+    familyMembers: String(profile.familyMembers || '').trim().slice(0, 400),
+    preferences: String(profile.preferences || '').trim().slice(0, 400),
+    notes: String(profile.notes || '').trim().slice(0, 500),
+    photos: Array.isArray(profile.photos) ? profile.photos.slice(0, 8) : [],
+  };
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(OWNER_PROFILE_STORAGE_KEY, JSON.stringify(sanitized));
+    } catch {}
+    syncOwnerProfileToNative(sanitized);
+  }
+  return sanitized;
+}
+
+export function updateOwnerProfileField(
+  field: 'fullName' | 'familyName' | 'familyMembers' | 'preferences' | 'notes',
+  value: string
+): OwnerProfile {
+  const current = getStoredOwnerProfile();
+  const cleanVal = String(value || '').trim();
+  if (!cleanVal) return current;
+  const next: OwnerProfile = { ...current };
+  if (field === 'familyMembers' || field === 'preferences' || field === 'notes') {
+    const existing = next[field];
+    if (!existing) {
+      next[field] = cleanVal;
+    } else if (!existing.toLowerCase().includes(cleanVal.toLowerCase())) {
+      next[field] = `${existing}; ${cleanVal}`;
+    }
+  } else {
+    next[field] = cleanVal;
+  }
+  return saveStoredOwnerProfile(next);
+}
+
+export function addOwnerPhotoToVault(photo: OwnerPhoto): OwnerProfile {
+  const current = getStoredOwnerProfile();
+  const nextPhotos = [photo, ...(current.photos || [])].slice(0, 8);
+  return saveStoredOwnerProfile({ ...current, photos: nextPhotos });
+}
+
+export function removeOwnerPhotoFromVault(photoId: string): OwnerProfile {
+  const current = getStoredOwnerProfile();
+  const nextPhotos = (current.photos || []).filter((p) => p.id !== photoId);
+  return saveStoredOwnerProfile({ ...current, photos: nextPhotos });
+}
+
+export function executeNativeUiControl(action: string, target: string = '', inputText: string = ''): string {
+  if (typeof window === 'undefined') return 'web_simulated';
+  if (window.JarvisAndroid?.performUiControl) {
+    try {
+      return String(window.JarvisAndroid.performUiControl(action || 'click', target || '', inputText || '') || 'ok');
+    } catch {
+      return 'error';
+    }
+  }
+  return 'web_simulated';
+}
+
+export function openWebDownloadAutomation(query: string, explicitUrl: string = '', autoTapDownload: boolean = true): string {
+  if (typeof window === 'undefined') return 'web_simulated';
+  const cleanQ = String(query || '').trim();
+  const resolvedUrl =
+    explicitUrl ||
+    (cleanQ ? `https://www.google.com/search?q=${encodeURIComponent(`${cleanQ} official download`)}` : 'https://www.google.com');
+  if (window.JarvisAndroid?.openDownloadFlow) {
+    try {
+      return String(window.JarvisAndroid.openDownloadFlow(cleanQ, resolvedUrl, Boolean(autoTapDownload)) || 'ok');
+    } catch {
+      return 'error';
+    }
+  }
+  openExternalWebOrApp(resolvedUrl);
+  return 'web_opened';
 }
 
 export function consumeNativePendingWakeCommand(): string {

@@ -1,4 +1,5 @@
-import { Contact, PersonalityMode } from '../types/jarvis';
+import { Contact, OwnerProfile, PersonalityMode } from '../types/jarvis';
+import { solveAdvancedCalculation } from './mathEngine';
 import { matchesWakeWord, stripWakeWordPrefixes } from './wakeWord';
 
 export function getJarvisApiBaseUrl(): string {
@@ -151,6 +152,10 @@ export function isHighConfidenceFastAction(command: string, parsedLocal: { inten
     intent === 'UNLOCK_PHONE' ||
     intent === 'SET_LOCK_PIN' ||
     intent === 'SET_USER_NAME' ||
+    intent === 'SAVE_PROFILE_DATA' ||
+    intent === 'SHOW_OWNER_PHOTOS' ||
+    intent === 'UI_CONTROL' ||
+    intent === 'WEB_LINK_DOWNLOAD' ||
     intent === 'OPEN_OVERLAY_PERMISSION' ||
     intent === 'OPEN_ACCESSIBILITY_PERMISSION'
   ) {
@@ -741,6 +746,186 @@ function isAccessibilityAutoSendCommandClient(command: string): boolean {
   );
 }
 
+function extractProfileMemorySaveClient(
+  command: string
+): { field: 'familyName' | 'familyMembers' | 'preferences' | 'notes'; value: string } | null {
+  const trimmed = command.trim();
+  const lower = trimmed.toLowerCase();
+  if (/\b(?:kya|what|who|tell|batao|bataiye|show|dikhao)\b|\?/i.test(lower)) {
+    return null;
+  }
+
+  // 1. Family / Khandaan / Surname
+  const famMatch =
+    trimmed.match(/(?:mere\s+(?:khandaan|pariva?r)|my\s+(?:family|khandaan|surname|clan|lineage))\s*(?:ka\s+naam|name)?\s*(?:is|hai|:|=)?\s*([^\n।!?]{2,60})/i) ||
+    trimmed.match(/(?:मेरे\s*(?:खानदान|परिवार)\s*(?:का\s*नाम)?)\s*([^\s।!?]+(?:\s+[^\s।!?]+){0,3})\s*(?:है|रखो|याद\s*रखो)?[।.!?]*$/);
+  if (famMatch && famMatch[1]) {
+    const val = famMatch[1].replace(/\b(?:hai|is|remember|save|yaad\s*rakhna|yaad\s*rakho)\b/gi, ' ').replace(/\s+/g, ' ').trim();
+    if (val.length >= 2) {
+      return { field: 'familyName', value: val };
+    }
+  }
+
+  // 2. Family member relation names ("remember my brother name is ...")
+  const memberMatch =
+    trimmed.match(
+      /(?:remember(?:\s+that)?\s+|save\s+|yaad\s+rakh(?:na|o)\s+(?:ki\s+)?)?(?:my|mere|meri)\s+(father|dad|papa|mother|mom|mummy|brother|bhai|sister|behen|didi|uncle|chacha|mama|aunt|wife|husband|son|daughter|beta|beti|grandpa|dada|nana|grandma|dadi|nani)\s*(?:ka\s+naam|ki\s+naam|name)?\s*(?:is|hai|:)\s*([^\n।!?]{2,60})/i
+    ) ||
+    trimmed.match(/(?:मेरा|मेरी|मेरे)\s*(भाई|बहन|दीदी|पापा|डैड|मम्मी|माँ|चाचा|मामा|दादा|नाना|पत्नी|बेटा|बेटी)\s*(?:का\s*नाम)?\s+([^\s।!?]+(?:\s+[^\s।!?]+){0,2})\s*(?:है|रखो)/);
+  if (memberMatch && memberMatch[1] && memberMatch[2]) {
+    const relation = memberMatch[1].trim();
+    const relName = memberMatch[2].replace(/\b(?:hai|is)\b/gi, ' ').replace(/\s+/g, ' ').trim();
+    if (relName.length >= 2) {
+      return { field: 'familyMembers', value: `${relation}: ${relName}` };
+    }
+  }
+
+  // 3. Personal preferences ("remember that I like ...")
+  const prefMatch =
+    trimmed.match(/(?:remember(?:\s+that)?|yaad\s+rakh(?:na|o)(?:\s+ki)?)\s+(?:i\s+(?:like|love|prefer|dislike|hate)|mujhe\s+.+?\s+pasand\s+hai|my\s+favorite\s+is)\s+(.{2,140})$/i) ||
+    trimmed.match(/(?:याद\s*रख(?:ना|ो)\s*(?:कि)?)\s*(?:मुझे|मेरा)\s+(.{2,140})$/);
+  if (prefMatch && prefMatch[1]) {
+    const val = prefMatch[1].trim();
+    if (val.length >= 2) {
+      return { field: 'preferences', value: val };
+    }
+  }
+
+  // 4. Generic "remember about me / save info"
+  const noteMatch = trimmed.match(/(?:remember\s+(?:about\s+me|this)|save\s+(?:in\s+)?my\s+(?:info|profile|note|memory)|mere\s+baare\s+mein\s+yaad\s+rakho)[:\s]+(.{3,160})$/i);
+  if (noteMatch && noteMatch[1]) {
+    return { field: 'notes', value: noteMatch[1].trim() };
+  }
+
+  return null;
+}
+
+function isShowOwnerPhotosClient(command: string): boolean {
+  const lower = command.toLowerCase();
+  return (
+    /\b(?:show|open|view|display|dikhao|dikha\s*do)\s+(?:my|owner|saved)\s+(?:photo|photos|image|images|pic|pics|picture|pictures|gallery|vault)\b/i.test(lower) ||
+    /\b(?:my|owner)\s+(?:photo|photos|image|images|memory\s+vault)\s+(?:show|open|dikhao|dikha\s*do)\b/i.test(lower) ||
+    /(?:मेरी|मेरा|ओनर)\s*(?:फोटो|तस्वीर|इमेज|पिक|पिक्चर)\s*(?:दिखाओ|दिखा\s*दो|खोलो)/.test(command)
+  );
+}
+
+function extractWebDownloadCommandClient(
+  command: string
+): { searchQuery: string; downloadUrl?: string; autoTapDownload: boolean } | null {
+  const trimmed = command.trim();
+  const lower = trimmed.toLowerCase();
+  if (/\b(?:button|switch|screen\s*pe)\b/i.test(lower) && /\b(?:dabao|click|tap|press)\b/i.test(lower)) {
+    return null;
+  }
+
+  const wantsDownloadLink =
+    (/\b(?:download|install|subscription|apk|link)\b/i.test(lower) || /डाउनलोड|इंस्टॉल|सब्सक्रिप्शन|लिंक/.test(trimmed)) &&
+    (/\b(?:chahiye|need|want|get|give|find|search|open|karo|kar\s*do|de\s*do|do|la\s*do|movie\s*box|moviebox)\b/i.test(lower) ||
+      /चाहिए|दो|दिलाओ|करो|खोजो|लाओ/.test(trimmed));
+
+  const wantsMovieBox = /\bmovie\s*box\b/i.test(lower) || /मूवी\s*बॉक्स/.test(trimmed);
+  if (!wantsDownloadLink && !wantsMovieBox) return null;
+
+  if (/^(?:download|install|डाउनलोड|इंस्टॉल)\s*(?:dabao|tap|click|press|दबाओ|क्लिक)/i.test(lower)) {
+    return null;
+  }
+
+  const urlMatch = trimmed.match(/https?:\/\/[^\s]+/i);
+  const query = trimmed
+    .replace(/^(?:hey|hay|he|ok|okay|hi|hello|please|are|arey|yaar|mujhe|mere\s*ko|i\s+want|i\s+need|give\s+me|find\s+me|search\s+for|get\s+me)[,\s]+/gi, '')
+    .replace(/^(?:jarvis|जार्विस)[,\s:-]*/i, '')
+    .replace(/\b(?:kahin\s+se\s+bhi|kahan\s+se\s+bhi|anywhere|from\s+anywhere|please|link\s+de\s*do|link\s+do|ka\s+subscription|subscription|ka\s+link|chahiye|download\s+karo|download\s+kar\s*do|install\s+karo|tap\s+download|click\s+download)\b/gi, ' ')
+    .replace(/कहीं\s*से\s*भी|मुझे|मेरे\s*को|का\s*सब्सक्रिप्शन|सब्सक्रिप्शन|का\s*लिंक|लिंक|चाहिए|डाउनलोड\s*करो|डाउनलोड|इंस्टॉल\s*करो|दो|दिलाओ|करो/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!query || query.length < 2) return null;
+  return {
+    searchQuery: query,
+    downloadUrl: urlMatch ? urlMatch[0] : undefined,
+    autoTapDownload: true,
+  };
+}
+
+function extractUiControlCommandClient(
+  command: string,
+  hasMatchedDeviceSetting: boolean
+): { uiAction: string; uiTarget?: string; uiText?: string } | null {
+  const trimmed = command.trim();
+  const lower = trimmed.toLowerCase();
+
+  if (/\b(?:go\s+back|navigate\s+back|press\s+back|back\s+jao|peeche\s+jao|piche\s+jao)\b/i.test(lower) || /पीछे\s*जाओ|बैक\s*जाओ/.test(trimmed)) {
+    return { uiAction: 'back', uiTarget: 'Back' };
+  }
+  if (/\b(?:go\s+home|go\s+to\s+home\s*screen|home\s+screen\s+jao|home\s+par\s+jao)\b/i.test(lower) || /होम\s*स्क्रीन\s*(?:पर\s*)?जाओ/.test(trimmed)) {
+    return { uiAction: 'home', uiTarget: 'Home' };
+  }
+  if (/\b(?:recent\s+apps|open\s+recents|show\s+recents|recent\s+screen)\b/i.test(lower) || /रीसेंट\s*ऐप्स/.test(trimmed)) {
+    return { uiAction: 'recents', uiTarget: 'Recents' };
+  }
+  if (/\b(?:open\s+notifications?|show\s+notifications?|notification\s+panel|notifications?\s+kholo)\b/i.test(lower) || /नोटिफिकेशन\s*(?:पैनल|दिखाओ|खोलो)/.test(trimmed)) {
+    return { uiAction: 'notifications', uiTarget: 'Notifications' };
+  }
+  if (/\b(?:take\s+(?:a\s+)?screenshot|screenshot\s+(?:lo|le\s*lo|karo|khicho))\b/i.test(lower) || /स्क्रीनशॉट\s*(?:लो|ले\s*लो|करो)/.test(trimmed)) {
+    return { uiAction: 'screenshot', uiTarget: 'Screenshot' };
+  }
+  if (/\b(?:scroll\s+down|swipe\s+down|neeche\s+scroll|niche\s+scroll|scroll\s+neeche|scroll\s+niche)\b/i.test(lower) || /नीचे\s*स्क्रॉल|स्क्रॉल\s*नीचे/.test(trimmed)) {
+    return { uiAction: 'scroll_down', uiTarget: 'Scroll Down' };
+  }
+  if (/\b(?:scroll\s+up|swipe\s+up|upar\s+scroll|scroll\s+upar)\b/i.test(lower) || /ऊपर\s*स्क्रॉल|स्क्रॉल\s*ऊपर/.test(trimmed)) {
+    return { uiAction: 'scroll_up', uiTarget: 'Scroll Up' };
+  }
+
+  // Click / Tap / Press visible UI element ("Download dabao", "click Install", "allow button dabao")
+  const clickMatch =
+    trimmed.match(/^(?:(?:hey|ok|please|jarvis)[,\s]+)*(?:click|tap|press|hit|select|open\s+the)\s+(?:on\s+)?(?:the\s+)?(.+?)(?:\s+button|\s+link|\s+option)?$/i) ||
+    trimmed.match(/^(.+?)\s+(?:button\s+)?(?:dabao|daba\s*do|tap\s*karo|click\s*karo|press\s*karo)$/i) ||
+    trimmed.match(/^(.+?)\s+(?:बटन\s+)?(?:दबाओ|दबा\s*दो|क्लिक\s*करो|टैप\s*करो)$/);
+
+  if (clickMatch && clickMatch[1]) {
+    const rawTarget = clickMatch[1]
+      .replace(/^(?:hey|ok|please|jarvis|हे|जार्विस)[,\s]+/gi, '')
+      .replace(/\b(?:the|button|switch|option|on\s+screen)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (
+      rawTarget.length >= 2 &&
+      !/\b(?:camera|call|whatsapp|instagram|youtube|spotify|google|chrome|settings?)\b/i.test(rawTarget)
+    ) {
+      return { uiAction: 'click', uiTarget: rawTarget };
+    }
+  }
+
+  // Toggle any on-screen switch / button (only if not handled by hardware DEVICE_SETTING)
+  if (!hasMatchedDeviceSetting) {
+    const onOffBtn =
+      trimmed.match(/^(?:turn\s+(on|off)|enable|disable|toggle)\s+(?:the\s+)?(.+?)(?:\s+(?:button|switch|toggle))?$/i) ||
+      trimmed.match(/^(.+?)\s+(?:button|switch|toggle)\s+(?:ko\s+)?(on|off|chalu|band|toggle)\s*(?:karo|kar\s*do)?$/i);
+    if (onOffBtn) {
+      const firstIsMode = /^(on|off|enable|disable|toggle)$/i.test(onOffBtn[1]);
+      const modeWord = (firstIsMode ? onOffBtn[1] : onOffBtn[2]).toLowerCase();
+      const targetWord = (firstIsMode ? onOffBtn[2] : onOffBtn[1]).trim();
+      if (targetWord && targetWord.length >= 2 && !/\b(?:lock|phone|screen)\b/i.test(targetWord)) {
+        const uiAction =
+          modeWord === 'on' || modeWord === 'enable' || modeWord === 'chalu'
+            ? 'toggle_on'
+            : modeWord === 'off' || modeWord === 'disable' || modeWord === 'band'
+            ? 'toggle_off'
+            : 'toggle';
+        return { uiAction, uiTarget: targetWord };
+      }
+    }
+  }
+
+  // Type text into currently focused input
+  const typeMatch = trimmed.match(/^(?:(?:hey|ok|jarvis)[,\s]+)*(?:type|enter\s+text|write|likho)\s+(.+)$/i);
+  if (typeMatch && typeMatch[1] && !/\b(?:whatsapp|instagram|message|msg)\b/i.test(lower)) {
+    return { uiAction: 'type_text', uiText: typeMatch[1].trim(), uiTarget: 'Input Field' };
+  }
+
+  return null;
+}
+
 export function parseCommandLocallyClient(
   command: string,
   customWakeWord: string = 'Jarvis',
@@ -758,6 +943,7 @@ export function parseCommandLocallyClient(
     networkConnected?: boolean;
     networkType?: string;
     userName?: string;
+    ownerProfile?: OwnerProfile;
   }
 ) {
   const safeCommand = String(command || '');
@@ -872,6 +1058,10 @@ export function parseCommandLocallyClient(
   const lockPinToSave = extractLockPinSetupClient(command);
   const wantsPhoneUnlock = isUnlockPhoneCommandClient(command);
   const userNameToSave = extractUserNameSetupClient(command);
+  const profileMemoryCmd = extractProfileMemorySaveClient(command);
+  const wantsShowOwnerPhotos = isShowOwnerPhotosClient(command);
+  const webDownloadCmd = extractWebDownloadCommandClient(command);
+  const uiControlCmd = extractUiControlCommandClient(command, Boolean(matchedSetting));
   const wantsOverlayPermission = isOverlayPermissionCommandClient(command);
   const wantsAccessibilityAutoSend = isAccessibilityAutoSendCommandClient(command);
   const busyCallCmd = extractBusyCallModeClient(command);
@@ -883,6 +1073,13 @@ export function parseCommandLocallyClient(
   let callAction: 'answer' | 'end' | undefined;
   let callReason: string | undefined;
   let busyEnabled: boolean | undefined;
+  let uiAction: string | undefined;
+  let uiTarget: string | undefined;
+  let uiText: string | undefined;
+  let profileField: 'familyName' | 'familyMembers' | 'preferences' | 'notes' | undefined;
+  let profileValue: string | undefined;
+  let downloadUrl: string | undefined;
+  let autoTapDownload: boolean | undefined;
 
   if (isStopSpeakingCommandClient(command, customWakeWord)) {
     intent = 'STOP_SPEAKING';
@@ -906,6 +1103,18 @@ export function parseCommandLocallyClient(
   } else if (userNameToSave) {
     intent = 'SET_USER_NAME';
     userNamePayload = userNameToSave;
+  } else if (profileMemoryCmd) {
+    intent = 'SAVE_PROFILE_DATA';
+    profileField = profileMemoryCmd.field;
+    profileValue = profileMemoryCmd.value;
+  } else if (wantsShowOwnerPhotos) {
+    intent = 'SHOW_OWNER_PHOTOS';
+  } else if (webDownloadCmd) {
+    intent = 'WEB_LINK_DOWNLOAD';
+    searchQuery = webDownloadCmd.searchQuery;
+    downloadUrl = webDownloadCmd.downloadUrl;
+    autoTapDownload = webDownloadCmd.autoTapDownload;
+    appLabel = webDownloadCmd.searchQuery;
   } else if (isStandbyRequest) {
     intent = 'STANDBY_BACKGROUND';
   } else if (matchedSetting) {
@@ -949,6 +1158,11 @@ export function parseCommandLocallyClient(
     if (!msg || msg.length < 2) {
       msg = 'Hello!';
     }
+  } else if (uiControlCmd) {
+    intent = 'UI_CONTROL';
+    uiAction = uiControlCmd.uiAction;
+    uiTarget = uiControlCmd.uiTarget;
+    uiText = uiControlCmd.uiText;
   } else if (
     lower.includes('volume') ||
     lower.includes('sound') ||
@@ -1046,6 +1260,49 @@ export function parseCommandLocallyClient(
     englishActionSummary = `Nice to meet you, ${userNamePayload}! I will remember your name.`;
     hindiVoiceReply = isHindiMode
       ? `जी सर ${userNamePayload}, मैंने आपका नाम याद रख लिया है।`
+      : englishActionSummary;
+  } else if (intent === 'SAVE_PROFILE_DATA') {
+    const fieldLabel =
+      profileField === 'familyName'
+        ? 'family/khandaan name'
+        : profileField === 'familyMembers'
+        ? 'family member info'
+        : profileField === 'preferences'
+        ? 'personal preference'
+        : 'personal memory note';
+    englishActionSummary = `Saved your ${fieldLabel}: "${profileValue}".`;
+    hindiVoiceReply = isHindiMode
+      ? `जी सर, मैंने यह जानकारी आपके मेमोरी वॉल्ट में सुरक्षित सेव कर ली है: "${profileValue}"।`
+      : `Got it, sir. I've stored your ${fieldLabel} in my memory vault: "${profileValue}".`;
+  } else if (intent === 'SHOW_OWNER_PHOTOS') {
+    englishActionSummary = 'Opening your Owner Photo Vault.';
+    hindiVoiceReply = isHindiMode ? 'जी सर, आपकी सेव की गई फोटो खोल रहा हूँ।' : 'Right away, sir. Opening your saved photos.';
+  } else if (intent === 'WEB_LINK_DOWNLOAD') {
+    englishActionSummary = `Opening official search & download links for "${searchQuery}" and arming auto-tap for Download/Install buttons.`;
+    hindiVoiceReply = isHindiMode
+      ? `जी सर, "${searchQuery}" का लिंक और डाउनलोड विकल्प खोल रहा हूँ—स्क्रीन पर डाउनलोड या इंस्टॉल बटन आने पर मैं ऑटो-टैप कर दूँगा।`
+      : `Opening links for "${searchQuery}", sir, and ready to tap Download or Install automatically when it appears.`;
+  } else if (intent === 'UI_CONTROL') {
+    englishActionSummary =
+      uiAction === 'click'
+        ? `Tapping "${uiTarget}" on screen.`
+        : uiAction === 'toggle_on' || uiAction === 'toggle_off' || uiAction === 'toggle'
+        ? `Controlling "${uiTarget}" switch on screen.`
+        : uiAction === 'type_text'
+        ? `Typing "${uiText}" into active input field.`
+        : `Executing screen control: ${uiTarget || uiAction}.`;
+    hindiVoiceReply = isHindiMode
+      ? uiAction === 'click'
+        ? `जी सर, स्क्रीन पर "${uiTarget}" बटन दबा रहा हूँ।`
+        : uiAction === 'scroll_down'
+        ? 'जी सर, नीचे स्क्रॉल कर रहा हूँ।'
+        : uiAction === 'scroll_up'
+        ? 'जी सर, ऊपर स्क्रॉल कर रहा हूँ।'
+        : uiAction === 'back'
+        ? 'जी सर, पीछे जा रहा हूँ।'
+        : uiAction === 'home'
+        ? 'जी सर, होम स्क्रीन पर जा रहा हूँ।'
+        : `जी सर, ${uiTarget || uiAction} कर रहा हूँ।`
       : englishActionSummary;
   } else if (intent === 'STANDBY_BACKGROUND') {
     englishActionSummary = 'Yes sir, moving to cool background standby. Say "Hey Jarvis" whenever you need me.';
@@ -1179,18 +1436,10 @@ export function parseCommandLocallyClient(
         : englishActionSummary;
     }
   } else {
-    const mathMatch = lower.match(/(\d+(?:\.\d+)?)\s*([+\-*/x×÷])\s*(\d+(?:\.\d+)?)/);
-    if (mathMatch) {
-      const a = parseFloat(mathMatch[1]);
-      const op = mathMatch[2];
-      const b = parseFloat(mathMatch[3]);
-      let res = 0;
-      if (op === '+') res = a + b;
-      else if (op === '-') res = a - b;
-      else if (op === '*' || op === 'x' || op === '×') res = a * b;
-      else if ((op === '/' || op === '÷') && b !== 0) res = Number((a / b).toFixed(4));
-      englishActionSummary = `Yes sir, ${a} ${op} ${b} equals ${res}.`;
-      hindiVoiceReply = isHindiMode ? `जी सर, ${a} और ${b} का उत्तर ${res} है।` : englishActionSummary;
+    const advancedMath = solveAdvancedCalculation(command, isHindiMode);
+    if (advancedMath) {
+      englishActionSummary = advancedMath;
+      hindiVoiceReply = advancedMath;
     } else if (isDirectClockQuery(command)) {
       const now = new Date();
       const dateStrEn =
@@ -1330,6 +1579,13 @@ export function parseCommandLocallyClient(
       callAction,
       callReason,
       busyEnabled,
+      uiAction,
+      uiTarget,
+      uiText,
+      profileField,
+      profileValue,
+      downloadUrl,
+      autoTapDownload,
     },
     quickFollowUps: ['Call Mom', 'Search on YouTube', 'Turn on Wi-Fi'],
   };

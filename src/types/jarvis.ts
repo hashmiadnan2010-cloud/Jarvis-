@@ -23,7 +23,27 @@ export type IntentType =
   | 'STOP_SPEAKING'
   | 'CALL_CONTROL'
   | 'BUSY_CALL_MODE'
+  | 'UI_CONTROL'
+  | 'SAVE_PROFILE_DATA'
+  | 'SHOW_OWNER_PHOTOS'
+  | 'WEB_LINK_DOWNLOAD'
   | 'GENERAL_CONVERSATION';
+
+export interface OwnerPhoto {
+  id: string;
+  label: string;
+  dataUrl: string;
+  addedAt: string;
+}
+
+export interface OwnerProfile {
+  fullName: string;
+  familyName: string;
+  familyMembers: string;
+  preferences: string;
+  notes: string;
+  photos: OwnerPhoto[];
+}
 
 export interface Contact {
   id: string;
@@ -114,6 +134,13 @@ export interface CommandLog {
     callAction?: 'answer' | 'end';
     callReason?: string;
     busyEnabled?: boolean;
+    uiAction?: 'click' | 'toggle' | 'toggle_on' | 'toggle_off' | 'scroll_down' | 'scroll_up' | 'back' | 'home' | 'recents' | 'notifications' | 'screenshot' | 'type_text';
+    uiTarget?: string;
+    uiText?: string;
+    profileField?: 'fullName' | 'familyName' | 'familyMembers' | 'preferences' | 'notes';
+    profileValue?: string;
+    downloadUrl?: string;
+    autoTapDownload?: boolean;
   };
   quickFollowUps?: string[];
 }

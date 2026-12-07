@@ -35,7 +35,7 @@ import { LowBatteryWarningOverlay } from './components/LowBatteryWarningOverlay'
 import { DownloadModal } from './components/DownloadModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { Contact, IntentType, PCApp, SystemState, VoiceSettings, CommandLog, TerminalEntry } from './types/jarvis';
+import { Contact, IntentType, OwnerProfile, PCApp, SystemState, VoiceSettings, CommandLog, TerminalEntry } from './types/jarvis';
 import { jarvisSpeech } from './utils/speech';
 import { jarvisAudio } from './utils/audioFx';
 import {
@@ -55,8 +55,10 @@ import {
   dispatchNativeInstagram,
   dispatchNativeWhatsApp,
   endActivePhoneCall,
+  executeNativeUiControl,
   getAndroidBackgroundStatus,
   getLiveDeviceContext,
+  getStoredOwnerProfile,
   isAndroidNativeApp,
   loadDevicePhoneContacts,
   loadInstalledPhoneApps,
@@ -64,6 +66,7 @@ import {
   moveToBackgroundStandby,
   openAnyPhoneApp,
   openExternalWebOrApp,
+  openWebDownloadAutomation,
   refreshWebBatteryTelemetry,
   requestAccessibilityAutoSendPermission,
   requestOverlayDisplayPermission,
@@ -75,8 +78,10 @@ import {
   setDeviceHardwareVolume,
   setPhoneRingerMode,
   syncAssistantNativeConfig,
+  syncOwnerProfileToNative,
   toggleBackgroundKeepAlive,
   unlockDeviceScreen,
+  updateOwnerProfileField,
 } from './utils/androidBridge';
 import { resolveInstantKnowledgeAnswer, resolveLiveKnowledgeAnswer } from './utils/knowledgeEngine';
 
@@ -431,6 +436,8 @@ export default function App() {
   const [isLowBatteryDismissed, setIsLowBatteryDismissed] = useState<boolean>(false);
   const prevBatteryRef = useRef<number>(94);
   const [bgStatus, setBgStatus] = useState<AndroidBackgroundStatus>(() => getAndroidBackgroundStatus());
+  const [ownerProfile, setOwnerProfile] = useState<OwnerProfile>(() => getStoredOwnerProfile());
+  const [isPhotoVaultOpen, setIsPhotoVaultOpen] = useState<boolean>(false);
 
   // Data Collections (persisted + device contacts sync on Android)
   const [contacts, setContacts] = useState<Contact[]>(() => {
@@ -596,6 +603,9 @@ export default function App() {
         });
       }
       setBgStatus(getAndroidBackgroundStatus());
+      const storedProfile = getStoredOwnerProfile();
+      setOwnerProfile(storedProfile);
+      syncOwnerProfileToNative(storedProfile);
     };
 
     syncNativeDirectory();
@@ -1039,6 +1049,7 @@ export default function App() {
         const activeLang = voiceSettings.language || 'English';
         const activeLangCode = voiceSettings.languageCode || 'en-US';
         const liveDeviceContext = getLiveDeviceContext();
+        const latestOwnerProfile = getStoredOwnerProfile();
 
         const localCandidate = parseCommandLocallyClient(
           commandText,
@@ -1047,11 +1058,16 @@ export default function App() {
           voiceSettings.personalityMode || 'balanced',
           activeLang,
           activeLangCode,
-          liveDeviceContext
+          { ...liveDeviceContext, ownerProfile: latestOwnerProfile }
         );
 
         let data: any = null;
-        const instantFact = resolveInstantKnowledgeAnswer(commandText, activeLangCode, liveDeviceContext.userName);
+        const instantFact = resolveInstantKnowledgeAnswer(
+          commandText,
+          activeLangCode,
+          liveDeviceContext.userName,
+          latestOwnerProfile
+        );
         if (isHighConfidenceFastAction(commandText, localCandidate)) {
           // Execute clear phone/device/clock/language actions instantaneously (0ms network wait)
           data = localCandidate;
@@ -1068,7 +1084,12 @@ export default function App() {
           // Race server API (strict 500ms on APK) + local live knowledge in parallel for fast, accurate answers
           const candidateBases = getJarvisApiBaseUrls();
           const fetchTimeoutMs = isAndroidNativeApp() ? 500 : 4000;
-          const livePromise = resolveLiveKnowledgeAnswer(commandText, activeLangCode, liveDeviceContext.userName);
+          const livePromise = resolveLiveKnowledgeAnswer(
+            commandText,
+            activeLangCode,
+            liveDeviceContext.userName,
+            latestOwnerProfile
+          );
           const apiPromise = (async () => {
             for (const apiBase of candidateBases) {
               const controller = new AbortController();
@@ -1089,6 +1110,10 @@ export default function App() {
                       memoryUsage: liveDeviceContext.memoryUsagePercent ?? systemState.memoryUsage,
                     },
                     deviceContext: liveDeviceContext,
+                    ownerProfile: {
+                      ...latestOwnerProfile,
+                      photos: latestOwnerProfile.photos.map((p) => ({ id: p.id, label: p.label, addedAt: p.addedAt })),
+                    },
                     customWakeWord: voiceSettings.wakeWord,
                     personalityMode: voiceSettings.personalityMode || 'balanced',
                     activeLanguage: activeLang,
@@ -1475,8 +1500,49 @@ export default function App() {
           const cleanName = String(actionPayload.userName || '').trim();
           if (cleanName) {
             saveStoredUserName(cleanName);
+            setOwnerProfile(getStoredOwnerProfile());
             setHudStatus(`User Name Saved: ${cleanName}`);
           }
+        } else if (intent === 'SAVE_PROFILE_DATA') {
+          const field = actionPayload.profileField as
+            | 'fullName'
+            | 'familyName'
+            | 'familyMembers'
+            | 'preferences'
+            | 'notes'
+            | undefined;
+          const val = String(actionPayload.profileValue || '').trim();
+          if (field && val) {
+            const updatedProfile = updateOwnerProfileField(field, val);
+            setOwnerProfile(updatedProfile);
+            setHudStatus(`Memory Vault Updated (${field})`);
+          }
+        } else if (intent === 'SHOW_OWNER_PHOTOS') {
+          setOwnerProfile(getStoredOwnerProfile());
+          setIsPhotoVaultOpen(true);
+          setHudStatus('Owner Photo Vault Opened');
+        } else if (intent === 'UI_CONTROL') {
+          jarvisSpeech.closeCommandWindow();
+          const uiRes = executeNativeUiControl(
+            String(actionPayload.uiAction || 'click'),
+            String(actionPayload.uiTarget || ''),
+            String(actionPayload.uiText || '')
+          );
+          if (uiRes === 'needs_accessibility') {
+            setHudStatus('Enable Accessibility Service for OS UI Control');
+            requestAccessibilityAutoSendPermission();
+          } else {
+            setHudStatus(`UI Control: ${actionPayload.uiTarget || actionPayload.uiAction || 'Executed'}`);
+          }
+        } else if (intent === 'WEB_LINK_DOWNLOAD') {
+          jarvisSpeech.closeCommandWindow();
+          const dlQuery = String(actionPayload.searchQuery || actionPayload.target || clean).trim();
+          openWebDownloadAutomation(
+            dlQuery,
+            actionPayload.downloadUrl,
+            actionPayload.autoTapDownload !== false
+          );
+          setHudStatus(`Opening Download Link: ${dlQuery}`);
         } else if (intent === 'OPEN_OVERLAY_PERMISSION') {
           requestOverlayDisplayPermission();
           setHudStatus('Opening Display Over Other Apps Settings...');
@@ -2497,13 +2563,74 @@ export default function App() {
         </div>
       )}
 
+      {/* Owner Photo Vault Modal (Opened via voice: "show my photo" / "meri photo dikhao") */}
+      {isPhotoVaultOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
+          <div className="relative w-full max-w-lg rounded-2xl border border-cyan-500/40 bg-slate-950 p-5 shadow-[0_0_50px_rgba(0,240,255,0.22)] space-y-4">
+            <div className="flex items-center justify-between border-b border-cyan-900/60 pb-3">
+              <div>
+                <h3 className="font-orbitron font-bold text-sm text-cyan-300">OWNER PHOTO &amp; MEMORY VAULT</h3>
+                <p className="text-[11px] font-mono text-slate-400">
+                  {ownerProfile.fullName || 'Boss'}{ownerProfile.familyName ? ` // ${ownerProfile.familyName}` : ''}
+                </p>
+              </div>
+              <button
+                onClick={() => setIsPhotoVaultOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {ownerProfile.photos && ownerProfile.photos.length > 0 ? (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 max-h-[60vh] overflow-y-auto pr-1">
+                {ownerProfile.photos.map((photo) => (
+                  <div
+                    key={photo.id}
+                    className="rounded-xl overflow-hidden border border-cyan-500/30 bg-black/70"
+                  >
+                    <img
+                      src={photo.dataUrl}
+                      alt={photo.label}
+                      className="w-full h-32 object-cover"
+                    />
+                    <div className="px-2 py-1 text-[10px] font-mono text-cyan-200 truncate border-t border-cyan-900/40">
+                      {photo.label}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="p-6 rounded-xl border border-slate-800 bg-black/50 text-center space-y-3">
+                <p className="text-xs text-slate-300">
+                  No owner photos uploaded yet. Add your photos inside Voice Settings &gt; Owner Memory Vault.
+                </p>
+                <button
+                  onClick={() => {
+                    setIsPhotoVaultOpen(false);
+                    setIsSettingsOpen(true);
+                  }}
+                  className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-black font-orbitron font-bold text-xs cursor-pointer"
+                >
+                  OPEN VAULT SETTINGS
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Voice & Wake Word Settings Modal */}
       <VoiceSettingsModal
         isOpen={isSettingsOpen}
-        onClose={() => setIsSettingsOpen(false)}
+        onClose={() => {
+          setIsSettingsOpen(false);
+          setOwnerProfile(getStoredOwnerProfile());
+        }}
         settings={voiceSettings}
         onSaveSettings={(newS) => {
           setVoiceSettings(newS);
+          setOwnerProfile(getStoredOwnerProfile());
           jarvisSpeech.setWakeWord(newS.wakeWord);
         }}
         onTestVoice={(sample) => speakHindiVoice(sample)}

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { Settings, Volume2, Mic, Sparkles, Check, X, Play, Radio, ShieldCheck, Smartphone, BatteryCharging, Layers, Lock, PhoneCall } from 'lucide-react';
-import { PersonalityMode, VoiceSettings } from '../types/jarvis';
+import { Settings, Volume2, Mic, Sparkles, Check, X, Play, Radio, ShieldCheck, Smartphone, BatteryCharging, Layers, Lock, PhoneCall, User, Users, ImagePlus, Trash2 } from 'lucide-react';
+import { OwnerPhoto, OwnerProfile, PersonalityMode, VoiceSettings } from '../types/jarvis';
 import { JarvisSpeechEngine, VoiceOption } from '../utils/speech';
 import { jarvisAudio } from '../utils/audioFx';
 import {
@@ -8,6 +8,7 @@ import {
   clearOwnerVoiceProfile,
   enrollOwnerVoiceProfile,
   getAndroidBackgroundStatus,
+  getStoredOwnerProfile,
   openAndroidDefaultAssistantSettings,
   requestAccessibilityAutoSendPermission,
   requestCoreRuntimePermissions,
@@ -16,6 +17,7 @@ import {
   requestUnrestrictedBatteryPermission,
   requestWriteSystemSettingsPermission,
   saveDeviceLockPin,
+  saveStoredOwnerProfile,
   setBusyCallAutoMode,
   setOwnerCommandShieldEnabled,
   setOwnerVoiceLockEnabled,
@@ -68,6 +70,9 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
   const [lockPinInput, setLockPinInput] = useState('');
   const [pinSavedMsg, setPinSavedMsg] = useState('');
   const [busyReasonInput, setBusyReasonInput] = useState('Hello, boss is busy right now. Boss is outside the home.');
+  const [ownerProfile, setOwnerProfile] = useState<OwnerProfile>(() => getStoredOwnerProfile());
+  const [vaultSavedMsg, setVaultSavedMsg] = useState('');
+  const [photoLabelInput, setPhotoLabelInput] = useState('');
   const [voiceAuthState, setVoiceAuthState] = useState<{ status: string; message: string }>({
     status: 'idle',
     message: '',
@@ -89,7 +94,9 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
       setSelectedVoiceName(settings.preferredHindiVoiceName || '');
       const nextStatus = getAndroidBackgroundStatus();
       setBgStatus(nextStatus);
-      setBusyReasonInput(nextStatus.busyCallReason || 'He is taking a bath right now and cannot take your call.');
+      setBusyReasonInput(nextStatus.busyCallReason || 'Hello, boss is busy right now. Boss is outside the home.');
+      setOwnerProfile(getStoredOwnerProfile());
+      setVaultSavedMsg('');
       setVoiceAuthState({ status: 'idle', message: '' });
     }
   }, [isOpen, settings]);
@@ -126,6 +133,7 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
   if (!isOpen) return null;
 
   const handleSave = () => {
+    saveStoredOwnerProfile(ownerProfile);
     onSaveSettings({
       wakeWord: wakeWord.trim() || 'Jarvis',
       speechRate,
@@ -143,6 +151,50 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
     });
     jarvisAudio.playTaskSuccess();
     onClose();
+  };
+
+  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 480;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, w, h);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+          const newPhoto: OwnerPhoto = {
+            id: `ph-${Date.now()}`,
+            label: photoLabelInput.trim() || file.name.replace(/\.[^.]+$/, '') || 'Owner Photo',
+            dataUrl,
+            addedAt: new Date().toLocaleDateString(),
+          };
+          setOwnerProfile((prev) => {
+            const updated = saveStoredOwnerProfile({
+              ...prev,
+              photos: [newPhoto, ...(prev.photos || [])].slice(0, 8),
+            });
+            return updated;
+          });
+          setPhotoLabelInput('');
+          setVaultSavedMsg('Photo saved to JARVIS Memory Vault!');
+          jarvisAudio.playTaskSuccess();
+        }
+      };
+      if (typeof reader.result === 'string') {
+        img.src = reader.result;
+      }
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
   };
 
   const testVoiceSpeech = () => {
@@ -822,6 +874,150 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
                   SAVE
                 </button>
               </div>
+            </div>
+
+            {/* Owner Personal, Family/Khandaan & Photos Vault */}
+            <div className="p-3 rounded-lg border border-cyan-500/35 bg-cyan-950/15 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold font-mono text-cyan-300 flex items-center gap-1.5">
+                  <Users className="w-3.5 h-3.5 text-cyan-400" />
+                  OWNER MEMORY VAULT (NAME, KHANDAAN &amp; PHOTOS)
+                </span>
+                <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-500/30">
+                  {ownerProfile.photos?.length || 0} PHOTOS
+                </span>
+              </div>
+              <p className="text-[10px] text-slate-400 leading-tight">
+                Store your full name, family/khandaan name, family members, habits, and personal photos so JARVIS remembers everything about you and your family.
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[10px] font-mono text-slate-400 block mb-0.5 flex items-center gap-1">
+                    <User className="w-3 h-3 text-cyan-400" /> Your Full Name
+                  </label>
+                  <input
+                    type="text"
+                    value={ownerProfile.fullName}
+                    onChange={(e) => setOwnerProfile((p) => ({ ...p, fullName: e.target.value }))}
+                    placeholder="e.g. Arhaan Khan"
+                    className="w-full bg-slate-900 border border-cyan-900 text-xs text-cyan-100 px-2.5 py-1.5 rounded-lg font-mono focus:outline-none focus:border-cyan-400"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-mono text-slate-400 block mb-0.5">
+                    Family / Khandaan Name
+                  </label>
+                  <input
+                    type="text"
+                    value={ownerProfile.familyName}
+                    onChange={(e) => setOwnerProfile((p) => ({ ...p, familyName: e.target.value }))}
+                    placeholder="e.g. Khan Khandaan / Sharma Family"
+                    className="w-full bg-slate-900 border border-cyan-900 text-xs text-cyan-100 px-2.5 py-1.5 rounded-lg font-mono focus:outline-none focus:border-cyan-400"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="text-[10px] font-mono text-slate-400 block mb-0.5">
+                  Family Members &amp; Relations
+                </label>
+                <input
+                  type="text"
+                  value={ownerProfile.familyMembers}
+                  onChange={(e) => setOwnerProfile((p) => ({ ...p, familyMembers: e.target.value }))}
+                  placeholder="e.g. Dad: Imran, Mom: Ayesha, Brother: Zaid"
+                  className="w-full bg-slate-900 border border-cyan-900 text-xs text-cyan-100 px-2.5 py-1.5 rounded-lg font-mono focus:outline-none focus:border-cyan-400"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[10px] font-mono text-slate-400 block mb-0.5">
+                    Habits / Preferences / Style
+                  </label>
+                  <input
+                    type="text"
+                    value={ownerProfile.preferences}
+                    onChange={(e) => setOwnerProfile((p) => ({ ...p, preferences: e.target.value }))}
+                    placeholder="e.g. Coffee lover, coding late night, Hindi music"
+                    className="w-full bg-slate-900 border border-cyan-900 text-xs text-cyan-100 px-2.5 py-1.5 rounded-lg font-mono focus:outline-none focus:border-cyan-400"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-mono text-slate-400 block mb-0.5">
+                    Personal Bio / Extra Info
+                  </label>
+                  <input
+                    type="text"
+                    value={ownerProfile.notes}
+                    onChange={(e) => setOwnerProfile((p) => ({ ...p, notes: e.target.value }))}
+                    placeholder="e.g. Birthday 14 Aug, City: Hyderabad"
+                    className="w-full bg-slate-900 border border-cyan-900 text-xs text-cyan-100 px-2.5 py-1.5 rounded-lg font-mono focus:outline-none focus:border-cyan-400"
+                  />
+                </div>
+              </div>
+
+              {/* Photo Vault Upload & Strip */}
+              <div className="pt-1 space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={photoLabelInput}
+                    onChange={(e) => setPhotoLabelInput(e.target.value)}
+                    placeholder="Photo label (optional, e.g. My Portrait)"
+                    className="flex-1 min-w-[140px] bg-slate-900 border border-cyan-900 text-xs text-cyan-100 px-2.5 py-1.5 rounded-lg font-mono focus:outline-none focus:border-cyan-400"
+                  />
+                  <label className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/50 text-cyan-200 text-xs font-mono font-bold cursor-pointer transition-colors">
+                    <ImagePlus className="w-3.5 h-3.5" />
+                    <span>ADD MY PHOTO</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handlePhotoUpload}
+                      className="hidden"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const saved = saveStoredOwnerProfile(ownerProfile);
+                      setOwnerProfile(saved);
+                      setVaultSavedMsg('Owner profile & family vault saved!');
+                      jarvisAudio.playTaskSuccess();
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-black text-xs font-mono font-bold transition-colors cursor-pointer"
+                  >
+                    SAVE INFO
+                  </button>
+                </div>
+
+                {ownerProfile.photos && ownerProfile.photos.length > 0 && (
+                  <div className="grid grid-cols-4 gap-2 pt-1">
+                    {ownerProfile.photos.map((ph) => (
+                      <div key={ph.id} className="relative group rounded-lg overflow-hidden border border-cyan-500/30 bg-black aspect-square">
+                        <img src={ph.dataUrl} alt={ph.label} className="w-full h-full object-cover" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = saveStoredOwnerProfile({
+                              ...ownerProfile,
+                              photos: ownerProfile.photos.filter((x) => x.id !== ph.id),
+                            });
+                            setOwnerProfile(next);
+                          }}
+                          className="absolute top-1 right-1 p-1 rounded bg-black/75 text-red-300 hover:text-red-200 opacity-85 hover:opacity-100 cursor-pointer"
+                          title="Remove photo"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                        <div className="absolute bottom-0 inset-x-0 bg-black/75 px-1 py-0.5 text-[9px] font-mono text-cyan-200 truncate">
+                          {ph.label}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {vaultSavedMsg && <div className="text-[10px] font-mono text-emerald-300">{vaultSavedMsg}</div>}
             </div>
           </div>
 

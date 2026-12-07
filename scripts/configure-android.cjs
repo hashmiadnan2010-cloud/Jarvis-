@@ -879,6 +879,9 @@ public class JarvisKnowledgeEngine {
         String personal = tryPersonalAnswer(ctx, question, cleanQ, isHindi);
         if (!personal.isEmpty()) return personal;
 
+        String mathAnswer = tryMathCalculation(cleanQ, isHindi);
+        if (!mathAnswer.isEmpty()) return mathAnswer;
+
         if (isPersonalOrIncompleteQuery(cleanQ)) {
             return isHindi
                 ? "सर, पूरा सवाल साफ़ नहीं मिला। कृपया दोबारा पूरा बोलें।"
@@ -930,14 +933,81 @@ public class JarvisKnowledgeEngine {
 
     private static String tryPersonalAnswer(Context ctx, String rawQ, String cleanQ, boolean isHindi) {
         String combined = ((rawQ != null ? rawQ : "") + " " + (cleanQ != null ? cleanQ : "")).toLowerCase(Locale.ROOT).trim();
+        String savedName = "";
+        String familyName = "";
+        String familyMembers = "";
+        String preferences = "";
+        String notes = "";
+        if (ctx != null) {
+            SharedPreferences prefs = ctx.getSharedPreferences("jarvis_prefs", Context.MODE_PRIVATE);
+            savedName = prefs.getString("userName", "").trim();
+            String profileJson = prefs.getString("ownerProfileJson", "").trim();
+            if (!profileJson.isEmpty()) {
+                try {
+                    JSONObject obj = new JSONObject(profileJson);
+                    if (savedName.isEmpty()) savedName = obj.optString("fullName", "").trim();
+                    familyName = obj.optString("familyName", "").trim();
+                    familyMembers = obj.optString("familyMembers", "").trim();
+                    preferences = obj.optString("preferences", "").trim();
+                    notes = obj.optString("notes", "").trim();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+
+        boolean asksDossier = combined.matches(".*\\\\b(?:tell\\\\s+me\\\\s+about\\\\s+me|everything\\\\s+about\\\\s+me|what\\\\s+do\\\\s+you\\\\s+know\\\\s+about\\\\s+me|my\\\\s+(?:full\\\\s+)?(?:info|information|details|profile|dossier)|mere\\\\s+baare|meri\\\\s+jankari|sab\\\\s+batao\\\\s+mere\\\\s+baare)\\\\b.*")
+            || (rawQ != null && (rawQ.contains("मेरे बारे में") || rawQ.contains("मेरी जानकारी") || rawQ.contains("मेरा पूरा")));
+        if (asksDossier) {
+            StringBuilder sb = new StringBuilder();
+            if (!savedName.isEmpty()) {
+                sb.append(isHindi ? "आपका नाम " + savedName + " है। " : "Your name is " + savedName + ". ");
+            }
+            if (!familyName.isEmpty()) {
+                sb.append(isHindi ? "खानदान या परिवार का नाम " + familyName + " है। " : "Your family or dynasty name is " + familyName + ". ");
+            }
+            if (!familyMembers.isEmpty()) {
+                sb.append(isHindi ? "परिवार के सदस्य: " + familyMembers + "। " : "Family members: " + familyMembers + ". ");
+            }
+            if (!preferences.isEmpty()) {
+                sb.append(isHindi ? "पसंद: " + preferences + "। " : "Preferences: " + preferences + ". ");
+            }
+            if (!notes.isEmpty()) {
+                sb.append(isHindi ? "खास नोट्स: " + notes + "।" : "Notes: " + notes + ".");
+            }
+            String res = sb.toString().trim();
+            if (!res.isEmpty()) return res;
+            return isHindi
+                ? "सर, आपकी मेमोरी वॉल्ट अभी खाली है। आप सेटिंग्स में या बोलकर अपना नाम, खानदान और जानकारी सेव कर सकते हैं।"
+                : "Your owner memory vault is currently empty, sir. You can save your details in Settings or by voice.";
+        }
+
+        boolean asksFamily = combined.matches(".*\\\\b(?:family\\\\s+name|khandaan|khandan|khanadan|parivar|parivaar|surname|dynasty|lineage|gotra|who\\\\s+is\\\\s+in\\\\s+my\\\\s+family|my\\\\s+family|mere\\\\s+(?:khandaan|khandan|parivar))\\\\b.*")
+            || (rawQ != null && (rawQ.contains("खानदान") || rawQ.contains("परिवार")));
+        if (asksFamily) {
+            if (!familyName.isEmpty() || !familyMembers.isEmpty()) {
+                StringBuilder sb = new StringBuilder();
+                if (!familyName.isEmpty()) {
+                    sb.append(isHindi ? "सर, आपके खानदान का नाम " + familyName + " है।" : "Sir, your family name is " + familyName + ".");
+                }
+                if (!familyMembers.isEmpty()) {
+                    if (sb.length() > 0) sb.append(" ");
+                    sb.append(isHindi ? "परिवार के सदस्य: " + familyMembers + "।" : "Family members: " + familyMembers + ".");
+                }
+                return sb.toString();
+            }
+            return isHindi
+                ? "सर, आपने अभी अपने खानदान या परिवार का नाम सेव नहीं किया है। आप बोलकर या सेटिंग्स में सेव कर सकते हैं।"
+                : "You haven't saved your family or khandaan details yet, sir. You can add them in Settings or tell me directly.";
+        }
+
         if (combined.matches(".*\\\\b(?:what(?:'s| is)\\\\s+my\\\\s+name|who\\\\s+am\\\\s+i|tell\\\\s+me\\\\s+my\\\\s+name|mera\\\\s+naam\\\\s+kya|main\\\\s+kaun\\\\s+hu)\\\\b.*")
             || (rawQ != null && (rawQ.contains("मेरा नाम क्या") || rawQ.contains("मैं कौन हूँ")))) {
-            String savedName = "";
-            if (ctx != null) {
-                SharedPreferences prefs = ctx.getSharedPreferences("jarvis_prefs", Context.MODE_PRIVATE);
-                savedName = prefs.getString("userName", "").trim();
-            }
             if (!savedName.isEmpty()) {
+                if (!familyName.isEmpty()) {
+                    return isHindi
+                        ? "सर, आपका नाम " + savedName + " है, " + familyName + " परिवार से।"
+                        : "Your name is " + savedName + ", from the " + familyName + " family, sir.";
+                }
                 return isHindi
                     ? "सर, आपका नाम " + savedName + " है।"
                     : "Your name is " + savedName + ", sir.";
@@ -953,6 +1023,120 @@ public class JarvisKnowledgeEngine {
                 : "I am J.A.R.V.I.S., your personal AI assistant.";
         }
         return "";
+    }
+
+    private static String tryMathCalculation(String rawQ, boolean isHindi) {
+        if (rawQ == null || rawQ.trim().isEmpty()) return "";
+        try {
+            String lower = rawQ.toLowerCase(Locale.ROOT).trim();
+            if (!lower.matches(".*\\\\d.*")) return "";
+
+            // Percentage: "15% of 2400" or "2400 ka 15%"
+            Matcher pctOf = Pattern.compile("(\\\\d+(?:\\\\.\\\\d+)?)\\\\s*(?:%|percent|percentage)\\\\s+(?:of|ka|ke|की|का)\\\\s+(\\\\d+(?:\\\\.\\\\d+)?)").matcher(lower);
+            if (pctOf.find()) {
+                double p = Double.parseDouble(pctOf.group(1));
+                double base = Double.parseDouble(pctOf.group(2));
+                String formatted = formatMathResult((p / 100.0) * base);
+                return isHindi ? "इसका उत्तर " + formatted + " है, सर।" : "The answer is " + formatted + ", sir.";
+            }
+            Matcher pctRev = Pattern.compile("(\\\\d+(?:\\\\.\\\\d+)?)\\\\s+(?:ka|ke|of|की|का)\\\\s+(\\\\d+(?:\\\\.\\\\d+)?)\\\\s*(?:%|percent|percentage|प्रतिशत)").matcher(lower);
+            if (pctRev.find()) {
+                double base = Double.parseDouble(pctRev.group(1));
+                double p = Double.parseDouble(pctRev.group(2));
+                String formatted = formatMathResult((p / 100.0) * base);
+                return isHindi ? "इसका उत्तर " + formatted + " है, सर।" : "The answer is " + formatted + ", sir.";
+            }
+
+            // Square root: "sqrt 144" or "square root of 144"
+            Matcher sqrtMatch = Pattern.compile("(?:square\\\\s*root\\\\s*(?:of)?|sqrt)\\\\s+(\\\\d+(?:\\\\.\\\\d+)?)").matcher(lower);
+            if (sqrtMatch.find()) {
+                double v = Math.sqrt(Double.parseDouble(sqrtMatch.group(1)));
+                String formatted = formatMathResult(v);
+                return isHindi ? "वर्गमूल " + formatted + " है, सर।" : "The square root is " + formatted + ", sir.";
+            }
+
+            String expr = lower
+                .replaceAll("^(?:what\\\\s+is|calculate|compute|solve|evaluate|kitna\\\\s+hota\\\\s+hai|kitna\\\\s+hai|hisaab\\\\s+karo)\\\\s+", "")
+                .replaceAll("\\\\bmultiplied\\\\s+by\\\\b", "*")
+                .replaceAll("\\\\bdivided\\\\s+by\\\\b", "/")
+                .replaceAll("\\\\b(?:plus|add|jodo)\\\\b", "+")
+                .replaceAll("\\\\b(?:minus|subtract|ghatao)\\\\b", "-")
+                .replaceAll("\\\\b(?:times|into|guna)\\\\b", "*")
+                .replaceAll("\\\\b(?:power|raised\\\\s+to)\\\\b", "^")
+                .replaceAll("\\\\bx\\\\b", "*")
+                .replaceAll("×", "*")
+                .replaceAll("÷", "/")
+                .replaceAll("[^0-9+\\\\-*/^().%\\\\s]", "")
+                .replaceAll("\\\\s+", "")
+                .trim();
+
+            if (!expr.matches(".*[+\\\\-*/^%].*") || expr.length() < 3) return "";
+            double result = evalMathExpr(expr);
+            if (Double.isNaN(result) || Double.isInfinite(result)) return "";
+            String formatted = formatMathResult(result);
+            return isHindi ? "इसका उत्तर " + formatted + " है, सर।" : "The answer is " + formatted + ", sir.";
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private static String formatMathResult(double val) {
+        if (Math.abs(val - Math.rint(val)) < 1e-9 && Math.abs(val) < 9e15) {
+            return Long.toString(Math.round(val));
+        }
+        return String.format(Locale.US, "%.4f", val).replaceAll("0+$", "").replaceAll("\\\\.$", "");
+    }
+
+    private static double evalMathExpr(final String str) {
+        return new Object() {
+            int pos = -1, ch;
+            void nextChar() { ch = (++pos < str.length()) ? str.charAt(pos) : -1; }
+            boolean eat(int charToEat) {
+                while (ch == ' ') nextChar();
+                if (ch == charToEat) { nextChar(); return true; }
+                return false;
+            }
+            double parse() {
+                nextChar();
+                double x = parseExpression();
+                if (pos < str.length()) throw new RuntimeException("Unexpected");
+                return x;
+            }
+            double parseExpression() {
+                double x = parseTerm();
+                for (;;) {
+                    if (eat('+')) x += parseTerm();
+                    else if (eat('-')) x -= parseTerm();
+                    else return x;
+                }
+            }
+            double parseTerm() {
+                double x = parseFactor();
+                for (;;) {
+                    if (eat('*')) x *= parseFactor();
+                    else if (eat('/')) x /= parseFactor();
+                    else if (eat('%')) x %= parseFactor();
+                    else return x;
+                }
+            }
+            double parseFactor() {
+                if (eat('+')) return parseFactor();
+                if (eat('-')) return -parseFactor();
+                double x;
+                int startPos = this.pos;
+                if (eat('(')) {
+                    x = parseExpression();
+                    eat(')');
+                } else if ((ch >= '0' && ch <= '9') || ch == '.') {
+                    while ((ch >= '0' && ch <= '9') || ch == '.') nextChar();
+                    x = Double.parseDouble(str.substring(startPos, this.pos));
+                } else {
+                    throw new RuntimeException("Unexpected");
+                }
+                if (eat('^')) x = Math.pow(x, parseFactor());
+                return x;
+            }
+        }.parse();
     }
 
     public static boolean isPersonalOrIncompleteQuery(String cleanQ) {
@@ -1370,6 +1554,76 @@ public class JarvisCommandHelper {
     public static String getUserName(Context ctx) {
         if (ctx == null) return "";
         return ctx.getSharedPreferences("jarvis_prefs", Context.MODE_PRIVATE).getString("userName", "");
+    }
+
+    public static boolean saveOwnerProfileJson(Context ctx, String jsonStr) {
+        if (ctx == null || jsonStr == null) return false;
+        try {
+            org.json.JSONObject obj = new org.json.JSONObject(jsonStr);
+            String fullName = obj.optString("fullName", "").trim();
+            SharedPreferences.Editor ed = ctx.getSharedPreferences("jarvis_prefs", Context.MODE_PRIVATE).edit();
+            ed.putString("ownerProfileJson", obj.toString());
+            if (fullName.length() >= 2) {
+                ed.putString("userName", fullName);
+            }
+            ed.apply();
+            return true;
+        } catch (Exception ignored) {
+            ctx.getSharedPreferences("jarvis_prefs", Context.MODE_PRIVATE)
+                .edit()
+                .putString("ownerProfileJson", jsonStr)
+                .apply();
+            return true;
+        }
+    }
+
+    public static String getOwnerProfileJson(Context ctx) {
+        if (ctx == null) return "{}";
+        SharedPreferences prefs = ctx.getSharedPreferences("jarvis_prefs", Context.MODE_PRIVATE);
+        String stored = prefs.getString("ownerProfileJson", "").trim();
+        if (!stored.isEmpty()) return stored;
+        String fallbackName = prefs.getString("userName", "").trim();
+        if (!fallbackName.isEmpty()) {
+            try {
+                org.json.JSONObject obj = new org.json.JSONObject();
+                obj.put("fullName", fallbackName);
+                return obj.toString();
+            } catch (Exception ignored) {
+            }
+        }
+        return "{}";
+    }
+
+    public static String performUiControl(Context ctx, String action, String target, String inputText) {
+        if (ctx == null) return "error";
+        if (!JarvisAccessibilityService.isEnabled(ctx)) {
+            return "needs_accessibility";
+        }
+        return JarvisAccessibilityService.performGlobalUiAction(action, target, inputText);
+    }
+
+    public static String openDownloadFlow(Context ctx, String query, String explicitUrl, boolean autoTapDownload) {
+        if (ctx == null) return "error";
+        String cleanQuery = query != null ? query.trim() : "";
+        String url = explicitUrl != null ? explicitUrl.trim() : "";
+        if (url.isEmpty() || (!url.startsWith("http://") && !url.startsWith("https://") && !url.startsWith("market://"))) {
+            String low = cleanQuery.toLowerCase(Locale.ROOT);
+            if ((low.contains("play store") || low.contains("playstore")) && !low.replaceAll("(?i)play\\\\s*store", "").trim().isEmpty()) {
+                String appTerm = cleanQuery.replaceAll("(?i)play\\\\s*store", "").trim();
+                url = "https://play.google.com/store/search?q=" + Uri.encode(appTerm) + "&c=apps";
+            } else if (!cleanQuery.isEmpty()) {
+                String suffix = (low.contains("download") || low.contains("link") || low.contains("subscription")) ? "" : " official download link";
+                url = "https://www.google.com/search?q=" + Uri.encode(cleanQuery + suffix);
+            } else {
+                url = "https://www.google.com";
+            }
+        }
+        if (autoTapDownload && JarvisAccessibilityService.isEnabled(ctx)) {
+            JarvisAccessibilityService.armAutoDownloadTap(cleanQuery, 15000L);
+        }
+        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+        boolean opened = launchIntentSafely(ctx, intent);
+        return opened ? "ok:" + url : "open_failed";
     }
 
     public static boolean openOverlaySettings(Context ctx) {
@@ -2642,7 +2896,10 @@ import android.media.AudioManager;
 import android.media.AudioPlaybackConfiguration;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
+import android.media.audiofx.AutomaticGainControl;
+import android.media.audiofx.NoiseSuppressor;
 import android.net.Uri;
+import org.json.JSONObject;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -3806,6 +4063,8 @@ public class JarvisBackgroundService extends Service {
 
     private void runStandbyGateLoop() {
         AudioRecord localRec = null;
+        AutomaticGainControl agcEffect = null;
+        NoiseSuppressor nsEffect = null;
         boolean voiceTriggered = false;
         boolean openFailed = false;
         try {
@@ -3817,39 +4076,45 @@ public class JarvisBackgroundService extends Service {
             if (minBuf <= 0) minBuf = 3200;
             int bufBytes = Math.max(minBuf, 4096);
 
-            // Prefer VOICE_RECOGNITION first for wide far-field pickup + keep passive AudioRecord green dot alive
-            int primarySource = preferMicSourceInVad ? MediaRecorder.AudioSource.MIC : MediaRecorder.AudioSource.VOICE_RECOGNITION;
-            int secondarySource = preferMicSourceInVad ? MediaRecorder.AudioSource.VOICE_RECOGNITION : MediaRecorder.AudioSource.MIC;
-            try {
-                localRec = new AudioRecord(
-                    primarySource,
-                    VAD_SAMPLE_RATE,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    bufBytes
-                );
-                if (localRec.getState() != AudioRecord.STATE_INITIALIZED) {
-                    localRec.release();
-                    localRec = null;
-                }
-            } catch (Throwable ignored) {
-                if (localRec != null) {
-                    try { localRec.release(); } catch (Throwable ignored2) {}
-                    localRec = null;
+            // Try CAMCORDER (hardware far-field + AGC on Redmi/MediaTek), MIC, then VOICE_RECOGNITION
+            int[] sources = preferMicSourceInVad
+                ? new int[]{ MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.CAMCORDER, MediaRecorder.AudioSource.VOICE_RECOGNITION }
+                : new int[]{ MediaRecorder.AudioSource.CAMCORDER, MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.VOICE_RECOGNITION };
+            for (int src : sources) {
+                try {
+                    AudioRecord candidate = new AudioRecord(
+                        src,
+                        VAD_SAMPLE_RATE,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        bufBytes
+                    );
+                    if (candidate.getState() == AudioRecord.STATE_INITIALIZED) {
+                        localRec = candidate;
+                        break;
+                    } else {
+                        candidate.release();
+                    }
+                } catch (Throwable ignored) {
                 }
             }
-            if (localRec == null) {
-                localRec = new AudioRecord(
-                    secondarySource,
-                    VAD_SAMPLE_RATE,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    bufBytes
-                );
-            }
-            if (localRec.getState() != AudioRecord.STATE_INITIALIZED) {
+            if (localRec == null || localRec.getState() != AudioRecord.STATE_INITIALIZED) {
                 openFailed = true;
                 return;
+            }
+            try {
+                if (AutomaticGainControl.isAvailable()) {
+                    agcEffect = AutomaticGainControl.create(localRec.getAudioSessionId());
+                    if (agcEffect != null) agcEffect.setEnabled(true);
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                if (NoiseSuppressor.isAvailable()) {
+                    nsEffect = NoiseSuppressor.create(localRec.getAudioSessionId());
+                    if (nsEffect != null) nsEffect.setEnabled(true);
+                }
+            } catch (Throwable ignored) {
             }
             synchronized (standbyGateLock) {
                 if (!standbyGateRunning) {
@@ -3867,7 +4132,7 @@ public class JarvisBackgroundService extends Service {
             AudioManager localAm = (AudioManager) getSystemService(AUDIO_SERVICE);
             boolean mediaActiveNow = hasExternalMediaPlaybackActive(localAm);
             short[] frame = new short[320]; // 20ms @ 16kHz
-            double noiseFloor = mediaActiveNow ? 0.018 : 0.0009;
+            double noiseFloor = mediaActiveNow ? 0.018 : 0.00045;
             int speechStreak = 0;
             int warmupFrames = 3; // 60ms quick settle
             int mediaPollCounter = 0;
@@ -3908,9 +4173,9 @@ public class JarvisBackgroundService extends Service {
                     }
                 }
                 double rms = Math.sqrt(sumSq / read);
-                if (peakAbs == 0.0 || rms < 0.00008) {
+                if (peakAbs == 0.0 || rms < 0.00004) {
                     zeroFrames++;
-                    if (zeroFrames >= 150) {
+                    if (zeroFrames >= 120) {
                         preferMicSourceInVad = !preferMicSourceInVad;
                         openFailed = true;
                         break;
@@ -3926,10 +4191,10 @@ public class JarvisBackgroundService extends Service {
                     speechStreak = 0;
                     noiseFloor = noiseFloor * 0.94 + rms * 0.06;
                 } else {
-                    // Quiet / Home Screen: ultra-sensitive far-field (3-4m) vocal detection
-                    double triggerThresh = Math.max(0.00095, Math.min(0.015, noiseFloor * 1.45));
-                    boolean validSpeechZcr = zcr >= 0.006 && zcr <= 0.50;
-                    if (validSpeechZcr && (rms > triggerThresh * 1.25 || peakAbs > triggerThresh * 2.7)) {
+                    // Low-tone, normal-tone & 360-degree far-field sensitive vocal trigger
+                    double triggerThresh = Math.max(0.00048, Math.min(0.011, noiseFloor * 1.28));
+                    boolean validSpeechZcr = zcr >= 0.004 && zcr <= 0.56;
+                    if (validSpeechZcr && (rms > triggerThresh * 1.18 || peakAbs > triggerThresh * 2.15)) {
                         voiceTriggered = true;
                         break;
                     } else if (validSpeechZcr && rms > triggerThresh) {
@@ -3940,10 +4205,14 @@ public class JarvisBackgroundService extends Service {
                         }
                     } else {
                         speechStreak = 0;
-                        if (rms > 0.00015 && rms < triggerThresh) {
-                            noiseFloor = noiseFloor * 0.96 + rms * 0.04;
-                            if (noiseFloor < 0.0004) noiseFloor = 0.0004;
-                            if (noiseFloor > 0.014) noiseFloor = 0.014;
+                        if (rms > 0.00008 && rms < triggerThresh) {
+                            if (rms < noiseFloor) {
+                                noiseFloor = noiseFloor * 0.88 + rms * 0.12;
+                            } else {
+                                noiseFloor = noiseFloor * 0.985 + rms * 0.015;
+                            }
+                            if (noiseFloor < 0.00026) noiseFloor = 0.00026;
+                            if (noiseFloor > 0.012) noiseFloor = 0.012;
                         }
                     }
                 }
@@ -3951,6 +4220,12 @@ public class JarvisBackgroundService extends Service {
         } catch (Throwable ignored) {
             openFailed = true;
         } finally {
+            if (agcEffect != null) {
+                try { agcEffect.release(); } catch (Throwable ignored) {}
+            }
+            if (nsEffect != null) {
+                try { nsEffect.release(); } catch (Throwable ignored) {}
+            }
             synchronized (standbyGateLock) {
                 standbyGateRunning = false;
                 if (standbyRecorder == localRec) {
@@ -4533,7 +4808,7 @@ public class JarvisBackgroundService extends Service {
                             scheduleRecognizerRestart(180L);
                             return;
                         }
-                        speechRecognizerFailFallbackUntilMs = System.currentTimeMillis() + 25000L;
+                        speechRecognizerFailFallbackUntilMs = System.currentTimeMillis() + 6000L;
                         silenceRecognizerBeep(false);
                         mainHandler.postDelayed(() -> syncListeningPipeline(), 120L);
                         return;
@@ -4558,7 +4833,7 @@ public class JarvisBackgroundService extends Service {
                         if (!isActivityVisible) {
                             bgSpeechFailStreak++;
                             if (bgSpeechFailStreak >= 3) {
-                                speechRecognizerFailFallbackUntilMs = System.currentTimeMillis() + 25000L;
+                                speechRecognizerFailFallbackUntilMs = System.currentTimeMillis() + 6000L;
                                 silenceRecognizerBeep(false);
                                 mainHandler.postDelayed(() -> syncListeningPipeline(), 180L);
                                 return;
@@ -4590,7 +4865,7 @@ public class JarvisBackgroundService extends Service {
                             vadHotRetryUsed = true;
                         }
                         if (!isTtsSpeaking && !mediaPlaying) {
-                            silenceBeepTemporarily(620L);
+                            silenceBeepTemporarily(360L);
                         } else {
                             silenceRecognizerBeep(false);
                         }
@@ -4656,7 +4931,7 @@ public class JarvisBackgroundService extends Service {
                         || (standbyGateFailCount >= 8);
                     if (keepHot) {
                         if (!isTtsSpeaking && !mediaPlaying) {
-                            silenceBeepTemporarily(560L);
+                            silenceBeepTemporarily(360L);
                         } else {
                             silenceRecognizerBeep(false);
                         }
@@ -5131,6 +5406,21 @@ public class JarvisBackgroundService extends Service {
                 return;
             }
         }
+        Matcher familySaveMatcher = Pattern.compile("(?i)(?:my\\\\s+family\\\\s+(?:name\\\\s+)?is|mera\\\\s+(?:khandaan|khandan|parivar)\\\\s+|save\\\\s+family\\\\s+|मेरे\\\\s+(?:खानदान|परिवार)(?:\\\\s+का\\\\s+नाम)?\\\\s+)([\\\\p{L}\\\\p{M}][\\\\p{L}\\\\p{M} ,'.-]{1,60}?)(?:\\\\s+(?:hai|है|save\\\\s*karo|याद\\\\s*रखो))?[.!?]*$").matcher(cmd.trim());
+        if (familySaveMatcher.find() && familySaveMatcher.group(1) != null) {
+            String famVal = familySaveMatcher.group(1).replaceAll("(?i)\\\\b(?:hai|sir|jarvis|ka\\\\s+naam|naam)\\\\b", "").trim();
+            if (famVal.length() >= 2) {
+                try {
+                    JSONObject prof = new JSONObject(JarvisCommandHelper.getOwnerProfileJson(this));
+                    prof.put("familyName", famVal);
+                    JarvisCommandHelper.saveOwnerProfileJson(this, prof.toString());
+                    reopenFollowUpAfterTts = true;
+                    speakInBackground(isHindi ? "जी सर, मैंने आपके खानदान और परिवार की जानकारी याद रख ली है: " + famVal + "।" : "Yes sir, I have remembered your family name: " + famVal + ".", 1.08f);
+                    return;
+                } catch (Exception ignored) {
+                }
+            }
+        }
         Matcher pinSetMatcher = Pattern.compile("(?:lock\\\\s*(?:code|pin)|phone\\\\s*(?:ka\\\\s+)?lock|mera\\\\s*lock|लॉक|पिन).*?\\\\b(\\\\d{4,12})\\\\b|\\\\b(\\\\d{4,12})\\\\b.*?(?:lock\\\\s*(?:hai|rakh|set|save)|mera\\\\s*lock|लॉक|पिन)").matcher(cmd.toLowerCase(Locale.ROOT));
         if (pinSetMatcher.find()) {
             String pin = pinSetMatcher.group(1) != null ? pinSetMatcher.group(1) : pinSetMatcher.group(2);
@@ -5555,8 +5845,99 @@ public class JarvisBackgroundService extends Service {
             }
         }
 
-        // 11. Ignore silent/noise fragments cleanly; answer real knowledge/personal questions (re-opens 7s follow-up window)
-        if (isIncompleteTrailingPhrase(cmd) && !lower.matches(".*\\\\b(?:my|your)\\\\s+name\\\\b.*")) {
+        // 10b. Generic Hands-Free OS / Screen Controls (Tap button, Scroll, Back, Home, Recents, Notifications, Screenshot, Toggle, Type)
+        if (lower.matches(".*\\\\b(?:go\\\\s+back|back\\\\s+button|piche\\\\s+jao|peeche\\\\s+jao)\\\\b.*") || cmd.contains("पीछे जाओ")) {
+            bgCommandWindowUntil = 0L;
+            String res = JarvisCommandHelper.performUiControl(this, "back", "", "");
+            speakInBackground("needs_accessibility".equals(res) ? (isHindi ? "सर, स्क्रीन कंट्रोल के लिए जार्विस एक्सेसिबिलिटी सर्विस चालू करें।" : "Sir, please enable Jarvis Accessibility Service for screen control.") : (isHindi ? "जी सर।" : "Going back, sir."), 1.15f);
+            return;
+        }
+        if (lower.matches(".*\\\\b(?:go\\\\s+home|home\\\\s+screen|go\\\\s+to\\\\s+home)\\\\b.*") || cmd.contains("होम स्क्रीन")) {
+            bgCommandWindowUntil = 0L;
+            String res = JarvisCommandHelper.performUiControl(this, "home", "", "");
+            speakInBackground("needs_accessibility".equals(res) ? (isHindi ? "सर, होम स्क्रीन पर जाने के लिए एक्सेसिबिलिटी चालू करें।" : "Sir, please enable Accessibility Service for home navigation.") : (isHindi ? "जी सर, होम स्क्रीन।" : "Going to home screen, sir."), 1.15f);
+            return;
+        }
+        if (lower.matches(".*\\\\b(?:recent\\\\s+apps|recents|open\\\\s+recents|show\\\\s+recents)\\\\b.*") || cmd.contains("रीसेंट ऐप्स")) {
+            bgCommandWindowUntil = 0L;
+            String res = JarvisCommandHelper.performUiControl(this, "recents", "", "");
+            speakInBackground("needs_accessibility".equals(res) ? "Sir, please enable Accessibility Service." : "Opening recent apps, sir.", 1.15f);
+            return;
+        }
+        if (lower.matches(".*\\\\b(?:open\\\\s+notifications|notification\\\\s+panel|show\\\\s+notifications)\\\\b.*") || cmd.contains("नोटिफिकेशन खोल")) {
+            bgCommandWindowUntil = 0L;
+            String res = JarvisCommandHelper.performUiControl(this, "notifications", "", "");
+            speakInBackground("needs_accessibility".equals(res) ? "Sir, please enable Accessibility Service." : "Opening notifications, sir.", 1.15f);
+            return;
+        }
+        if (lower.matches(".*\\\\b(?:take\\\\s+(?:a\\\\s+)?screenshot|screenshot)\\\\b.*") || cmd.contains("स्क्रीनशॉट")) {
+            bgCommandWindowUntil = 0L;
+            String res = JarvisCommandHelper.performUiControl(this, "screenshot", "", "");
+            speakInBackground("needs_accessibility".equals(res) ? "Sir, please enable Accessibility Service to take a screenshot." : (isHindi ? "स्क्रीनशॉट ले रहा हूँ, सर।" : "Taking screenshot, sir."), 1.15f);
+            return;
+        }
+        if (lower.matches(".*\\\\b(?:scroll\\\\s+down|swipe\\\\s+down|niche\\\\s+scroll|neeche\\\\s+karo)\\\\b.*") || cmd.contains("नीचे स्क्रॉल")) {
+            reopenFollowUpAfterTts = true;
+            String res = JarvisCommandHelper.performUiControl(this, "scroll_down", "", "");
+            speakInBackground("needs_accessibility".equals(res) ? "Sir, please enable Accessibility Service to scroll." : (isHindi ? "जी सर, नीचे स्क्रॉल कर रहा हूँ।" : "Scrolling down, sir."), 1.15f);
+            return;
+        }
+        if (lower.matches(".*\\\\b(?:scroll\\\\s+up|swipe\\\\s+up|upar\\\\s+scroll|oopar\\\\s+karo)\\\\b.*") || cmd.contains("ऊपर स्क्रॉल")) {
+            reopenFollowUpAfterTts = true;
+            String res = JarvisCommandHelper.performUiControl(this, "scroll_up", "", "");
+            speakInBackground("needs_accessibility".equals(res) ? "Sir, please enable Accessibility Service to scroll." : (isHindi ? "जी सर, ऊपर स्क्रॉल कर रहा हूँ।" : "Scrolling up, sir."), 1.15f);
+            return;
+        }
+        Matcher clickUiMatcher = Pattern.compile("(?i)(?:tap|click|press|hit|select|dabao|chuno|दबाओ|क्लिक\\\\s*करो)\\\\s+(?:the\\\\s+|on\\\\s+)?(.+?)(?:\\\\s+(?:button|icon|link|tab|option))?$").matcher(cmd.trim());
+        if (clickUiMatcher.find() && clickUiMatcher.group(1) != null) {
+            String uiTarget = clickUiMatcher.group(1).trim();
+            if (!uiTarget.isEmpty() && !lower.contains("call")) {
+                reopenFollowUpAfterTts = true;
+                String res = JarvisCommandHelper.performUiControl(this, "click", uiTarget, "");
+                speakInBackground(
+                    "needs_accessibility".equals(res)
+                        ? (isHindi ? "सर, स्क्रीन पर बटन दबाने के लिए एक्सेसिबिलिटी चालू करें।" : "Sir, please enable Jarvis Accessibility Service to tap screen controls.")
+                        : ("ok".equals(res)
+                            ? (isHindi ? "जी सर, " + uiTarget + " दबा रहा हूँ।" : "Tapping " + uiTarget + ", sir.")
+                            : (isHindi ? "सर, स्क्रीन पर " + uiTarget + " नहीं मिला।" : "I could not find " + uiTarget + " on screen, sir.")),
+                    1.12f
+                );
+                return;
+            }
+        }
+        Matcher typeUiMatcher = Pattern.compile("(?i)(?:type|write|likho|टाइप\\\\s*करो)\\\\s+(.+)$").matcher(cmd.trim());
+        if (typeUiMatcher.find() && typeUiMatcher.group(1) != null && !lower.contains("whatsapp") && !lower.contains("instagram")) {
+            String typeVal = typeUiMatcher.group(1).trim();
+            if (!typeVal.isEmpty()) {
+                reopenFollowUpAfterTts = true;
+                String res = JarvisCommandHelper.performUiControl(this, "type_text", "", typeVal);
+                speakInBackground("ok".equals(res) ? (isHindi ? "जी सर, टाइप कर दिया है।" : "Typed that on screen, sir.") : "Could not find an active text box, sir.", 1.12f);
+                return;
+            }
+        }
+
+        // 10c. Web Link / App Download / Subscription Lookup with Accessibility Download-Button Assist
+        boolean wantsDownloadOrLink = lower.matches(".*\\\\b(?:download|install|apk|subscription|subscribe|movie\\\\s*box|moviebox|get\\\\s+link|download\\\\s+link)\\\\b.*")
+            || cmd.contains("डाउनलोड") || cmd.contains("इंस्टॉल") || cmd.contains("सब्सक्रिप्शन") || cmd.contains("मूवी बॉक्स");
+        if (wantsDownloadOrLink && !lower.contains("whatsapp")) {
+            bgCommandWindowUntil = 0L;
+            String dlQuery = cmd.replaceAll("(?i)\\\\b(?:hey|jarvis|ok|okay|please|find|give\\\\s+me|send\\\\s+me|karo|kar\\\\s*do)\\\\b", " ").replaceAll("\\\\s+", " ").trim();
+            JarvisCommandHelper.openDownloadFlow(this, dlQuery, "", true);
+            speakInBackground(
+                isHindi
+                    ? "जी सर, लिंक खोल रहा हूँ। डाउनलोड या इंस्टॉल बटन दिखने पर एक्सेसिबिलिटी से मदद करूंगा।"
+                    : "Opening the link now, sir, and assisting with visible Download or Install buttons.",
+                1.10f
+            );
+            return;
+        }
+
+        // 11. Ignore silent/noise fragments cleanly; answer real knowledge/personal/math questions (re-opens 7s follow-up window)
+        boolean keepsPersonalIntent = lower.matches(".*\\\\b(?:my|your)\\\\s+name\\\\b.*")
+            || lower.matches(".*\\\\b(?:family|khandaan|khandan|parivar|about\\\\s+me|mere\\\\s+baare)\\\\b.*")
+            || cmd.contains("खानदान") || cmd.contains("परिवार") || cmd.contains("मेरे बारे")
+            || cmd.matches(".*\\\\d.*");
+        if (isIncompleteTrailingPhrase(cmd) && !keepsPersonalIntent) {
             hideOrbIfShown();
             return;
         }
@@ -5649,7 +6030,7 @@ public class JarvisBackgroundService extends Service {
                 long sinceTts = System.currentTimeMillis() - lastTtsEndMs;
                 if (!isTtsSpeaking && !isWakePromptSpeaking && sinceTts >= 550L
                         && !hasExternalMediaPlaybackActive((AudioManager) getSystemService(AUDIO_SERVICE))) {
-                    silenceBeepTemporarily(850L);
+                    silenceBeepTemporarily(650L);
                 }
                 speechRecognizer.startListening(recognizerIntent);
             }
@@ -6375,6 +6756,12 @@ public class JarvisAccessibilityService extends AccessibilityService {
     private static volatile long pendingCallDeadlineMs = 0L;
     private static volatile long lastCallActionMs = 0L;
 
+    private static volatile boolean pendingAutoDownloadTap = false;
+    private static volatile String pendingDownloadQuery = "";
+    private static volatile long pendingDownloadDeadlineMs = 0L;
+    private static volatile long lastDownloadTapMs = 0L;
+    private static volatile int downloadTapsCount = 0;
+
     public static void cancelPendingActions() {
         pendingWhatsAppSend = false;
         whatsappSendDispatched = true;
@@ -6395,6 +6782,9 @@ public class JarvisAccessibilityService extends AccessibilityService {
         pendingPostUnlockTask = null;
         pendingAnswerCall = false;
         pendingEndCall = false;
+        pendingAutoDownloadTap = false;
+        pendingDownloadQuery = "";
+        downloadTapsCount = 0;
     }
 
     public static boolean launchActivityFromService(Intent intent) {
@@ -6512,6 +6902,26 @@ public class JarvisAccessibilityService extends AccessibilityService {
             svc.handler.postDelayed(svc::tryHandleCallScreenButton, 200L);
             svc.handler.postDelayed(svc::tryHandleCallScreenButton, 850L);
         }
+    }
+
+    public static void armAutoDownloadTap(String query, long durationMs) {
+        pendingDownloadQuery = query != null ? query.trim() : "";
+        pendingDownloadDeadlineMs = System.currentTimeMillis() + Math.max(4000L, durationMs);
+        lastDownloadTapMs = 0L;
+        downloadTapsCount = 0;
+        pendingAutoDownloadTap = true;
+        JarvisAccessibilityService svc = instance;
+        if (svc != null) {
+            svc.handler.postDelayed(svc::tryAutoTapDownloadOrInstall, 1200L);
+            svc.handler.postDelayed(svc::tryAutoTapDownloadOrInstall, 2600L);
+            svc.handler.postDelayed(svc::tryAutoTapDownloadOrInstall, 4200L);
+        }
+    }
+
+    public static String performGlobalUiAction(String action, String target, String inputText) {
+        JarvisAccessibilityService svc = instance;
+        if (svc == null) return "needs_accessibility";
+        return svc.executeUiActionInternal(action, target, inputText);
     }
 
     public static boolean isEnabled(Context ctx) {
@@ -6633,6 +7043,25 @@ public class JarvisAccessibilityService extends AccessibilityService {
             String pkgLow = pkg.toLowerCase(Locale.ROOT);
             if (pkgLow.contains("dialer") || pkgLow.contains("incallui") || pkgLow.contains("telecom") || pkgLow.contains("phone") || pkgLow.contains("systemui")) {
                 tryHandleCallScreenButton();
+            }
+        }
+
+        if (pendingAutoDownloadTap) {
+            if (now > pendingDownloadDeadlineMs || downloadTapsCount >= 2) {
+                pendingAutoDownloadTap = false;
+                return;
+            }
+            String pkgLow = pkg.toLowerCase(Locale.ROOT);
+            if (pkgLow.equals("com.android.vending")
+                || pkgLow.contains("chrome")
+                || pkgLow.contains("browser")
+                || pkgLow.contains("sbrowser")
+                || pkgLow.contains("firefox")
+                || pkgLow.contains("opera")
+                || pkgLow.contains("edge")
+                || pkgLow.contains("brave")
+                || pkgLow.contains("webview")) {
+                tryAutoTapDownloadOrInstall();
             }
         }
     }
@@ -7470,6 +7899,221 @@ public class JarvisAccessibilityService extends AccessibilityService {
         for (int i = 0; i < node.getChildCount(); i++) {
             AccessibilityNodeInfo hit = findClickableByContentDesc(node.getChild(i));
             if (hit != null) return hit;
+        }
+        return null;
+    }
+
+    private void tryAutoTapDownloadOrInstall() {
+        if (!pendingAutoDownloadTap) return;
+        long now = System.currentTimeMillis();
+        if (now > pendingDownloadDeadlineMs || downloadTapsCount >= 2) {
+            pendingAutoDownloadTap = false;
+            return;
+        }
+        if (now - lastDownloadTapMs < 1800L) return;
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return;
+        try {
+            String[] labels = new String[]{ "install", "download", "free download", "get app", "डाउनलोड करें", "डाउनलोड", "इंस्टॉल" };
+            for (String label : labels) {
+                AccessibilityNodeInfo btn = findSafeDownloadButton(root, label);
+                if (btn != null) {
+                    lastDownloadTapMs = now;
+                    downloadTapsCount++;
+                    if (!btn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        tapNodePhysically(btn);
+                    }
+                    if (downloadTapsCount >= 2) {
+                        pendingAutoDownloadTap = false;
+                    }
+                    return;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private AccessibilityNodeInfo findSafeDownloadButton(AccessibilityNodeInfo node, String keyword) {
+        if (node == null) return null;
+        if (node.isVisibleToUser() && node.isEnabled() && !node.isEditable()) {
+            String t = node.getText() != null ? node.getText().toString().trim().toLowerCase(Locale.ROOT) : "";
+            String d = node.getContentDescription() != null ? node.getContentDescription().toString().trim().toLowerCase(Locale.ROOT) : "";
+            String merged = (t + " " + d).trim();
+            if (!merged.isEmpty()
+                && merged.contains(keyword)
+                && merged.length() <= 36
+                && !merged.contains("uninstall")
+                && !merged.contains("downloading")
+                && !merged.contains("cancel")) {
+                AccessibilityNodeInfo cur = node;
+                for (int depth = 0; depth < 3 && cur != null; depth++) {
+                    if (cur.isClickable() && cur.isEnabled()) return cur;
+                    cur = cur.getParent();
+                }
+            }
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo hit = findSafeDownloadButton(node.getChild(i), keyword);
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+
+    private String executeUiActionInternal(String action, String target, String inputText) {
+        try {
+            String act = action != null ? action.trim().toLowerCase(Locale.ROOT) : "click";
+            if ("back".equals(act)) {
+                return performGlobalAction(GLOBAL_ACTION_BACK) ? "ok" : "failed";
+            }
+            if ("home".equals(act)) {
+                return performGlobalAction(GLOBAL_ACTION_HOME) ? "ok" : "failed";
+            }
+            if ("recents".equals(act)) {
+                return performGlobalAction(GLOBAL_ACTION_RECENTS) ? "ok" : "failed";
+            }
+            if ("notifications".equals(act)) {
+                return performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS) ? "ok" : "failed";
+            }
+            if ("quick_settings".equals(act)) {
+                return performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS) ? "ok" : "failed";
+            }
+            if ("screenshot".equals(act)) {
+                if (Build.VERSION.SDK_INT >= 28) {
+                    return performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT) ? "ok" : "failed";
+                }
+                return "unsupported";
+            }
+            if ("scroll_down".equals(act) || "scroll_up".equals(act)) {
+                boolean down = "scroll_down".equals(act);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    DisplayMetrics dm = getResources().getDisplayMetrics();
+                    float cx = dm.widthPixels * 0.5f;
+                    float y1 = dm.heightPixels * (down ? 0.72f : 0.28f);
+                    float y2 = dm.heightPixels * (down ? 0.28f : 0.72f);
+                    Path p = new Path();
+                    p.moveTo(cx, y1);
+                    p.lineTo(cx, y2);
+                    GestureDescription.StrokeDescription stroke = new GestureDescription.StrokeDescription(p, 0L, 260L);
+                    boolean ok = dispatchGesture(new GestureDescription.Builder().addStroke(stroke).build(), null, null);
+                    if (ok) return "ok";
+                }
+                AccessibilityNodeInfo root = getRootInActiveWindow();
+                AccessibilityNodeInfo scrollable = findScrollableNode(root);
+                if (scrollable != null) {
+                    boolean ok = scrollable.performAction(down ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);
+                    if (ok) return "ok";
+                }
+                return "failed";
+            }
+
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root == null) return "no_window";
+
+            if ("type_text".equals(act)) {
+                String txt = inputText != null ? inputText : "";
+                AccessibilityNodeInfo edit = findEditableNode(root, target);
+                if (edit != null) {
+                    Bundle args = new Bundle();
+                    args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, txt);
+                    edit.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+                    boolean setOk = edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+                    return setOk ? "ok" : "failed";
+                }
+                return "not_found";
+            }
+
+            if ("toggle".equals(act) || "toggle_on".equals(act) || "toggle_off".equals(act)) {
+                AccessibilityNodeInfo hit = findTargetUiNode(root, target);
+                if (hit != null) {
+                    AccessibilityNodeInfo toggleNode = findCheckableNearby(hit);
+                    AccessibilityNodeInfo clickTarget = toggleNode != null ? toggleNode : hit;
+                    if (clickTarget.isCheckable()) {
+                        boolean currentlyChecked = clickTarget.isChecked();
+                        if ("toggle_on".equals(act) && currentlyChecked) return "ok";
+                        if ("toggle_off".equals(act) && !currentlyChecked) return "ok";
+                    }
+                    if (!clickTarget.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        tapNodePhysically(clickTarget);
+                    }
+                    return "ok";
+                }
+                return "not_found";
+            }
+
+            AccessibilityNodeInfo hit = findTargetUiNode(root, target);
+            if (hit != null) {
+                if (!hit.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    tapNodePhysically(hit);
+                }
+                return "ok";
+            }
+            return "not_found";
+        } catch (Exception ignored) {
+            return "error";
+        }
+    }
+
+    private AccessibilityNodeInfo findScrollableNode(AccessibilityNodeInfo node) {
+        if (node == null) return null;
+        if (node.isVisibleToUser() && node.isScrollable()) return node;
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo hit = findScrollableNode(node.getChild(i));
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+
+    private AccessibilityNodeInfo findEditableNode(AccessibilityNodeInfo node, String targetHint) {
+        if (node == null) return null;
+        if (node.isVisibleToUser() && node.isEditable()) {
+            if (targetHint == null || targetHint.trim().isEmpty()) return node;
+            String h = targetHint.trim().toLowerCase(Locale.ROOT);
+            String t = node.getText() != null ? node.getText().toString().toLowerCase(Locale.ROOT) : "";
+            String d = node.getContentDescription() != null ? node.getContentDescription().toString().toLowerCase(Locale.ROOT) : "";
+            if (t.contains(h) || d.contains(h)) return node;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo hit = findEditableNode(node.getChild(i), targetHint);
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+
+    private AccessibilityNodeInfo findCheckableNearby(AccessibilityNodeInfo node) {
+        if (node == null) return null;
+        if (node.isCheckable() && node.isEnabled()) return node;
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo hit = findCheckableNearby(node.getChild(i));
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+
+    private AccessibilityNodeInfo findTargetUiNode(AccessibilityNodeInfo root, String target) {
+        if (root == null || target == null || target.trim().isEmpty()) return null;
+        String t = target.trim().toLowerCase(Locale.ROOT);
+        AccessibilityNodeInfo direct = findClickableByTextOrDescContains(root, t);
+        if (direct != null) return direct;
+        String[][] synonyms = new String[][]{
+            {"download", "डाउनलोड"},
+            {"install", "इंस्टॉल"},
+            {"allow", "अनुमति"},
+            {"ok", "ठीक"},
+            {"next", "आगे"},
+            {"skip", "छोड़ें"},
+            {"search", "खोजें"},
+            {"send", "भेजें"},
+            {"close", "बंद"},
+            {"accept", "स्वीकार"}
+        };
+        for (String[] pair : synonyms) {
+            if (t.contains(pair[0])) {
+                AccessibilityNodeInfo s = findClickableByTextOrDescContains(root, pair[1]);
+                if (s != null) return s;
+            } else if (t.contains(pair[1])) {
+                AccessibilityNodeInfo s = findClickableByTextOrDescContains(root, pair[0]);
+                if (s != null) return s;
+            }
         }
         return null;
     }
@@ -8910,6 +9554,26 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public String getUserName() {
             return JarvisCommandHelper.getUserName(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public boolean saveOwnerProfileJson(String json) {
+            return JarvisCommandHelper.saveOwnerProfileJson(MainActivity.this, json);
+        }
+
+        @JavascriptInterface
+        public String getOwnerProfileJson() {
+            return JarvisCommandHelper.getOwnerProfileJson(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public String performUiControl(String action, String target, String inputText) {
+            return JarvisCommandHelper.performUiControl(MainActivity.this, action, target, inputText);
+        }
+
+        @JavascriptInterface
+        public String openDownloadFlow(String query, String url, boolean autoTapDownload) {
+            return JarvisCommandHelper.openDownloadFlow(MainActivity.this, query, url, autoTapDownload);
         }
     }
 }

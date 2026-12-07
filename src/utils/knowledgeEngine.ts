@@ -2,6 +2,10 @@
 // Answers General Knowledge questions directly via Wikipedia, Infobox Incumbent extraction, DuckDuckGo & Instant Facts
 // Works inside downloaded Android APKs without relying on AI Studio's cookie-gated dev preview URL.
 
+import { OwnerProfile } from '../types/jarvis';
+import { getStoredOwnerProfile } from './androidBridge';
+import { solveAdvancedCalculation } from './mathEngine';
+
 export interface KnowledgeAnswer {
   answer: string;
   source: 'curated' | 'wikipedia' | 'duckduckgo' | 'native';
@@ -133,30 +137,83 @@ function isPersonalOrIncompleteQuery(raw: string, strippedSubject: string): bool
 
 function isHindiOrHinglishQuery(text: string, langCode: string): boolean {
   if (langCode.toLowerCase().startsWith('hi') || /[\u0900-\u097F]/.test(text)) return true;
-  return /\b(?:mera|meri|tumhara|aapka|naam|kya|kaun|kahan|kab|kaise|batao|bataiye|kitne|baj|samay|hai|hain|ho|karo)\b/i.test(text);
+  return /\b(?:mera|meri|mere|khandaan|parivar|tumhara|aapka|naam|kya|kaun|kahan|kab|kaise|batao|bataiye|kitne|baj|samay|hai|hain|ho|karo)\b/i.test(text);
 }
 
 export function resolveInstantKnowledgeAnswer(
   question: string,
   langCode: string = 'en-US',
-  userName: string = ''
+  userName: string = '',
+  ownerProfileArg?: OwnerProfile
 ): KnowledgeAnswer | null {
   const cleanQ = question.trim();
   if (!cleanQ || cleanQ.length < 3) return null;
   const lower = cleanQ.toLowerCase();
   const isHindi = isHindiOrHinglishQuery(cleanQ, langCode);
-  const savedName = (
-    userName ||
-    (typeof window !== 'undefined' ? (window as any).JarvisAndroid?.getUserName?.() || localStorage.getItem('jarvis_user_name') || '' : '')
-  ).trim();
+  const profile = ownerProfileArg || getStoredOwnerProfile();
+  const savedName = (userName || profile.fullName || '').trim();
+
+  // 0. Advanced math & unit calculation engine
+  const mathAns = solveAdvancedCalculation(cleanQ, isHindi);
+  if (mathAns) {
+    return { answer: mathAns, source: 'curated' };
+  }
+
+  // 1. Family / Khandaan / Lineage queries
+  if (
+    /\b(?:khandaan|family\s+name|surname|lineage|clan|dynasty|pariva?r|mere\s+khandaan|my\s+family)\b/i.test(lower) ||
+    /खानदान|परिवार\s*का\s*नाम/.test(cleanQ)
+  ) {
+    if (profile.familyName || profile.familyMembers) {
+      const parts: string[] = [];
+      if (profile.familyName) parts.push(isHindi ? `खानदान: ${profile.familyName}` : `Family/Khandaan: ${profile.familyName}`);
+      if (profile.familyMembers) parts.push(isHindi ? `सदस्य: ${profile.familyMembers}` : `Members: ${profile.familyMembers}`);
+      return {
+        answer: isHindi ? `जी सर, ${parts.join('। ')}।` : `Of course, sir. ${parts.join('. ')}.`,
+        source: 'curated',
+      };
+    }
+    return {
+      answer: isHindi
+        ? 'सर, आपने अभी अपना खानदान या परिवार का नाम सेव नहीं किया है। आप बोलकर या Settings में इसे सेव कर सकते हैं।'
+        : 'Sir, your family or khandaan name is not saved yet. Just say "My family name is ..." or add it in Voice Settings.',
+      source: 'curated',
+    };
+  }
+
+  // 2. Full Owner Dossier ("tell me about me", "what do you know about me", "mere baare mein batao")
+  if (
+    /\b(?:about\s+me|who\s+am\s+i|know\s+about\s+me|my\s+(?:profile|details|info|information)|mere\s+baare\s+mein|mere\s+bare\s+me)\b/i.test(lower) ||
+    /मेरे\s*बारे\s*में|मेरी\s*जानकारी|मैं\s*कौन\s*हूँ/.test(cleanQ)
+  ) {
+    const bits: string[] = [];
+    if (savedName) bits.push(isHindi ? `नाम: ${savedName}` : `Name: ${savedName}`);
+    if (profile.familyName) bits.push(isHindi ? `खानदान: ${profile.familyName}` : `Family/Khandaan: ${profile.familyName}`);
+    if (profile.familyMembers) bits.push(isHindi ? `परिवार: ${profile.familyMembers}` : `Family: ${profile.familyMembers}`);
+    if (profile.preferences) bits.push(isHindi ? `पसंद व आदतें: ${profile.preferences}` : `Preferences: ${profile.preferences}`);
+    if (profile.notes) bits.push(isHindi ? `नोट्स: ${profile.notes}` : `Notes: ${profile.notes}`);
+    if (profile.photos?.length) bits.push(isHindi ? `मेमोरी वॉल्ट में ${profile.photos.length} फोटो सेव हैं` : `${profile.photos.length} owner photo(s) stored in vault`);
+
+    if (bits.length > 0) {
+      return {
+        answer: isHindi ? `जी सर, आपकी पूरी जानकारी मेरे पास सुरक्षित है — ${bits.join('। ')}।` : `Here is your dossier, sir — ${bits.join('. ')}.`,
+        source: 'curated',
+      };
+    }
+  }
 
   if (
-    /\b(?:what(?:'s|\s+is)?\s+my\s+name|tell\s+me\s+my\s+name|do\s+you\s+know\s+my\s+name|who\s+am\s+i|mera\s+(?:naam|name)\s+kya)\b/i.test(lower) ||
-    /मेरा\s*नाम\s*क्या|मैं\s*कौन\s*हूँ/.test(cleanQ)
+    /\b(?:what(?:'s|\s+is)?\s+my\s+name|tell\s+me\s+my\s+name|do\s+you\s+know\s+my\s+name|mera\s+(?:naam|name)\s+kya)\b/i.test(lower) ||
+    /मेरा\s*नाम\s*क्या/.test(cleanQ)
   ) {
     if (savedName) {
+      const famSuffix = profile.familyName
+        ? isHindi
+          ? ` (${profile.familyName} खानदान)`
+          : ` of the ${profile.familyName} family`
+        : '';
       return {
-        answer: isHindi ? `जी सर, आपका नाम ${savedName} है।` : `Your name is ${savedName}, sir.`,
+        answer: isHindi ? `जी सर, आपका नाम ${savedName}${famSuffix} है।` : `Your name is ${savedName}${famSuffix}, sir.`,
         source: 'curated',
       };
     }
@@ -194,14 +251,15 @@ export function resolveInstantKnowledgeAnswer(
 export async function resolveLiveKnowledgeAnswer(
   question: string,
   langCode: string = 'en-US',
-  userName: string = ''
+  userName: string = '',
+  ownerProfileArg?: OwnerProfile
 ): Promise<KnowledgeAnswer | null> {
   const cleanQ = question.trim();
   if (!cleanQ || cleanQ.length < 3) return null;
   const isHindi = isHindiOrHinglishQuery(cleanQ, langCode);
 
   // 1. Instant deterministic factual & personal answers (0ms, works even offline)
-  const instant = resolveInstantKnowledgeAnswer(cleanQ, langCode, userName);
+  const instant = resolveInstantKnowledgeAnswer(cleanQ, langCode, userName, ownerProfileArg);
   if (instant) return instant;
 
   // 2. Live Wikipedia + Infobox Incumbent + DuckDuckGo Instant Answer (when internet is active)
