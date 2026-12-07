@@ -156,6 +156,8 @@ export function isHighConfidenceFastAction(command: string, parsedLocal: { inten
     intent === 'SHOW_OWNER_PHOTOS' ||
     intent === 'UI_CONTROL' ||
     intent === 'WEB_LINK_DOWNLOAD' ||
+    intent === 'SET_ALARM_TIMER' ||
+    intent === 'CAMERA_CAPTURE' ||
     intent === 'OPEN_OVERLAY_PERMISSION' ||
     intent === 'OPEN_ACCESSIBILITY_PERMISSION'
   ) {
@@ -820,8 +822,8 @@ function extractWebDownloadCommandClient(
 
   const wantsDownloadLink =
     (/\b(?:download|install|subscription|apk|link)\b/i.test(lower) || /डाउनलोड|इंस्टॉल|सब्सक्रिप्शन|लिंक/.test(trimmed)) &&
-    (/\b(?:chahiye|need|want|get|give|find|search|open|karo|kar\s*do|de\s*do|do|la\s*do|movie\s*box|moviebox)\b/i.test(lower) ||
-      /चाहिए|दो|दिलाओ|करो|खोजो|लाओ/.test(trimmed));
+    (/\b(?:chahiye|need|want|get|give|find|search|open|karo|kar\s*do|kar\s*lena|de\s*do|do|la\s*do|play\s*store|movie\s*box|moviebox|app|game|from)\b/i.test(lower) ||
+      /चाहिए|दो|दिलाओ|करो|कर\s*लेना|खोजो|लाओ|प्ले\s*स्टोर/.test(trimmed));
 
   const wantsMovieBox = /\bmovie\s*box\b/i.test(lower) || /मूवी\s*बॉक्स/.test(trimmed);
   if (!wantsDownloadLink && !wantsMovieBox) return null;
@@ -834,8 +836,8 @@ function extractWebDownloadCommandClient(
   const query = trimmed
     .replace(/^(?:hey|hay|he|ok|okay|hi|hello|please|are|arey|yaar|mujhe|mere\s*ko|i\s+want|i\s+need|give\s+me|find\s+me|search\s+for|get\s+me)[,\s]+/gi, '')
     .replace(/^(?:jarvis|जार्विस)[,\s:-]*/i, '')
-    .replace(/\b(?:kahin\s+se\s+bhi|kahan\s+se\s+bhi|anywhere|from\s+anywhere|please|link\s+de\s*do|link\s+do|ka\s+subscription|subscription|ka\s+link|chahiye|download\s+karo|download\s+kar\s*do|install\s+karo|tap\s+download|click\s+download)\b/gi, ' ')
-    .replace(/कहीं\s*से\s*भी|मुझे|मेरे\s*को|का\s*सब्सक्रिप्शन|सब्सक्रिप्शन|का\s*लिंक|लिंक|चाहिए|डाउनलोड\s*करो|डाउनलोड|इंस्टॉल\s*करो|दो|दिलाओ|करो/g, ' ')
+    .replace(/\b(?:chupchap|quietly|silently|from\s+play\s*store|play\s*store\s+se|play\s*store|kahin\s+se\s+bhi|kahan\s+se\s+bhi|kuch\s+se\s+bhi|anywhere|from\s+anywhere|please|link\s+de\s*do|link\s+do|ka\s+subscription|subscription|ka\s+link|chahiye|download\s+kar\s*lena|download\s+karo|download\s+kar\s*do|install\s+kar\s*lena|install\s+karo|install\s+kar\s*do|tap\s+download|click\s+download|download|install)\b/gi, ' ')
+    .replace(/चुपचाप|प्ले\s*स्टोर\s*से|कहीं\s*से\s*भी|मुझे|मेरे\s*को|का\s*सब्सक्रिप्शन|सब्सक्रिप्शन|का\s*लिंक|लिंक|चाहिए|डाउनलोड\s*कर\s*लेना|डाउनलोड\s*करो|डाउनलोड|इंस्टॉल\s*करो|इंस्टॉल|दो|दिलाओ|करो/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -844,6 +846,150 @@ function extractWebDownloadCommandClient(
     searchQuery: query,
     downloadUrl: urlMatch ? urlMatch[0] : undefined,
     autoTapDownload: true,
+  };
+}
+
+function extractAlarmOrTimerClient(
+  command: string
+): { kind: 'timer' | 'alarm'; timerSeconds?: number; alarmHour?: number; alarmMinute?: number; alarmLabel: string } | null {
+  const trimmed = command.trim();
+  const lower = trimmed.toLowerCase();
+
+  // Timer: "set a timer of 2 minutes", "2 minute ka timer laga do", "30 seconds timer"
+  if (/\btimer\b/i.test(lower) || /टाइमर/.test(trimmed)) {
+    let totalSeconds = 0;
+    const hrM = lower.match(/(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|hr|ghante|ghanta|घंटे|घंटा)\b/);
+    const minM = lower.match(/(\d+(?:\.\d+)?)\s*(?:minutes?|mins?|min|minute|मिनट)\b/);
+    const secM = lower.match(/(\d+(?:\.\d+)?)\s*(?:seconds?|secs?|sec|सेकंड)\b/);
+    if (hrM) totalSeconds += Math.round(parseFloat(hrM[1]) * 3600);
+    if (minM) totalSeconds += Math.round(parseFloat(minM[1]) * 60);
+    if (secM) totalSeconds += Math.round(parseFloat(secM[1]));
+
+    if (totalSeconds <= 0) {
+      const bareNum = lower.match(/\b(\d+)\b/);
+      if (bareNum) totalSeconds = parseInt(bareNum[1], 10) * 60;
+    }
+    if (totalSeconds <= 0) totalSeconds = 120;
+
+    return {
+      kind: 'timer',
+      timerSeconds: totalSeconds,
+      alarmLabel: 'Jarvis Timer',
+    };
+  }
+
+  // Alarm: "alarm of 7 o'clock", "set an alarm for 7:30 am", "subah 7 baje alarm laga do"
+  if (/\balarm\b/i.test(lower) || /अलार्म/.test(trimmed)) {
+    const timeM =
+      lower.match(/\b(\d{1,2})\s*[:.]\s*(\d{2})\s*(am|pm|a\.m\.|p\.m\.)?\b/i) ||
+      lower.match(/\b(\d{1,2})\s*(?:o['’]?\s*clock|baje|बजे|am|pm|a\.m\.|p\.m\.)\b/i) ||
+      lower.match(/(?:for|of|at|ko|par|pe)\s+(\d{1,2})\b/i);
+
+    let hour = 7;
+    let minute = 0;
+    let meridiem = '';
+
+    if (timeM) {
+      hour = Math.min(23, Math.max(0, parseInt(timeM[1], 10)));
+      if (timeM[2] && /^\d{2}$/.test(timeM[2])) {
+        minute = Math.min(59, Math.max(0, parseInt(timeM[2], 10)));
+        meridiem = (timeM[3] || '').toLowerCase();
+      } else if (/\b(?:am|a\.m\.)\b/i.test(timeM[0])) {
+        meridiem = 'am';
+      } else if (/\b(?:pm|p\.m\.)\b/i.test(timeM[0])) {
+        meridiem = 'pm';
+      }
+    }
+
+    if (!meridiem) {
+      if (/\b(?:pm|p\.m\.|shaam|sham|evening|night|raat|dopahar|afternoon)\b/i.test(lower) || /शाम|रात|दोपहर/.test(trimmed)) {
+        meridiem = 'pm';
+      } else if (/\b(?:am|a\.m\.|subah|morning|savere)\b/i.test(lower) || /सुबह|सवेरे/.test(trimmed)) {
+        meridiem = 'am';
+      }
+    }
+
+    if (meridiem.startsWith('p') && hour >= 1 && hour < 12) {
+      hour += 12;
+    } else if (meridiem.startsWith('a') && hour === 12) {
+      hour = 0;
+    } else if (!meridiem && hour >= 1 && hour <= 12) {
+      // Smart default: next upcoming occurrence of that hour
+      const now = new Date();
+      const nowH = now.getHours();
+      const nowM = now.getMinutes();
+      if (hour < 12 && (hour < nowH || (hour === nowH && minute <= nowM)) && hour + 12 > nowH) {
+        hour += 12;
+      }
+    }
+
+    return {
+      kind: 'alarm',
+      alarmHour: hour,
+      alarmMinute: minute,
+      alarmLabel: 'Jarvis Alarm',
+    };
+  }
+
+  return null;
+}
+
+function extractCameraCaptureClient(
+  command: string
+): { useFrontCamera: boolean } | null {
+  const trimmed = command.trim();
+  const lower = trimmed.toLowerCase();
+  if (/\b(?:owner|my|saved)\s+(?:photo|photos|image|images|vault)\b/i.test(lower) && /\b(?:show|open|view|dikhao)\b/i.test(lower)) {
+    return null;
+  }
+
+  const wantsSelfie =
+    /\b(?:selfie|front\s*camera|selphi)\b/i.test(lower) || /सेल्फी|फ्रंट\s*कैमरा/.test(trimmed);
+  const wantsPhotoCapture =
+    (/\b(?:take|click|capture|shoot|snap|khicho|le\s*lo|lo)\b/i.test(lower) || /खींचो|ले\s*लो|क्लिक/.test(trimmed)) &&
+    (/\b(?:photo|picture|pic|camera|snapshot)\b/i.test(lower) || /फोटो|तस्वीर|कैमरा/.test(trimmed));
+
+  if (wantsSelfie || wantsPhotoCapture) {
+    return { useFrontCamera: wantsSelfie };
+  }
+  return null;
+}
+
+function extractScreenAssistClient(
+  command: string
+): { screenAction: 'translate' | 'price' | 'search' | 'read' | 'summarize'; searchQuery: string } | null {
+  const trimmed = command.trim();
+  const lower = trimmed.toLowerCase();
+
+  const mentionsScreen =
+    /\b(?:on\s+(?:the\s+|my\s+)?screen|screen\s+(?:ke\s+upar|pe|par|mein|me|translate|read|check)|yeh\s+kya\s+cheez|ye\s+kya\s+cheez|kitne\s+(?:ki|ka)\s+(?:cheez|hai|price)|what\s+is\s+this\s+on\s+screen|translate\s+this|search\s+this)\b/i.test(lower) ||
+    /(?:स्क्रीन\s*(?:के\s*ऊपर|पर|पे|में)|ये\s*क्या\s*चीज़|यह\s*क्या\s*चीज़|कितने\s*(?:की|का)|ट्रांसलेट\s*करो)/.test(trimmed);
+
+  const wantsTranslate =
+    (/\btranslate\b/i.test(lower) || /ट्रांसलेट|अनुवाद/.test(trimmed)) &&
+    !/\b(?:speak|talk|turn|switch)\s+(?:to|in)\s+(?:hindi|english)\b/i.test(lower);
+
+  const wantsPrice =
+    /\b(?:kitne\s+(?:ki|ka)|price|cost|mrp|rate|kya\s+daam)\b/i.test(lower) || /कितने\s*(?:की|का)|कीमत|दाम/.test(trimmed);
+
+  if (!mentionsScreen && !wantsTranslate && !wantsPrice) {
+    return null;
+  }
+
+  let screenAction: 'translate' | 'price' | 'search' | 'read' | 'summarize' = 'read';
+  if (wantsTranslate) {
+    screenAction = 'translate';
+  } else if (wantsPrice) {
+    screenAction = 'price';
+  } else if (/\b(?:search|find|dhundo|kya\s+cheez)\b/i.test(lower) || /सर्च|खोजो|क्या\s*चीज़/.test(trimmed)) {
+    screenAction = 'search';
+  } else if (/\b(?:summarize|summary|batao)\b/i.test(lower)) {
+    screenAction = 'summarize';
+  }
+
+  return {
+    screenAction,
+    searchQuery: trimmed,
   };
 }
 
@@ -1061,6 +1207,9 @@ export function parseCommandLocallyClient(
   const profileMemoryCmd = extractProfileMemorySaveClient(command);
   const wantsShowOwnerPhotos = isShowOwnerPhotosClient(command);
   const webDownloadCmd = extractWebDownloadCommandClient(command);
+  const alarmTimerCmd = extractAlarmOrTimerClient(command);
+  const cameraCaptureCmd = extractCameraCaptureClient(command);
+  const screenAssistCmd = extractScreenAssistClient(command);
   const uiControlCmd = extractUiControlCommandClient(command, Boolean(matchedSetting));
   const wantsOverlayPermission = isOverlayPermissionCommandClient(command);
   const wantsAccessibilityAutoSend = isAccessibilityAutoSendCommandClient(command);
@@ -1080,6 +1229,12 @@ export function parseCommandLocallyClient(
   let profileValue: string | undefined;
   let downloadUrl: string | undefined;
   let autoTapDownload: boolean | undefined;
+  let timerSeconds: number | undefined;
+  let alarmHour: number | undefined;
+  let alarmMinute: number | undefined;
+  let alarmLabel: string | undefined;
+  let screenAction: 'translate' | 'price' | 'search' | 'read' | 'summarize' | undefined;
+  let useFrontCamera: boolean | undefined;
 
   if (isStopSpeakingCommandClient(command, customWakeWord)) {
     intent = 'STOP_SPEAKING';
@@ -1091,6 +1246,21 @@ export function parseCommandLocallyClient(
     intent = 'CALL_CONTROL';
     callAction = callCtrlCmd.callAction;
     callReason = callCtrlCmd.callReason;
+  } else if (alarmTimerCmd) {
+    intent = 'SET_ALARM_TIMER';
+    timerSeconds = alarmTimerCmd.timerSeconds;
+    alarmHour = alarmTimerCmd.alarmHour;
+    alarmMinute = alarmTimerCmd.alarmMinute;
+    alarmLabel = alarmTimerCmd.alarmLabel;
+  } else if (cameraCaptureCmd) {
+    intent = 'CAMERA_CAPTURE';
+    useFrontCamera = cameraCaptureCmd.useFrontCamera;
+    appId = 'camera';
+    appLabel = 'Camera';
+  } else if (screenAssistCmd) {
+    intent = 'SCREEN_ASSIST';
+    screenAction = screenAssistCmd.screenAction;
+    searchQuery = screenAssistCmd.searchQuery;
   } else if (lockPinToSave) {
     intent = 'SET_LOCK_PIN';
     pinCode = lockPinToSave;
@@ -1277,11 +1447,55 @@ export function parseCommandLocallyClient(
   } else if (intent === 'SHOW_OWNER_PHOTOS') {
     englishActionSummary = 'Opening your Owner Photo Vault.';
     hindiVoiceReply = isHindiMode ? 'जी सर, आपकी सेव की गई फोटो खोल रहा हूँ।' : 'Right away, sir. Opening your saved photos.';
-  } else if (intent === 'WEB_LINK_DOWNLOAD') {
-    englishActionSummary = `Opening official search & download links for "${searchQuery}" and arming auto-tap for Download/Install buttons.`;
+  } else if (intent === 'SET_ALARM_TIMER') {
+    if (typeof timerSeconds === 'number' && timerSeconds > 0) {
+      const mins = Math.floor(timerSeconds / 60);
+      const secs = timerSeconds % 60;
+      const durTextEn = mins > 0 && secs > 0 ? `${mins} min ${secs} sec` : mins > 0 ? `${mins} minute${mins > 1 ? 's' : ''}` : `${secs} seconds`;
+      const durTextHi = mins > 0 && secs > 0 ? `${mins} मिनट ${secs} सेकंड` : mins > 0 ? `${mins} मिनट` : `${secs} सेकंड`;
+      englishActionSummary = `Done yaar, setting a ${durTextEn} timer right now.`;
+      hindiVoiceReply = isHindiMode
+        ? `हो गया यार, ${durTextHi} का टाइमर लगा दिया है!`
+        : englishActionSummary;
+    } else {
+      const h12 = ((alarmHour ?? 7) % 12) || 12;
+      const mStr = String(alarmMinute ?? 0).padStart(2, '0');
+      const ampm = (alarmHour ?? 7) >= 12 ? 'PM' : 'AM';
+      englishActionSummary = `Done! Setting your alarm for ${h12}:${mStr} ${ampm}.`;
+      hindiVoiceReply = isHindiMode
+        ? `बिल्कुल यार, ${h12}:${mStr} ${ampm} का अलार्म सेट कर दिया है।`
+        : englishActionSummary;
+    }
+  } else if (intent === 'CAMERA_CAPTURE') {
+    englishActionSummary = useFrontCamera
+      ? 'Opening your front camera and taking a selfie now!'
+      : 'Opening camera and snapping a photo right away!';
     hindiVoiceReply = isHindiMode
-      ? `जी सर, "${searchQuery}" का लिंक और डाउनलोड विकल्प खोल रहा हूँ—स्क्रीन पर डाउनलोड या इंस्टॉल बटन आने पर मैं ऑटो-टैप कर दूँगा।`
-      : `Opening links for "${searchQuery}", sir, and ready to tap Download or Install automatically when it appears.`;
+      ? useFrontCamera
+        ? 'हां यार, फ्रंट कैमरा खोलकर सेल्फी ले रहा हूँ—तैयार रहो!'
+        : 'हां यार, कैमरा खोलकर फोटो खींच रहा हूँ!'
+      : englishActionSummary;
+  } else if (intent === 'SCREEN_ASSIST') {
+    englishActionSummary =
+      screenAction === 'translate'
+        ? 'Reading and translating what is currently on your screen.'
+        : screenAction === 'price'
+        ? 'Checking the product and price shown on your screen.'
+        : screenAction === 'search'
+        ? 'Searching details about what is currently on your screen.'
+        : 'Reading the current screen for you.';
+    hindiVoiceReply = isHindiMode
+      ? screenAction === 'translate'
+        ? 'देख रहा हूँ यार स्क्रीन पर क्या लिखा है, अभी ट्रांसलेट करके बताता हूँ!'
+        : screenAction === 'price'
+        ? 'रुको यार, स्क्रीन वाली चीज़ और उसका दाम चेक कर रहा हूँ!'
+        : 'स्क्रीन चेक करके अभी बताता हूँ यार!'
+      : englishActionSummary;
+  } else if (intent === 'WEB_LINK_DOWNLOAD') {
+    englishActionSummary = `Opening Play Store / download links for "${searchQuery}" and ready to tap Install quietly.`;
+    hindiVoiceReply = isHindiMode
+      ? `बिल्कुल यार, "${searchQuery}" डाउनलोड करने के लिए Play Store खोल रहा हूँ—Install बटन खुद दबा दूँगा।`
+      : `On it! Opening Play Store for "${searchQuery}" and I will tap Install automatically when it appears.`;
   } else if (intent === 'UI_CONTROL') {
     englishActionSummary =
       uiAction === 'click'
@@ -1586,6 +1800,12 @@ export function parseCommandLocallyClient(
       profileValue,
       downloadUrl,
       autoTapDownload,
+      timerSeconds,
+      alarmHour,
+      alarmMinute,
+      alarmLabel,
+      screenAction,
+      useFrontCamera,
     },
     quickFollowUps: ['Call Mom', 'Search on YouTube', 'Turn on Wi-Fi'],
   };

@@ -29,6 +29,7 @@ const permissions = [
   '<uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />',
   '<uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />',
   '<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />',
+  '<uses-permission android:name="com.android.alarm.permission.SET_ALARM" />',
 ];
 
 for (const perm of permissions) {
@@ -163,39 +164,56 @@ const queriesBlock = [
   '        <package android:name="com.amazon.mShop.android.shopping" />',
   '        <package android:name="com.flipkart.android" />',
   '        <package android:name="com.google.android.apps.photos" />',
-  '        <package android:name="com.android.settings" />',
-  '        <intent>',
-  '            <action android:name="android.intent.action.VIEW" />',
-  '            <data android:scheme="https" />',
-  '        </intent>',
-  '        <intent>',
-  '            <action android:name="android.intent.action.DIAL" />',
-  '            <data android:scheme="tel" />',
-  '        </intent>',
-  '        <intent>',
-  '            <action android:name="android.intent.action.CALL" />',
-  '            <data android:scheme="tel" />',
-  '        </intent>',
-  '        <intent>',
-  '            <action android:name="android.intent.action.SEARCH" />',
-  '        </intent>',
-  '        <intent>',
-  '            <action android:name="android.intent.action.WEB_SEARCH" />',
-  '        </intent>',
-  '        <intent>',
-  '            <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />',
-  '        </intent>',
-  '        <intent>',
-  '            <action android:name="android.intent.action.SEND" />',
-  '            <data android:mimeType="text/plain" />',
-  '        </intent>',
-  '        <package android:name="com.google.android.tts" />',
-  '        <package android:name="com.google.android.as" />',
-  '        <intent>',
-  '            <action android:name="android.speech.RecognitionService" />',
-  '        </intent>',
-  '    </queries>',
-  '',
+        '        <package android:name="com.sec.android.app.camera" />',
+        '        <package android:name="com.google.android.GoogleCamera" />',
+        '        <package android:name="com.sec.android.app.clockpackage" />',
+        '        <package android:name="com.google.android.deskclock" />',
+        '        <package android:name="com.sec.android.app.sbrowser" />',
+        '        <package android:name="com.android.settings" />',
+        '        <intent>',
+        '            <action android:name="android.intent.action.VIEW" />',
+        '            <data android:scheme="https" />',
+        '        </intent>',
+        '        <intent>',
+        '            <action android:name="android.intent.action.DIAL" />',
+        '            <data android:scheme="tel" />',
+        '        </intent>',
+        '        <intent>',
+        '            <action android:name="android.intent.action.CALL" />',
+        '            <data android:scheme="tel" />',
+        '        </intent>',
+        '        <intent>',
+        '            <action android:name="android.intent.action.SEARCH" />',
+        '        </intent>',
+        '        <intent>',
+        '            <action android:name="android.intent.action.WEB_SEARCH" />',
+        '        </intent>',
+        '        <intent>',
+        '            <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />',
+        '        </intent>',
+        '        <intent>',
+        '            <action android:name="android.media.action.STILL_IMAGE_CAMERA" />',
+        '        </intent>',
+        '        <intent>',
+        '            <action android:name="android.media.action.IMAGE_CAPTURE" />',
+        '        </intent>',
+        '        <intent>',
+        '            <action android:name="android.intent.action.SET_TIMER" />',
+        '        </intent>',
+        '        <intent>',
+        '            <action android:name="android.intent.action.SET_ALARM" />',
+        '        </intent>',
+        '        <intent>',
+        '            <action android:name="android.intent.action.SEND" />',
+        '            <data android:mimeType="text/plain" />',
+        '        </intent>',
+        '        <package android:name="com.google.android.tts" />',
+        '        <package android:name="com.google.android.as" />',
+        '        <intent>',
+        '            <action android:name="android.speech.RecognitionService" />',
+        '        </intent>',
+        '    </queries>',
+        '',
 ].join('\n');
 
 if (manifest.includes('<queries>')) {
@@ -218,6 +236,7 @@ const a11yXml = [
   '    android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows|flagReportViewIds"',
   '    android:canRetrieveWindowContent="true"',
   '    android:canPerformGestures="true"',
+  '    android:canTakeScreenshot="true"',
   '    android:description="@string/jarvis_accessibility_desc"',
   '    android:notificationTimeout="100" />',
   '',
@@ -849,6 +868,7 @@ import android.net.Uri;
 import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -865,31 +885,45 @@ import org.json.JSONObject;
 
 public class JarvisKnowledgeEngine {
     private static final ExecutorService QUERY_POOL = Executors.newFixedThreadPool(3);
+    private static final String BACKEND_PROCESS_URL = "https://ais-pre-p4jos3plr3cl67xao2hvll-109399473900.asia-northeast1.run.app/api/jarvis/process";
 
     public static String answerQuestion(String question, String langCode) {
         return answerQuestion(null, question, langCode);
     }
 
     public static String answerQuestion(Context ctx, String question, String langCode) {
+        return answerQuestion(ctx, question, langCode, "");
+    }
+
+    public static String answerQuestion(Context ctx, String question, String langCode, String screenContext) {
         if (question == null || question.trim().isEmpty()) return "";
         final String cleanQ = cleanQuestion(question);
         final String detectedLang = detectLangFromText(cleanQ, langCode);
         final boolean isHindi = "hi".equals(detectedLang);
+        final boolean hasScreen = screenContext != null && !screenContext.trim().isEmpty();
 
-        String personal = tryPersonalAnswer(ctx, question, cleanQ, isHindi);
-        if (!personal.isEmpty()) return personal;
+        if (!hasScreen) {
+            String personal = tryPersonalAnswer(ctx, question, cleanQ, isHindi);
+            if (!personal.isEmpty()) return personal;
 
-        String mathAnswer = tryMathCalculation(cleanQ, isHindi);
-        if (!mathAnswer.isEmpty()) return mathAnswer;
+            String mathAnswer = tryMathCalculation(cleanQ, isHindi);
+            if (!mathAnswer.isEmpty()) return mathAnswer;
 
-        if (isPersonalOrIncompleteQuery(cleanQ)) {
-            return isHindi
-                ? "सर, पूरा सवाल साफ़ नहीं मिला। कृपया दोबारा पूरा बोलें।"
-                : "I didn't catch your full question, sir. Please say it again.";
+            String curated = tryCuratedAnswer(cleanQ, isHindi);
+            if (!curated.isEmpty()) return curated;
         }
 
-        String curated = tryCuratedAnswer(cleanQ, isHindi);
-        if (!curated.isEmpty()) return curated;
+        // First ask our live Gemini / Human Companion backend so Hinglish, streaming/movie, and screen-translate/price questions get warm human replies
+        String geminiReply = queryGeminiBackend(ctx, question, screenContext, langCode);
+        if (geminiReply != null && !geminiReply.trim().isEmpty()) {
+            return geminiReply.trim();
+        }
+
+        if (isPersonalOrIncompleteQuery(cleanQ) && !hasScreen) {
+            return isHindi
+                ? "यार, आपकी बात पूरी साफ़ नहीं आई—एक बार दोबारा बोलो।"
+                : "I didn't quite catch the full thing, please say that again!";
+        }
 
         try {
             Future<String> ddgFuture = QUERY_POOL.submit((Callable<String>) () -> {
@@ -928,6 +962,80 @@ public class JarvisKnowledgeEngine {
         } catch (Exception ignored) {
         }
 
+        return "";
+    }
+
+    public static String queryGeminiBackend(Context ctx, String commandText, String screenContext, String langCode) {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(BACKEND_PROCESS_URL);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(4500);
+            conn.setReadTimeout(6500);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            conn.setRequestProperty("Accept", "application/json");
+
+            JSONObject payload = new JSONObject();
+            payload.put("command", commandText);
+            boolean isHi = langCode != null && langCode.toLowerCase(Locale.ROOT).startsWith("hi");
+            payload.put("activeLanguage", isHi ? "Hindi" : "English");
+            payload.put("activeLanguageCode", (langCode != null && !langCode.trim().isEmpty()) ? langCode : "en-US");
+            payload.put("personalityMode", "friend");
+            if (screenContext != null && !screenContext.trim().isEmpty()) {
+                payload.put("screenContextText", screenContext.trim());
+            }
+
+            JSONObject devCtx = new JSONObject();
+            devCtx.put("localDate", new java.text.SimpleDateFormat("EEEE, MMMM d, yyyy", Locale.US).format(new java.util.Date()));
+            devCtx.put("localTime", new java.text.SimpleDateFormat("hh:mm a", Locale.US).format(new java.util.Date()));
+            if (ctx != null) {
+                SharedPreferences prefs = ctx.getSharedPreferences("jarvis_prefs", Context.MODE_PRIVATE);
+                String uName = prefs.getString("userName", "").trim();
+                if (!uName.isEmpty()) devCtx.put("userName", uName);
+                String profRaw = prefs.getString("ownerProfileJson", "").trim();
+                if (!profRaw.isEmpty()) {
+                    try {
+                        payload.put("ownerProfile", new JSONObject(profRaw));
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+            payload.put("deviceContext", devCtx);
+
+            byte[] outBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(outBytes);
+                os.flush();
+            }
+
+            int status = conn.getResponseCode();
+            if (status >= 200 && status < 300) {
+                InputStream is = conn.getInputStream();
+                BufferedReader reader = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    sb.append(line);
+                }
+                JSONObject json = new JSONObject(sb.toString());
+                String reply = json.optString("hindiVoiceReply", "").trim();
+                if (reply.isEmpty()) reply = json.optString("englishActionSummary", "").trim();
+                String replyLow = reply.toLowerCase(Locale.ROOT);
+                if (!reply.isEmpty()
+                    && !replyLow.contains("quota limit")
+                    && !replyLow.contains("offline local mode")
+                    && !replyLow.contains("local mode is active")
+                    && !reply.contains("ऑफलाइन लोकल मोड")
+                    && !reply.contains("फ्री एआई कोटा")) {
+                    return reply;
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
         return "";
     }
 
@@ -1453,6 +1561,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.provider.AlarmClock;
 import android.provider.ContactsContract;
 import android.provider.MediaStore;
 import android.provider.Settings;
@@ -1602,15 +1711,103 @@ public class JarvisCommandHelper {
         return JarvisAccessibilityService.performGlobalUiAction(action, target, inputText);
     }
 
+    public static String setTimer(Context ctx, int seconds, String label) {
+        if (ctx == null) return "error";
+        int safeSec = Math.max(1, Math.min(86400, seconds));
+        String safeLabel = (label != null && !label.trim().isEmpty()) ? label.trim() : "Jarvis Timer";
+        try {
+            Intent intent = new Intent(AlarmClock.ACTION_SET_TIMER);
+            intent.putExtra(AlarmClock.EXTRA_LENGTH, safeSec);
+            intent.putExtra(AlarmClock.EXTRA_MESSAGE, safeLabel);
+            intent.putExtra(AlarmClock.EXTRA_SKIP_UI, true);
+            if (launchIntentSafely(ctx, intent)) {
+                return "ok:timer";
+            }
+            Intent fallback = new Intent(AlarmClock.ACTION_SET_TIMER);
+            fallback.putExtra(AlarmClock.EXTRA_LENGTH, safeSec);
+            fallback.putExtra(AlarmClock.EXTRA_MESSAGE, safeLabel);
+            if (launchIntentSafely(ctx, fallback)) {
+                return "ok:timer_ui";
+            }
+        } catch (Exception ignored) {
+        }
+        return openAnyApp(ctx, "clock", "com.sec.android.app.clockpackage");
+    }
+
+    public static String setAlarm(Context ctx, int hour, int minute, String label) {
+        if (ctx == null) return "error";
+        int safeHour = Math.max(0, Math.min(23, hour));
+        int safeMin = Math.max(0, Math.min(59, minute));
+        String safeLabel = (label != null && !label.trim().isEmpty()) ? label.trim() : "Jarvis Alarm";
+        try {
+            Intent intent = new Intent(AlarmClock.ACTION_SET_ALARM);
+            intent.putExtra(AlarmClock.EXTRA_HOUR, safeHour);
+            intent.putExtra(AlarmClock.EXTRA_MINUTES, safeMin);
+            intent.putExtra(AlarmClock.EXTRA_MESSAGE, safeLabel);
+            intent.putExtra(AlarmClock.EXTRA_SKIP_UI, true);
+            if (launchIntentSafely(ctx, intent)) {
+                return "ok:alarm";
+            }
+            Intent fallback = new Intent(AlarmClock.ACTION_SET_ALARM);
+            fallback.putExtra(AlarmClock.EXTRA_HOUR, safeHour);
+            fallback.putExtra(AlarmClock.EXTRA_MINUTES, safeMin);
+            fallback.putExtra(AlarmClock.EXTRA_MESSAGE, safeLabel);
+            if (launchIntentSafely(ctx, fallback)) {
+                return "ok:alarm_ui";
+            }
+        } catch (Exception ignored) {
+        }
+        return openAnyApp(ctx, "clock", "com.sec.android.app.clockpackage");
+    }
+
+    public static String getCurrentScreenText(Context ctx) {
+        return JarvisAccessibilityService.captureVisibleScreenText();
+    }
+
+    public static String openCameraAndCapture(Context ctx, boolean useFrontCamera) {
+        if (ctx == null) return "error";
+        boolean a11y = JarvisAccessibilityService.isEnabled(ctx);
+        if (a11y) {
+            JarvisAccessibilityService.armCameraSelfieCapture(useFrontCamera, 12000L);
+        }
+        try {
+            Intent camIntent = new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA);
+            camIntent.putExtra("android.intent.extras.CAMERA_FACING", useFrontCamera ? 1 : 0);
+            camIntent.putExtra("android.intent.extras.LENS_FACING_FRONT", useFrontCamera ? 1 : 0);
+            camIntent.putExtra("android.intent.extra.USE_FRONT_CAMERA", useFrontCamera);
+            if (launchIntentSafely(ctx, camIntent)) {
+                return a11y ? "ok:camera_armed" : "ok:camera_opened";
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            Intent capIntent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            capIntent.putExtra("android.intent.extras.CAMERA_FACING", useFrontCamera ? 1 : 0);
+            capIntent.putExtra("android.intent.extras.LENS_FACING_FRONT", useFrontCamera ? 1 : 0);
+            if (launchIntentSafely(ctx, capIntent)) {
+                return "ok:camera_capture";
+            }
+        } catch (Exception ignored) {
+        }
+        String sam = openAnyApp(ctx, "camera", "com.sec.android.app.camera");
+        return sam != null ? sam : "open_failed";
+    }
+
     public static String openDownloadFlow(Context ctx, String query, String explicitUrl, boolean autoTapDownload) {
         if (ctx == null) return "error";
         String cleanQuery = query != null ? query.trim() : "";
         String url = explicitUrl != null ? explicitUrl.trim() : "";
+        boolean preferPlayStore = false;
         if (url.isEmpty() || (!url.startsWith("http://") && !url.startsWith("https://") && !url.startsWith("market://"))) {
             String low = cleanQuery.toLowerCase(Locale.ROOT);
-            if ((low.contains("play store") || low.contains("playstore")) && !low.replaceAll("(?i)play\\\\s*store", "").trim().isEmpty()) {
-                String appTerm = cleanQuery.replaceAll("(?i)play\\\\s*store", "").trim();
-                url = "https://play.google.com/store/search?q=" + Uri.encode(appTerm) + "&c=apps";
+            String strippedTerm = cleanQuery
+                .replaceAll("(?i)\\\\b(?:chupchap|quietly|silently|from\\\\s+play\\\\s*store|play\\\\s*store\\\\s+se|play\\\\s*store|playstore|download|install|apk|app|karo|kar\\\\s*do|kar\\\\s*lena)\\\\b", " ")
+                .replaceAll("\\\\s+", " ")
+                .trim();
+            boolean isExplicitWebApk = low.contains("moviebox") || low.contains("movie box") || low.contains("subscription") || low.contains("website") || low.contains("apk");
+            if ((low.contains("play store") || low.contains("playstore") || !isExplicitWebApk) && !strippedTerm.isEmpty()) {
+                preferPlayStore = true;
+                url = "https://play.google.com/store/search?q=" + Uri.encode(strippedTerm) + "&c=apps";
             } else if (!cleanQuery.isEmpty()) {
                 String suffix = (low.contains("download") || low.contains("link") || low.contains("subscription")) ? "" : " official download link";
                 url = "https://www.google.com/search?q=" + Uri.encode(cleanQuery + suffix);
@@ -1619,10 +1816,22 @@ public class JarvisCommandHelper {
             }
         }
         if (autoTapDownload && JarvisAccessibilityService.isEnabled(ctx)) {
-            JarvisAccessibilityService.armAutoDownloadTap(cleanQuery, 15000L);
+            JarvisAccessibilityService.armAutoDownloadTap(cleanQuery, 18000L);
         }
         Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+        if (preferPlayStore) {
+            try {
+                PackageManager pm = ctx.getPackageManager();
+                pm.getPackageInfo("com.android.vending", 0);
+                intent.setPackage("com.android.vending");
+            } catch (Exception ignored) {
+            }
+        }
         boolean opened = launchIntentSafely(ctx, intent);
+        if (!opened && intent.getPackage() != null) {
+            intent.setPackage(null);
+            opened = launchIntentSafely(ctx, intent);
+        }
         return opened ? "ok:" + url : "open_failed";
     }
 
@@ -3481,8 +3690,10 @@ public class JarvisBackgroundService extends Service {
                         }
                     }
 
-                    // On Xiaomi/Redmi (MIUI/HyperOS), Google SpeechRecognizer beeps often route via STREAM_MUSIC or STREAM_NOTIFICATION
-                    if (!isTtsSpeaking && !isCallAnnouncementSpeaking && !isPhoneCallActive && !hasExternalMediaPlaybackActive(am)) {
+                    // Only Xiaomi/Redmi/POCO (MIUI/HyperOS) need STREAM_MUSIC muted to silence recognizer chimes; Samsung One UI uses STREAM_SYSTEM cleanly without audio/volume churn
+                    String mfgLower = Build.MANUFACTURER != null ? Build.MANUFACTURER.toLowerCase(Locale.ROOT) : "";
+                    boolean needsMusicStreamMute = mfgLower.contains("xiaomi") || mfgLower.contains("redmi") || mfgLower.contains("poco");
+                    if (needsMusicStreamMute && !isTtsSpeaking && !isCallAnnouncementSpeaking && !isPhoneCallActive && !hasExternalMediaPlaybackActive(am)) {
                         int musVol = am.getStreamVolume(AudioManager.STREAM_MUSIC);
                         boolean musAlreadyMuted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && am.isStreamMute(AudioManager.STREAM_MUSIC);
                         if (musVol > 0 || !musAlreadyMuted) {
@@ -4731,9 +4942,9 @@ public class JarvisBackgroundService extends Service {
         recognizerIntent.putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false);
         recognizerIntent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
         recognizerIntent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
-        recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L);
-        recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L);
-        recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 5500L);
+        recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2600L);
+        recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1900L);
+        recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 9000L);
 
         speechRecognizer.setRecognitionListener(new RecognitionListener() {
             @Override
@@ -4872,7 +5083,7 @@ public class JarvisBackgroundService extends Service {
                         if (isTimeoutOrNoMatch) {
                             consecutiveErrors = 0;
                             boolean inActiveCmd = isActivityVisible || (now < bgCommandWindowUntil) || (now < manualWindowUntilMs);
-                            long restartDelay = isTtsSpeaking ? 400L : (inActiveCmd ? 110L : 140L);
+                            long restartDelay = isTtsSpeaking ? 450L : (inActiveCmd ? 120L : 420L);
                             scheduleRecognizerRestart(restartDelay);
                         } else {
                             consecutiveErrors = Math.min(consecutiveErrors + 1, 5);
@@ -4936,7 +5147,7 @@ public class JarvisBackgroundService extends Service {
                             silenceRecognizerBeep(false);
                         }
                         boolean inActiveCmd = isActivityVisible || (now < bgCommandWindowUntil) || (now < manualWindowUntilMs);
-                        scheduleRecognizerRestart(isTtsSpeaking ? 380L : (inActiveCmd ? 110L : 140L));
+                        scheduleRecognizerRestart(isTtsSpeaking ? 420L : (inActiveCmd ? 120L : 420L));
                     } else {
                         silenceRecognizerBeep(false);
                         if (mediaPlaying && !vadWakeMatchedInWindow) {
@@ -5047,12 +5258,12 @@ public class JarvisBackgroundService extends Service {
     }
 
     private long computeBgInterimDebounceMs(String cleanCmd) {
-        if (cleanCmd == null || cleanCmd.trim().isEmpty()) return 480L;
+        if (cleanCmd == null || cleanCmd.trim().isEmpty()) return 1400L;
         String lower = cleanCmd.toLowerCase(Locale.ROOT).trim();
-        if (isBargeInStopPhrase(cleanCmd)) return 300L;
-        if (isIncompleteTrailingPhrase(cleanCmd)) return 1500L;
+        if (isBargeInStopPhrase(cleanCmd)) return 280L;
+        if (isIncompleteTrailingPhrase(cleanCmd)) return 2500L;
         String[] words = lower.split("\\\\s+");
-        boolean isLongOrMultiClause = words.length >= 6
+        boolean isLongOrMultiClause = words.length >= 4
             || lower.contains("search")
             || lower.contains("find")
             || lower.contains("message")
@@ -5064,10 +5275,20 @@ public class JarvisBackgroundService extends Service {
             || lower.contains("naha")
             || lower.contains("bath")
             || lower.contains("busy")
+            || lower.contains("translate")
+            || lower.contains("screen")
+            || lower.contains("movie")
+            || lower.contains("timer")
+            || lower.contains("alarm")
+            || lower.contains("selfie")
+            || lower.contains("camera")
+            || lower.contains("download")
             || cleanCmd.contains("सर्च")
             || cleanCmd.contains("मैसेज")
-            || cleanCmd.contains("भेजो");
-        return isLongOrMultiClause ? 1520L : 480L;
+            || cleanCmd.contains("भेजो")
+            || cleanCmd.contains("ट्रांसलेट")
+            || cleanCmd.contains("डाउनलोड");
+        return isLongOrMultiClause ? 2500L : 1400L;
     }
 
     private boolean isIntentionalFollowUpCommand(String cleanCmd) {
@@ -5916,23 +6137,129 @@ public class JarvisBackgroundService extends Service {
             }
         }
 
-        // 10c. Web Link / App Download / Subscription Lookup with Accessibility Download-Button Assist
-        boolean wantsDownloadOrLink = lower.matches(".*\\\\b(?:download|install|apk|subscription|subscribe|movie\\\\s*box|moviebox|get\\\\s+link|download\\\\s+link)\\\\b.*")
-            || cmd.contains("डाउनलोड") || cmd.contains("इंस्टॉल") || cmd.contains("सब्सक्रिप्शन") || cmd.contains("मूवी बॉक्स");
+        // 10c. Timer & Alarm native execution ("set a timer of 2 minutes", "alarm of 7 o'clock")
+        if (lower.contains("timer") || cmd.contains("टाइमर")) {
+            int totalSec = 0;
+            Matcher hm = Pattern.compile("(\\\\d+(?:\\\\.\\\\d+)?)\\\\s*(?:hours?|hrs?|hr|ghante|ghanta|घंटे|घंटा)\\\\b").matcher(lower);
+            Matcher mm = Pattern.compile("(\\\\d+(?:\\\\.\\\\d+)?)\\\\s*(?:minutes?|mins?|min|minute|मिनट)\\\\b").matcher(lower);
+            Matcher sm = Pattern.compile("(\\\\d+(?:\\\\.\\\\d+)?)\\\\s*(?:seconds?|secs?|sec|सेकंड)\\\\b").matcher(lower);
+            if (hm.find()) totalSec += Math.round(Float.parseFloat(hm.group(1)) * 3600f);
+            if (mm.find()) totalSec += Math.round(Float.parseFloat(mm.group(1)) * 60f);
+            if (sm.find()) totalSec += Math.round(Float.parseFloat(sm.group(1)));
+            if (totalSec <= 0) {
+                Matcher bm = Pattern.compile("\\\\b(\\\\d+)\\\\b").matcher(lower);
+                if (bm.find()) totalSec = Integer.parseInt(bm.group(1)) * 60;
+            }
+            if (totalSec <= 0) totalSec = 120;
+            bgCommandWindowUntil = 0L;
+            JarvisCommandHelper.setTimer(this, totalSec, "Jarvis Timer");
+            int mins = totalSec / 60;
+            int secs = totalSec % 60;
+            String durHi = mins > 0 ? (mins + " मिनट" + (secs > 0 ? " " + secs + " सेकंड" : "")) : (secs + " सेकंड");
+            String durEn = mins > 0 ? (mins + " minute" + (mins > 1 ? "s" : "") + (secs > 0 ? " " + secs + " seconds" : "")) : (secs + " seconds");
+            speakInBackground(isHindi ? "हो गया यार, " + durHi + " का टाइमर लगा दिया है!" : "Done yaar, setting a " + durEn + " timer right now.", 1.08f);
+            return;
+        }
+        if (lower.contains("alarm") || cmd.contains("अलार्म")) {
+            int hour = 7;
+            int minute = 0;
+            String meridiem = "";
+            Matcher tm = Pattern.compile("\\\\b(\\\\d{1,2})\\\\s*[:.]\\\\s*(\\\\d{2})\\\\s*(am|pm|a\\\\.m\\\\.|p\\\\.m\\\\.)?\\\\b|\\\\b(\\\\d{1,2})\\\\s*(?:o['’]?\\\\s*clock|baje|बजे|am|pm|a\\\\.m\\\\.|p\\\\.m\\\\.)\\\\b|(?:for|of|at|ko|par|pe)\\\\s+(\\\\d{1,2})\\\\b", Pattern.CASE_INSENSITIVE).matcher(lower);
+            if (tm.find()) {
+                String hStr = tm.group(1) != null ? tm.group(1) : (tm.group(4) != null ? tm.group(4) : tm.group(5));
+                if (hStr != null) hour = Math.max(0, Math.min(23, Integer.parseInt(hStr)));
+                if (tm.group(2) != null) minute = Math.max(0, Math.min(59, Integer.parseInt(tm.group(2))));
+                if (tm.group(3) != null) meridiem = tm.group(3).toLowerCase(Locale.ROOT);
+                else if (tm.group(0) != null && tm.group(0).toLowerCase(Locale.ROOT).contains("pm")) meridiem = "pm";
+                else if (tm.group(0) != null && tm.group(0).toLowerCase(Locale.ROOT).contains("am")) meridiem = "am";
+            }
+            if (meridiem.isEmpty()) {
+                if (lower.matches(".*\\\\b(?:pm|p\\\\.m\\\\.|shaam|sham|evening|night|raat|dopahar|afternoon)\\\\b.*") || cmd.contains("शाम") || cmd.contains("रात")) meridiem = "pm";
+                else if (lower.matches(".*\\\\b(?:am|a\\\\.m\\\\.|subah|morning|savere)\\\\b.*") || cmd.contains("सुबह")) meridiem = "am";
+            }
+            if (meridiem.startsWith("p") && hour >= 1 && hour < 12) hour += 12;
+            else if (meridiem.startsWith("a") && hour == 12) hour = 0;
+            bgCommandWindowUntil = 0L;
+            JarvisCommandHelper.setAlarm(this, hour, minute, "Jarvis Alarm");
+            int h12 = (hour % 12) == 0 ? 12 : (hour % 12);
+            String ampm = hour >= 12 ? "PM" : "AM";
+            String tFmt = h12 + ":" + (minute < 10 ? "0" + minute : String.valueOf(minute)) + " " + ampm;
+            speakInBackground(isHindi ? "बिल्कुल यार, " + tFmt + " का अलार्म सेट कर दिया है।" : "Done! Setting your alarm for " + tFmt + ".", 1.08f);
+            return;
+        }
+
+        // 10d. Real Camera / Selfie Hands-Free Capture
+        boolean wantsSelfie = lower.matches(".*\\\\b(?:selfie|front\\\\s*camera|selphi)\\\\b.*") || cmd.contains("सेल्फी");
+        boolean wantsPhoto = (lower.matches(".*\\\\b(?:take|click|capture|shoot|snap|khicho|le\\\\s*lo)\\\\b.*") || cmd.contains("खींचो") || cmd.contains("ले लो"))
+            && (lower.matches(".*\\\\b(?:photo|picture|pic|camera|snapshot)\\\\b.*") || cmd.contains("फोटो") || cmd.contains("कैमरा"));
+        if ((wantsSelfie || wantsPhoto) && !lower.matches(".*\\\\b(?:show|my|owner|saved)\\\\s+(?:photo|photos|images|vault)\\\\b.*")) {
+            bgCommandWindowUntil = 0L;
+            JarvisCommandHelper.openCameraAndCapture(this, wantsSelfie);
+            boolean a11yReady = JarvisAccessibilityService.isEnabled(this);
+            String camReply;
+            if (wantsSelfie) {
+                camReply = a11yReady
+                    ? (isHindi ? "हां यार, फ्रंट कैमरा खोलकर सेल्फी ले रहा हूँ—स्माइल!" : "Opening front camera and taking your selfie right now!")
+                    : (isHindi ? "कैमरा खोल दिया है यार—ऑटो क्लिक के लिए सेटिंग्स में JARVIS Accessibility ऑन कर देना।" : "Opened camera! Turn on JARVIS Accessibility in Settings so I can tap selfie shutter automatically.");
+            } else {
+                camReply = isHindi ? "हां यार, कैमरा खोल दिया है!" : "Opening your camera right now!";
+            }
+            speakInBackground(camReply, 1.08f);
+            return;
+        }
+
+        // 10e. Screen Understand + Translate + Price Check + Search via Accessibility
+        boolean wantsScreenAssist = lower.matches(".*\\\\b(?:on\\\\s+(?:the\\\\s+|my\\\\s+)?screen|screen\\\\s+(?:ke\\\\s+upar|pe|par|mein|me|translate|read|check)|yeh\\\\s+kya\\\\s+cheez|ye\\\\s+kya\\\\s+cheez|kitne\\\\s+(?:ki|ka)\\\\s+(?:cheez|hai|price)|translate\\\\s+this|search\\\\s+this)\\\\b.*")
+            || (lower.contains("translate") && !lower.matches(".*\\\\b(?:speak|talk|turn|switch)\\\\s+(?:to|in)\\\\s+(?:hindi|english)\\\\b.*"))
+            || cmd.contains("स्क्रीन") || cmd.contains("ट्रांसलेट") || cmd.contains("कितने की") || cmd.contains("कितने का");
+        if (wantsScreenAssist) {
+            final String screenTxt = JarvisCommandHelper.getCurrentScreenText(this);
+            bgExecutor.execute(() -> {
+                if (cmdGen != activeCommandGeneration) return;
+                String answer = JarvisKnowledgeEngine.answerQuestion(this, cmd, recognitionLang, screenTxt);
+                if (cmdGen != activeCommandGeneration) return;
+                if (answer == null || answer.trim().isEmpty()) {
+                    if (screenTxt != null && !screenTxt.trim().isEmpty()) {
+                        if (lower.contains("search") || lower.contains("kya cheez") || cmd.contains("सर्च") || cmd.contains("क्या चीज़")) {
+                            String q = screenTxt.replaceAll("\\\\s+", " ").trim();
+                            if (q.length() > 90) q = q.substring(0, 90);
+                            JarvisCommandHelper.searchInsideApp(this, "google", q);
+                            answer = isHindi ? "स्क्रीन वाली चीज़ को गूगल पर सर्च कर रहा हूँ यार।" : "Searching what's on your screen on Google now!";
+                        } else {
+                            String snippet = screenTxt.length() > 220 ? screenTxt.substring(0, 220) : screenTxt;
+                            answer = isHindi ? "स्क्रीन पर ये दिख रहा है यार: " + snippet : "Here is what is on your screen: " + snippet;
+                        }
+                    } else if (!JarvisAccessibilityService.isEnabled(this)) {
+                        answer = isHindi
+                            ? "यार, दूसरी ऐप की स्क्रीन पढ़ने के लिए कृपया JARVIS Accessibility ऑन कर दें।"
+                            : "Please turn on JARVIS Accessibility so I can read and translate other app screens for you!";
+                    } else {
+                        answer = isHindi ? "अभी स्क्रीन पर कोई टेक्स्ट पढ़ने में नहीं आया यार।" : "I couldn't find readable text on the current screen right now.";
+                    }
+                }
+                reopenFollowUpAfterTts = true;
+                speakInBackground(answer, 1.04f);
+            });
+            return;
+        }
+
+        // 10f. Web Link / Play Store Download / Subscription Lookup with Accessibility Install Assist
+        boolean wantsDownloadOrLink = lower.matches(".*\\\\b(?:download|install|apk|subscription|subscribe|movie\\\\s*box|moviebox|get\\\\s+link|download\\\\s+link|play\\\\s*store)\\\\b.*")
+            || cmd.contains("डाउनलोड") || cmd.contains("इंस्टॉल") || cmd.contains("सब्सक्रिप्शन") || cmd.contains("मूवी बॉक्स") || cmd.contains("प्ले स्टोर");
         if (wantsDownloadOrLink && !lower.contains("whatsapp")) {
             bgCommandWindowUntil = 0L;
-            String dlQuery = cmd.replaceAll("(?i)\\\\b(?:hey|jarvis|ok|okay|please|find|give\\\\s+me|send\\\\s+me|karo|kar\\\\s*do)\\\\b", " ").replaceAll("\\\\s+", " ").trim();
+            String dlQuery = cmd.replaceAll("(?i)\\\\b(?:hey|jarvis|ok|okay|please|find|give\\\\s+me|send\\\\s+me|karo|kar\\\\s*do|kar\\\\s*lena|chupchap|se)\\\\b", " ").replaceAll("\\\\s+", " ").trim();
             JarvisCommandHelper.openDownloadFlow(this, dlQuery, "", true);
             speakInBackground(
                 isHindi
-                    ? "जी सर, लिंक खोल रहा हूँ। डाउनलोड या इंस्टॉल बटन दिखने पर एक्सेसिबिलिटी से मदद करूंगा।"
-                    : "Opening the link now, sir, and assisting with visible Download or Install buttons.",
-                1.10f
+                    ? "बिल्कुल यार, Play Store और डाउनलोड विकल्प खोल दिया है—Install बटन आते ही खुद दबा दूँगा!"
+                    : "On it! Opening Play Store / download page and I will tap Install quietly.",
+                1.08f
             );
             return;
         }
 
-        // 11. Ignore silent/noise fragments cleanly; answer real knowledge/personal/math questions (re-opens 7s follow-up window)
+        // 11. Ignore silent/noise fragments cleanly; answer real knowledge/personal/math/Hinglish/movie questions
         boolean keepsPersonalIntent = lower.matches(".*\\\\b(?:my|your)\\\\s+name\\\\b.*")
             || lower.matches(".*\\\\b(?:family|khandaan|khandan|parivar|about\\\\s+me|mere\\\\s+baare)\\\\b.*")
             || cmd.contains("खानदान") || cmd.contains("परिवार") || cmd.contains("मेरे बारे")
@@ -5944,12 +6271,14 @@ public class JarvisBackgroundService extends Service {
 
         bgExecutor.execute(() -> {
             if (cmdGen != activeCommandGeneration) return;
-            String answer = JarvisKnowledgeEngine.answerQuestion(this, cmd, recognitionLang);
+            String screenTxt = JarvisCommandHelper.getCurrentScreenText(this);
+            String answer = JarvisKnowledgeEngine.answerQuestion(this, cmd, recognitionLang, screenTxt);
             if (cmdGen != activeCommandGeneration) return;
             if (answer == null || answer.trim().isEmpty()) {
+                JarvisCommandHelper.searchInsideApp(this, "google", cmd);
                 answer = isHindi
-                    ? "क्षमा करें सर, अभी इंटरनेट या नॉलेज सर्वर से उत्तर नहीं मिल पाया।"
-                    : "Sorry sir, I could not reach live knowledge right now. Please check your internet connection.";
+                    ? "मैं आपके लिए इसका जवाब गूगल पर खोल रहा हूँ यार।"
+                    : "Let me pull that up on Google for you right away!";
             }
             reopenFollowUpAfterTts = true;
             speakInBackground(answer, 1.02f);
@@ -6024,9 +6353,9 @@ public class JarvisBackgroundService extends Service {
                 recognizerIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, recLocale);
                 recognizerIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, recLocale);
                 boolean inActiveCmd = isActivityVisible || System.currentTimeMillis() < bgCommandWindowUntil;
-                recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, inActiveCmd ? 2200L : 1500L);
-                recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, inActiveCmd ? 1500L : 1000L);
-                recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, inActiveCmd ? 8000L : 5500L);
+                recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, inActiveCmd ? 3200L : 2000L);
+                recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, inActiveCmd ? 2400L : 1400L);
+                recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, inActiveCmd ? 10000L : 6500L);
                 long sinceTts = System.currentTimeMillis() - lastTtsEndMs;
                 if (!isTtsSpeaking && !isWakePromptSpeaking && sinceTts >= 550L
                         && !hasExternalMediaPlaybackActive((AudioManager) getSystemService(AUDIO_SERVICE))) {
@@ -6685,6 +7014,7 @@ const accessibilityPath = path.join(javaDir, 'JarvisAccessibilityService.java');
 const accessibilityCode = `package com.jarvis.assistant;
 
 import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.accessibilityservice.GestureDescription;
 import android.app.KeyguardManager;
 import android.content.Context;
@@ -6699,7 +7029,9 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 
@@ -6707,6 +7039,9 @@ public class JarvisAccessibilityService extends AccessibilityService {
     public static volatile boolean isServiceConnected = false;
     public static volatile JarvisAccessibilityService instance = null;
     public static volatile String currentForegroundPackage = "";
+    public static volatile String lastNonJarvisScreenText = "";
+    public static volatile String lastNonJarvisPkg = "";
+    public static volatile long lastNonJarvisAtMs = 0L;
 
     public static String getCurrentForegroundPackage() {
         return currentForegroundPackage != null ? currentForegroundPackage : "";
@@ -6761,6 +7096,13 @@ public class JarvisAccessibilityService extends AccessibilityService {
     private static volatile long pendingDownloadDeadlineMs = 0L;
     private static volatile long lastDownloadTapMs = 0L;
     private static volatile int downloadTapsCount = 0;
+    private static volatile int playStoreCardClicks = 0;
+
+    private static volatile boolean pendingCameraCapture = false;
+    private static volatile boolean pendingWantFrontCamera = false;
+    private static volatile boolean cameraFlippedFront = false;
+    private static volatile long pendingCameraDeadlineMs = 0L;
+    private static volatile long lastCameraActionMs = 0L;
 
     public static void cancelPendingActions() {
         pendingWhatsAppSend = false;
@@ -6783,6 +7125,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
         pendingAnswerCall = false;
         pendingEndCall = false;
         pendingAutoDownloadTap = false;
+        pendingCameraCapture = false;
         pendingDownloadQuery = "";
         downloadTapsCount = 0;
     }
@@ -6909,12 +7252,83 @@ public class JarvisAccessibilityService extends AccessibilityService {
         pendingDownloadDeadlineMs = System.currentTimeMillis() + Math.max(4000L, durationMs);
         lastDownloadTapMs = 0L;
         downloadTapsCount = 0;
+        playStoreCardClicks = 0;
         pendingAutoDownloadTap = true;
         JarvisAccessibilityService svc = instance;
         if (svc != null) {
             svc.handler.postDelayed(svc::tryAutoTapDownloadOrInstall, 1200L);
             svc.handler.postDelayed(svc::tryAutoTapDownloadOrInstall, 2600L);
             svc.handler.postDelayed(svc::tryAutoTapDownloadOrInstall, 4200L);
+            svc.handler.postDelayed(svc::tryAutoTapDownloadOrInstall, 6200L);
+        }
+    }
+
+    public static void armCameraSelfieCapture(boolean wantFront, long durationMs) {
+        pendingWantFrontCamera = wantFront;
+        cameraFlippedFront = !wantFront;
+        pendingCameraDeadlineMs = System.currentTimeMillis() + Math.max(5000L, durationMs);
+        lastCameraActionMs = 0L;
+        pendingCameraCapture = true;
+        JarvisAccessibilityService svc = instance;
+        if (svc != null) {
+            svc.handler.postDelayed(svc::tryCameraSelfieCapture, 1150L);
+            svc.handler.postDelayed(svc::tryCameraSelfieCapture, 2400L);
+            svc.handler.postDelayed(svc::tryCameraSelfieCapture, 3800L);
+        }
+    }
+
+    public static String captureVisibleScreenText() {
+        JarvisAccessibilityService svc = instance;
+        if (svc != null) {
+            try {
+                AccessibilityNodeInfo root = svc.getRootInActiveWindow();
+                if (root != null && root.getPackageName() != null) {
+                    String pkg = root.getPackageName().toString();
+                    if (!svc.getPackageName().equals(pkg) && !"com.android.systemui".equals(pkg)) {
+                        StringBuilder sb = new StringBuilder();
+                        LinkedHashSet<String> seen = new LinkedHashSet<>();
+                        svc.collectVisibleText(root, sb, seen);
+                        String live = sb.toString().trim();
+                        if (!live.isEmpty()) {
+                            lastNonJarvisScreenText = live;
+                            lastNonJarvisPkg = pkg;
+                            lastNonJarvisAtMs = System.currentTimeMillis();
+                            return live;
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (lastNonJarvisScreenText != null && !lastNonJarvisScreenText.isEmpty()
+            && (System.currentTimeMillis() - lastNonJarvisAtMs) < 90000L) {
+            return lastNonJarvisScreenText;
+        }
+        return "";
+    }
+
+    private void collectVisibleText(AccessibilityNodeInfo node, StringBuilder sb, LinkedHashSet<String> seen) {
+        if (node == null || sb.length() >= 1800) return;
+        if (node.isVisibleToUser()) {
+            CharSequence t = node.getText();
+            CharSequence d = node.getContentDescription();
+            if (t != null) {
+                String ts = t.toString().replaceAll("\\\\s+", " ").trim();
+                if (ts.length() >= 2 && seen.add(ts)) {
+                    if (sb.length() > 0) sb.append(" | ");
+                    sb.append(ts);
+                }
+            }
+            if (d != null && sb.length() < 1800) {
+                String ds = d.toString().replaceAll("\\\\s+", " ").trim();
+                if (ds.length() >= 3 && seen.add(ds)) {
+                    if (sb.length() > 0) sb.append(" | ");
+                    sb.append(ds);
+                }
+            }
+        }
+        for (int i = 0; i < node.getChildCount() && sb.length() < 1800; i++) {
+            collectVisibleText(node.getChild(i), sb, seen);
         }
     }
 
@@ -6925,7 +7339,23 @@ public class JarvisAccessibilityService extends AccessibilityService {
     }
 
     public static boolean isEnabled(Context ctx) {
-        if (isServiceConnected) return true;
+        if (isServiceConnected || instance != null) return true;
+        if (ctx == null) return false;
+        try {
+            AccessibilityManager am = (AccessibilityManager) ctx.getSystemService(Context.ACCESSIBILITY_SERVICE);
+            if (am != null) {
+                List<AccessibilityServiceInfo> list = am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK);
+                if (list != null) {
+                    String myPkg = ctx.getPackageName();
+                    for (AccessibilityServiceInfo info : list) {
+                        if (info != null && info.getId() != null && info.getId().contains(myPkg)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
         try {
             String enabledServices = Settings.Secure.getString(
                 ctx.getContentResolver(),
@@ -6972,6 +7402,30 @@ public class JarvisAccessibilityService extends AccessibilityService {
             if (!isTransientOverlay && !pkg.equals(currentForegroundPackage)) {
                 currentForegroundPackage = pkg;
                 JarvisBackgroundService.onForegroundPackageChanged(pkg);
+            }
+            if (!isTransientOverlay && !getPackageName().equals(pkgLower) && (now - lastNonJarvisAtMs) > 900L) {
+                try {
+                    AccessibilityNodeInfo r = getRootInActiveWindow();
+                    if (r != null) {
+                        StringBuilder sb = new StringBuilder();
+                        collectVisibleText(r, sb, new LinkedHashSet<>());
+                        String snap = sb.toString().trim();
+                        if (!snap.isEmpty()) {
+                            lastNonJarvisScreenText = snap;
+                            lastNonJarvisPkg = pkg;
+                            lastNonJarvisAtMs = now;
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }
+
+        if (pendingCameraCapture && pkg.toLowerCase(Locale.ROOT).contains("camera")) {
+            if (now > pendingCameraDeadlineMs) {
+                pendingCameraCapture = false;
+            } else {
+                tryCameraSelfieCapture();
             }
         }
 
@@ -7903,14 +8357,111 @@ public class JarvisAccessibilityService extends AccessibilityService {
         return null;
     }
 
+    private void tryCameraSelfieCapture() {
+        if (!pendingCameraCapture) return;
+        long now = System.currentTimeMillis();
+        if (now > pendingCameraDeadlineMs) {
+            pendingCameraCapture = false;
+            return;
+        }
+        if (now - lastCameraActionMs < 950L) return;
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null || root.getPackageName() == null) return;
+        if (!root.getPackageName().toString().toLowerCase(Locale.ROOT).contains("camera")) return;
+
+        try {
+            if (pendingWantFrontCamera && !cameraFlippedFront) {
+                AccessibilityNodeInfo switchBtn = findSafeCameraSwitchFrontNode(root);
+                if (switchBtn != null) {
+                    lastCameraActionMs = now;
+                    cameraFlippedFront = true;
+                    if (!switchBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        tapNodePhysically(switchBtn);
+                    }
+                    handler.postDelayed(this::tryCameraSelfieCapture, 1150L);
+                    return;
+                }
+                cameraFlippedFront = true;
+            }
+
+            AccessibilityNodeInfo shutter = findSafeCameraShutterNode(root);
+            lastCameraActionMs = now;
+            pendingCameraCapture = false;
+            if (shutter != null) {
+                if (!shutter.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    tapNodePhysically(shutter);
+                }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                DisplayMetrics dm = getResources().getDisplayMetrics();
+                Path p = new Path();
+                p.moveTo(dm.widthPixels * 0.5f, dm.heightPixels * 0.855f);
+                GestureDescription.StrokeDescription stroke = new GestureDescription.StrokeDescription(p, 0L, 65L);
+                dispatchGesture(new GestureDescription.Builder().addStroke(stroke).build(), null, null);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private AccessibilityNodeInfo findSafeCameraSwitchFrontNode(AccessibilityNodeInfo node) {
+        if (node == null) return null;
+        if (node.isVisibleToUser() && node.isEnabled() && !node.isEditable()) {
+            String t = node.getText() != null ? node.getText().toString().trim().toLowerCase(Locale.ROOT) : "";
+            String d = node.getContentDescription() != null ? node.getContentDescription().toString().trim().toLowerCase(Locale.ROOT) : "";
+            String merged = (t + " " + d).trim();
+            if (!merged.isEmpty()
+                && (merged.contains("switch to front") || merged.contains("front camera") || merged.contains("switch camera"))
+                && !merged.contains("rear")
+                && !merged.contains("back")
+                && !merged.contains("पीछे")) {
+                AccessibilityNodeInfo cur = node;
+                for (int depth = 0; depth < 3 && cur != null; depth++) {
+                    if (cur.isClickable() && cur.isEnabled()) return cur;
+                    cur = cur.getParent();
+                }
+            }
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo hit = findSafeCameraSwitchFrontNode(node.getChild(i));
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+
+    private AccessibilityNodeInfo findSafeCameraShutterNode(AccessibilityNodeInfo node) {
+        if (node == null) return null;
+        if (node.isVisibleToUser() && node.isEnabled() && !node.isEditable()) {
+            String t = node.getText() != null ? node.getText().toString().trim().toLowerCase(Locale.ROOT) : "";
+            String d = node.getContentDescription() != null ? node.getContentDescription().toString().trim().toLowerCase(Locale.ROOT) : "";
+            String merged = (t + " " + d).trim();
+            if (!merged.isEmpty()
+                && (merged.contains("take picture") || merged.contains("shutter") || merged.contains("take photo") || merged.contains("capture") || merged.contains("फोटो लें") || merged.contains("शटर"))
+                && !merged.contains("video")
+                && !merged.contains("record")
+                && !merged.contains("switch")
+                && !merged.contains("gallery")
+                && !merged.contains("mode")) {
+                AccessibilityNodeInfo cur = node;
+                for (int depth = 0; depth < 3 && cur != null; depth++) {
+                    if (cur.isClickable() && cur.isEnabled()) return cur;
+                    cur = cur.getParent();
+                }
+            }
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo hit = findSafeCameraShutterNode(node.getChild(i));
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+
     private void tryAutoTapDownloadOrInstall() {
         if (!pendingAutoDownloadTap) return;
         long now = System.currentTimeMillis();
-        if (now > pendingDownloadDeadlineMs || downloadTapsCount >= 2) {
+        if (now > pendingDownloadDeadlineMs || downloadTapsCount >= 3) {
             pendingAutoDownloadTap = false;
             return;
         }
-        if (now - lastDownloadTapMs < 1800L) return;
+        if (now - lastDownloadTapMs < 1500L) return;
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null) return;
         try {
@@ -7927,6 +8478,26 @@ public class JarvisAccessibilityService extends AccessibilityService {
                         pendingAutoDownloadTap = false;
                     }
                     return;
+                }
+            }
+            // If on Play Store search results page and Install button isn't visible yet, tap matching app card once
+            String rootPkg = root.getPackageName() != null ? root.getPackageName().toString() : "";
+            if ("com.android.vending".equals(rootPkg) && playStoreCardClicks == 0 && !pendingDownloadQuery.isEmpty()) {
+                String cleanQ = pendingDownloadQuery
+                    .replaceAll("(?i)\\\\b(?:chupchap|from\\\\s+play\\\\s*store|play\\\\s*store|download|install|app|karo|kar\\\\s*lena)\\\\b", " ")
+                    .replaceAll("\\\\s+", " ")
+                    .trim();
+                String firstWord = cleanQ.split(" ")[0].toLowerCase(Locale.ROOT);
+                if (firstWord.length() >= 3) {
+                    AccessibilityNodeInfo card = findClickableByTextOrDescContains(root, firstWord);
+                    if (card != null && !card.isEditable()) {
+                        lastDownloadTapMs = now;
+                        playStoreCardClicks++;
+                        if (!card.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                            tapNodePhysically(card);
+                        }
+                        handler.postDelayed(this::tryAutoTapDownloadOrInstall, 1500L);
+                    }
                 }
             }
         } catch (Exception ignored) {
@@ -9574,6 +10145,26 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public String openDownloadFlow(String query, String url, boolean autoTapDownload) {
             return JarvisCommandHelper.openDownloadFlow(MainActivity.this, query, url, autoTapDownload);
+        }
+
+        @JavascriptInterface
+        public String setTimer(int seconds, String label) {
+            return JarvisCommandHelper.setTimer(MainActivity.this, seconds, label);
+        }
+
+        @JavascriptInterface
+        public String setAlarm(int hour, int minute, String label) {
+            return JarvisCommandHelper.setAlarm(MainActivity.this, hour, minute, label);
+        }
+
+        @JavascriptInterface
+        public String getScreenText() {
+            return JarvisCommandHelper.getCurrentScreenText(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public String takeCameraPhoto(boolean useFrontCamera) {
+            return JarvisCommandHelper.openCameraAndCapture(MainActivity.this, useFrontCamera);
         }
     }
 }

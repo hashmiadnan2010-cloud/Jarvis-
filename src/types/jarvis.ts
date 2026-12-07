@@ -27,6 +27,9 @@ export type IntentType =
   | 'SAVE_PROFILE_DATA'
   | 'SHOW_OWNER_PHOTOS'
   | 'WEB_LINK_DOWNLOAD'
+  | 'SET_ALARM_TIMER'
+  | 'SCREEN_ASSIST'
+  | 'CAMERA_CAPTURE'
   | 'GENERAL_CONVERSATION';
 
 export interface OwnerPhoto {
@@ -141,6 +144,13 @@ export interface CommandLog {
     profileValue?: string;
     downloadUrl?: string;
     autoTapDownload?: boolean;
+    timerSeconds?: number;
+    alarmHour?: number;
+    alarmMinute?: number;
+    alarmLabel?: string;
+    screenAction?: 'translate' | 'price' | 'search' | 'read' | 'summarize';
+    screenText?: string;
+    useFrontCamera?: boolean;
   };
   quickFollowUps?: string[];
 }

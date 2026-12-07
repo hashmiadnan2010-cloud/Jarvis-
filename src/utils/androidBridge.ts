@@ -46,6 +46,10 @@ interface JarvisAndroidInterface {
   getOwnerProfileJson?: () => string;
   performUiControl?: (action: string, target: string, inputText: string) => string;
   openDownloadFlow?: (query: string, url: string, autoTapDownload: boolean) => string;
+  setTimer?: (seconds: number, label: string) => string;
+  setAlarm?: (hour: number, minute: number, label: string) => string;
+  getScreenText?: () => string;
+  takeCameraPhoto?: (useFrontCamera: boolean) => string;
   openDefaultAssistantSettings?: () => boolean;
   setTtsSpeakingState?: (speaking: boolean) => void;
   consumePendingWakeCommand?: () => string;
@@ -701,9 +705,15 @@ export function executeNativeUiControl(action: string, target: string = '', inpu
 export function openWebDownloadAutomation(query: string, explicitUrl: string = '', autoTapDownload: boolean = true): string {
   if (typeof window === 'undefined') return 'web_simulated';
   const cleanQ = String(query || '').trim();
+  const isPlayStoreRequest = /\bplay\s*store\b/i.test(cleanQ) || /\b(?:app|apk|download|install)\b/i.test(cleanQ) && !/\bmovie\s*box\b/i.test(cleanQ);
+  const appSearchTerm = cleanQ.replace(/\b(?:play\s*store|se|from|download|install|karo|kar\s*do|app|chupchap|silently)\b/gi, ' ').replace(/\s+/g, ' ').trim();
   const resolvedUrl =
     explicitUrl ||
-    (cleanQ ? `https://www.google.com/search?q=${encodeURIComponent(`${cleanQ} official download`)}` : 'https://www.google.com');
+    (isPlayStoreRequest && appSearchTerm
+      ? `https://play.google.com/store/search?q=${encodeURIComponent(appSearchTerm)}&c=apps`
+      : cleanQ
+      ? `https://www.google.com/search?q=${encodeURIComponent(`${cleanQ} official download`)}`
+      : 'https://www.google.com');
   if (window.JarvisAndroid?.openDownloadFlow) {
     try {
       return String(window.JarvisAndroid.openDownloadFlow(cleanQ, resolvedUrl, Boolean(autoTapDownload)) || 'ok');
@@ -713,6 +723,57 @@ export function openWebDownloadAutomation(query: string, explicitUrl: string = '
   }
   openExternalWebOrApp(resolvedUrl);
   return 'web_opened';
+}
+
+export function setNativeTimer(seconds: number, label: string = 'JARVIS Timer'): string {
+  if (typeof window === 'undefined') return 'web_simulated';
+  const sec = Math.max(1, Math.round(seconds || 60));
+  if (window.JarvisAndroid?.setTimer) {
+    try {
+      return String(window.JarvisAndroid.setTimer(sec, label || 'JARVIS Timer') || 'ok');
+    } catch {
+      return 'error';
+    }
+  }
+  return 'web_simulated';
+}
+
+export function setNativeAlarm(hour: number, minute: number, label: string = 'JARVIS Alarm'): string {
+  if (typeof window === 'undefined') return 'web_simulated';
+  const h = Math.max(0, Math.min(23, Math.round(hour)));
+  const m = Math.max(0, Math.min(59, Math.round(minute)));
+  if (window.JarvisAndroid?.setAlarm) {
+    try {
+      return String(window.JarvisAndroid.setAlarm(h, m, label || 'JARVIS Alarm') || 'ok');
+    } catch {
+      return 'error';
+    }
+  }
+  return 'web_simulated';
+}
+
+export function readCurrentScreenText(): string {
+  if (typeof window === 'undefined') return '';
+  if (window.JarvisAndroid?.getScreenText) {
+    try {
+      return String(window.JarvisAndroid.getScreenText() || '').trim();
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+export function captureCameraPhotoNative(useFrontCamera: boolean = true): string {
+  if (typeof window === 'undefined') return 'web_simulated';
+  if (window.JarvisAndroid?.takeCameraPhoto) {
+    try {
+      return String(window.JarvisAndroid.takeCameraPhoto(Boolean(useFrontCamera)) || 'ok');
+    } catch {
+      return 'error';
+    }
+  }
+  return 'web_simulated';
 }
 
 export function consumeNativePendingWakeCommand(): string {

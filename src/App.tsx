@@ -49,6 +49,7 @@ import {
   AndroidBackgroundStatus,
   answerIncomingPhoneCall,
   cancelAllNativeTasks,
+  captureCameraPhotoNative,
   consumeNativePendingWakeCommand,
   controlNativeMusicPlayback,
   controlPhoneSetting,
@@ -67,6 +68,7 @@ import {
   openAnyPhoneApp,
   openExternalWebOrApp,
   openWebDownloadAutomation,
+  readCurrentScreenText,
   refreshWebBatteryTelemetry,
   requestAccessibilityAutoSendPermission,
   requestOverlayDisplayPermission,
@@ -76,6 +78,8 @@ import {
   setBusyCallAutoMode,
   setDeviceHardwareBrightness,
   setDeviceHardwareVolume,
+  setNativeAlarm,
+  setNativeTimer,
   setPhoneRingerMode,
   syncAssistantNativeConfig,
   syncOwnerProfileToNative,
@@ -843,8 +847,12 @@ export default function App() {
       if (resolvedId === 'terminal') {
         setActiveTab('terminal');
       } else if (resolvedId === 'camera') {
-        setActiveOverlayApp('camera');
-        startCamera();
+        if (isAndroidNativeApp()) {
+          captureCameraPhotoNative(false);
+        } else {
+          setActiveOverlayApp('camera');
+          startCamera();
+        }
       } else if (resolvedId === 'calculator') {
         setActiveOverlayApp('calculator');
       } else if (resolvedId === 'settings') {
@@ -1034,7 +1042,7 @@ export default function App() {
       const failsafeUnlock = window.setTimeout(() => {
         isProcessingRef.current = false;
         setIsProcessing(false);
-      }, 6500);
+      }, 9500);
 
       try {
         const recentHistory = commandLogsRef.current
@@ -1050,6 +1058,7 @@ export default function App() {
         const activeLangCode = voiceSettings.languageCode || 'en-US';
         const liveDeviceContext = getLiveDeviceContext();
         const latestOwnerProfile = getStoredOwnerProfile();
+        const currentScreenText = isAndroidNativeApp() ? readCurrentScreenText() : '';
 
         const localCandidate = parseCommandLocallyClient(
           commandText,
@@ -1069,9 +1078,9 @@ export default function App() {
           latestOwnerProfile
         );
         if (isHighConfidenceFastAction(commandText, localCandidate)) {
-          // Execute clear phone/device/clock/language actions instantaneously (0ms network wait)
+          // Execute clear phone/device/clock/language/timer/camera actions instantaneously (0ms network wait)
           data = localCandidate;
-        } else if (instantFact?.answer) {
+        } else if (instantFact?.answer && localCandidate.intent !== 'SCREEN_ASSIST') {
           data = {
             intent: 'GENERAL_CONVERSATION',
             englishActionSummary: instantFact.answer,
@@ -1081,15 +1090,18 @@ export default function App() {
             quickFollowUps: ['What time is it?', 'Play song', 'Call Mom'],
           };
         } else {
-          // Race server API (strict 500ms on APK) + local live knowledge in parallel for fast, accurate answers
+          // Give Gemini full room to respond with human-like Hinglish/English intelligence & screen reading
           const candidateBases = getJarvisApiBaseUrls();
-          const fetchTimeoutMs = isAndroidNativeApp() ? 500 : 4000;
-          const livePromise = resolveLiveKnowledgeAnswer(
-            commandText,
-            activeLangCode,
-            liveDeviceContext.userName,
-            latestOwnerProfile
-          );
+          const fetchTimeoutMs = isAndroidNativeApp() ? 5500 : 5000;
+          const livePromise =
+            localCandidate.intent === 'SCREEN_ASSIST'
+              ? Promise.resolve(null)
+              : resolveLiveKnowledgeAnswer(
+                  commandText,
+                  activeLangCode,
+                  liveDeviceContext.userName,
+                  latestOwnerProfile
+                );
           const apiPromise = (async () => {
             for (const apiBase of candidateBases) {
               const controller = new AbortController();
@@ -1110,6 +1122,7 @@ export default function App() {
                       memoryUsage: liveDeviceContext.memoryUsagePercent ?? systemState.memoryUsage,
                     },
                     deviceContext: liveDeviceContext,
+                    screenContextText: currentScreenText,
                     ownerProfile: {
                       ...latestOwnerProfile,
                       photos: latestOwnerProfile.photos.map((p) => ({ id: p.id, label: p.label, addedAt: p.addedAt })),
@@ -1521,6 +1534,36 @@ export default function App() {
           setOwnerProfile(getStoredOwnerProfile());
           setIsPhotoVaultOpen(true);
           setHudStatus('Owner Photo Vault Opened');
+        } else if (intent === 'SET_ALARM_TIMER') {
+          jarvisSpeech.closeCommandWindow();
+          if (typeof actionPayload.timerSeconds === 'number' && actionPayload.timerSeconds > 0) {
+            setNativeTimer(actionPayload.timerSeconds, String(actionPayload.alarmLabel || 'Jarvis Timer'));
+            setHudStatus(`Timer Set (${actionPayload.timerSeconds}s)`);
+          } else {
+            const hr = typeof actionPayload.alarmHour === 'number' ? actionPayload.alarmHour : 7;
+            const min = typeof actionPayload.alarmMinute === 'number' ? actionPayload.alarmMinute : 0;
+            setNativeAlarm(hr, min, String(actionPayload.alarmLabel || 'Jarvis Alarm'));
+            setHudStatus(`Alarm Set (${String(hr).padStart(2, '0')}:${String(min).padStart(2, '0')})`);
+          }
+        } else if (intent === 'CAMERA_CAPTURE') {
+          jarvisSpeech.closeCommandWindow();
+          const wantFront = Boolean(actionPayload.useFrontCamera);
+          if (isAndroidNativeApp()) {
+            captureCameraPhotoNative(wantFront);
+          } else {
+            setActiveOverlayApp('camera');
+            startCamera();
+          }
+          setHudStatus(wantFront ? 'Opening Front Camera (Selfie)' : 'Opening Camera');
+        } else if (intent === 'SCREEN_ASSIST') {
+          const sAct = actionPayload.screenAction || 'read';
+          const q = String(actionPayload.searchQuery || '').trim();
+          if (sAct === 'search' && q) {
+            searchInsidePhoneApp('google', q);
+            setHudStatus(`Searching Screen Context: ${q}`);
+          } else {
+            setHudStatus('Screen Analysis Complete');
+          }
         } else if (intent === 'UI_CONTROL') {
           jarvisSpeech.closeCommandWindow();
           const uiRes = executeNativeUiControl(

@@ -719,21 +719,96 @@ function parseCommandLocally(
   ) {
     const wantsDl =
       (/\b(?:download|install|subscription|apk|link)\b/i.test(lower) || /डाउनलोड|इंस्टॉल|सब्सक्रिप्शन|लिंक/.test(command)) &&
-      (/\b(?:chahiye|need|want|get|give|find|search|open|karo|kar\s*do|de\s*do|do|la\s*do|movie\s*box|moviebox)\b/i.test(lower) ||
-        /चाहिए|दो|दिलाओ|करो|खोजो|लाओ/.test(command));
+      (/\b(?:chahiye|need|want|get|give|find|search|open|karo|kar\s*do|kar\s*lena|de\s*do|do|la\s*do|play\s*store|movie\s*box|moviebox|app|game|from)\b/i.test(lower) ||
+        /चाहिए|दो|दिलाओ|करो|कर\s*लेना|खोजो|लाओ|प्ले\s*स्टोर/.test(command));
     const wantsMovieBox = /\bmovie\s*box\b/i.test(lower) || /मूवी\s*बॉक्स/.test(command);
     if (wantsDl || wantsMovieBox) {
       const urlMatch = command.match(/https?:\/\/[^\s]+/i);
       const q = command
         .replace(/^(?:hey|hay|he|ok|okay|hi|hello|please|are|arey|yaar|mujhe|mere\s*ko|i\s+want|i\s+need|give\s+me|find\s+me|search\s+for|get\s+me)[,\s]+/gi, '')
         .replace(/^(?:jarvis|जार्विस)[,\s:-]*/i, '')
-        .replace(/\b(?:kahin\s+se\s+bhi|kahan\s+se\s+bhi|anywhere|from\s+anywhere|please|link\s+de\s*do|link\s+do|ka\s+subscription|subscription|ka\s+link|chahiye|download\s+karo|download\s+kar\s*do|install\s+karo|tap\s+download|click\s+download)\b/gi, ' ')
-        .replace(/कहीं\s*से\s*भी|मुझे|मेरे\s*को|का\s*सब्सक्रिप्शन|सब्सक्रिप्शन|का\s*लिंक|लिंक|चाहिए|डाउनलोड\s*करो|डाउनलोड|इंस्टॉल\s*करो|दो|दिलाओ|करो/g, ' ')
+        .replace(/\b(?:chupchap|quietly|silently|from\s+play\s*store|play\s*store\s+se|play\s*store|kahin\s+se\s+bhi|kahan\s+se\s+bhi|kuch\s+se\s+bhi|anywhere|from\s+anywhere|please|link\s+de\s*do|link\s+do|ka\s+subscription|subscription|ka\s+link|chahiye|download\s+kar\s*lena|download\s+karo|download\s+kar\s*do|install\s+kar\s*lena|install\s+karo|install\s+kar\s*do|tap\s+download|click\s+download|download|install)\b/gi, ' ')
+        .replace(/चुपचाप|प्ले\s*स्टोर\s*से|कहीं\s*से\s*भी|मुझे|मेरे\s*को|का\s*सब्सक्रिप्शन|सब्सक्रिप्शन|का\s*लिंक|लिंक|चाहिए|डाउनलोड\s*कर\s*लेना|डाउनलोड\s*करो|डाउनलोड|इंस्टॉल\s*करो|इंस्टॉल|दो|दिलाओ|करो/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
       if (q.length >= 2) {
         webDownload = { searchQuery: q, downloadUrl: urlMatch ? urlMatch[0] : undefined, autoTapDownload: true };
       }
+    }
+  }
+
+  let alarmTimerServer: { timerSeconds?: number; alarmHour?: number; alarmMinute?: number; alarmLabel: string } | null = null;
+  if (/\btimer\b/i.test(lower) || /टाइमर/.test(command)) {
+    let totalSeconds = 0;
+    const hrM = lower.match(/(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|hr|ghante|ghanta|घंटे|घंटा)\b/);
+    const minM = lower.match(/(\d+(?:\.\d+)?)\s*(?:minutes?|mins?|min|minute|मिनट)\b/);
+    const secM = lower.match(/(\d+(?:\.\d+)?)\s*(?:seconds?|secs?|sec|सेकंड)\b/);
+    if (hrM) totalSeconds += Math.round(parseFloat(hrM[1]) * 3600);
+    if (minM) totalSeconds += Math.round(parseFloat(minM[1]) * 60);
+    if (secM) totalSeconds += Math.round(parseFloat(secM[1]));
+    if (totalSeconds <= 0) {
+      const bareNum = lower.match(/\b(\d+)\b/);
+      if (bareNum) totalSeconds = parseInt(bareNum[1], 10) * 60;
+    }
+    if (totalSeconds <= 0) totalSeconds = 120;
+    alarmTimerServer = { timerSeconds: totalSeconds, alarmLabel: 'Jarvis Timer' };
+  } else if (/\balarm\b/i.test(lower) || /अलार्म/.test(command)) {
+    const timeM =
+      lower.match(/\b(\d{1,2})\s*[:.]\s*(\d{2})\s*(am|pm|a\.m\.|p\.m\.)?\b/i) ||
+      lower.match(/\b(\d{1,2})\s*(?:o['’]?\s*clock|baje|बजे|am|pm|a\.m\.|p\.m\.)\b/i) ||
+      lower.match(/(?:for|of|at|ko|par|pe)\s+(\d{1,2})\b/i);
+    let hour = 7;
+    let minute = 0;
+    let meridiem = '';
+    if (timeM) {
+      hour = Math.min(23, Math.max(0, parseInt(timeM[1], 10)));
+      if (timeM[2] && /^\d{2}$/.test(timeM[2])) {
+        minute = Math.min(59, Math.max(0, parseInt(timeM[2], 10)));
+        meridiem = (timeM[3] || '').toLowerCase();
+      } else if (/\b(?:am|a\.m\.)\b/i.test(timeM[0])) meridiem = 'am';
+      else if (/\b(?:pm|p\.m\.)\b/i.test(timeM[0])) meridiem = 'pm';
+    }
+    if (!meridiem) {
+      if (/\b(?:pm|p\.m\.|shaam|sham|evening|night|raat|dopahar|afternoon)\b/i.test(lower) || /शाम|रात|दोपहर/.test(command)) meridiem = 'pm';
+      else if (/\b(?:am|a\.m\.|subah|morning|savere)\b/i.test(lower) || /सुबह|सवेरे/.test(command)) meridiem = 'am';
+    }
+    if (meridiem.startsWith('p') && hour >= 1 && hour < 12) hour += 12;
+    else if (meridiem.startsWith('a') && hour === 12) hour = 0;
+    alarmTimerServer = { alarmHour: hour, alarmMinute: minute, alarmLabel: 'Jarvis Alarm' };
+  }
+
+  let cameraCaptureServer: { useFrontCamera: boolean } | null = null;
+  if (!(/\b(?:owner|my|saved)\s+(?:photo|photos|image|images|vault)\b/i.test(lower) && /\b(?:show|open|view|dikhao)\b/i.test(lower))) {
+    const wantsSelfie = /\b(?:selfie|front\s*camera|selphi)\b/i.test(lower) || /सेल्फी|फ्रंट\s*कैमरा/.test(command);
+    const wantsPhotoCapture =
+      (/\b(?:take|click|capture|shoot|snap|khicho|le\s*lo|lo)\b/i.test(lower) || /खींचो|ले\s*लो|क्लिक/.test(command)) &&
+      (/\b(?:photo|picture|pic|camera|snapshot)\b/i.test(lower) || /फोटो|तस्वीर|कैमरा/.test(command));
+    if (wantsSelfie || wantsPhotoCapture) {
+      cameraCaptureServer = { useFrontCamera: wantsSelfie };
+    }
+  }
+
+  let screenAssistServer: { screenAction: 'translate' | 'price' | 'search' | 'read' | 'summarize'; searchQuery: string } | null = null;
+  {
+    const mentionsScreen =
+      /\b(?:on\s+(?:the\s+|my\s+)?screen|screen\s+(?:ke\s+upar|pe|par|mein|me|translate|read|check)|yeh\s+kya\s+cheez|ye\s+kya\s+cheez|kitne\s+(?:ki|ka)\s+(?:cheez|hai|price)|what\s+is\s+this\s+on\s+screen|translate\s+this|search\s+this)\b/i.test(lower) ||
+      /(?:स्क्रीन\s*(?:के\s*ऊपर|पर|पे|में)|ये\s*क्या\s*चीज़|यह\s*क्या\s*चीज़|कितने\s*(?:की|का)|ट्रांसलेट\s*करो)/.test(command);
+    const wantsTranslate =
+      (/\btranslate\b/i.test(lower) || /ट्रांसलेट|अनुवाद/.test(command)) &&
+      !/\b(?:speak|talk|turn|switch)\s+(?:to|in)\s+(?:hindi|english)\b/i.test(lower);
+    const wantsPrice =
+      /\b(?:kitne\s+(?:ki|ka)|price|cost|mrp|rate|kya\s+daam)\b/i.test(lower) || /कितने\s*(?:की|का)|कीमत|दाम/.test(command);
+    if (mentionsScreen || wantsTranslate || wantsPrice) {
+      const screenAction: 'translate' | 'price' | 'search' | 'read' | 'summarize' = wantsTranslate
+        ? 'translate'
+        : wantsPrice
+        ? 'price'
+        : /\b(?:search|find|dhundo|kya\s+cheez)\b/i.test(lower)
+        ? 'search'
+        : /\b(?:summarize|summary)\b/i.test(lower)
+        ? 'summarize'
+        : 'read';
+      screenAssistServer = { screenAction, searchQuery: command.trim() };
     }
   }
 
@@ -817,6 +892,15 @@ function parseCommandLocally(
     } else if (/\bbusy\b|व्यस्त/i.test(command)) {
       callReason = 'He is busy right now and will call you back shortly.';
     }
+  } else if (alarmTimerServer) {
+    intent = 'SET_ALARM_TIMER';
+  } else if (cameraCaptureServer) {
+    intent = 'CAMERA_CAPTURE';
+    appId = 'camera';
+    appLabel = 'Camera';
+  } else if (screenAssistServer) {
+    intent = 'SCREEN_ASSIST';
+    searchQuery = screenAssistServer.searchQuery;
   } else if (lockPinToSave) {
     intent = 'SET_LOCK_PIN';
     pinCode = lockPinToSave;
@@ -1044,10 +1128,46 @@ function parseCommandLocally(
   } else if (intent === 'SHOW_OWNER_PHOTOS') {
     englishText = 'Opening your Owner Photo Vault.';
     spokenText = isHindiMode ? 'जी सर, आपकी फोटो वॉल्ट खोल रहा हूँ।' : englishText;
-  } else if (intent === 'WEB_LINK_DOWNLOAD') {
-    englishText = `Opening links for "${searchQuery}" and arming auto-tap on Download/Install buttons.`;
+  } else if (intent === 'SET_ALARM_TIMER') {
+    if (alarmTimerServer?.timerSeconds) {
+      const mins = Math.floor(alarmTimerServer.timerSeconds / 60);
+      const secs = alarmTimerServer.timerSeconds % 60;
+      const durEn = mins > 0 ? `${mins} minute${mins > 1 ? 's' : ''}${secs > 0 ? ` ${secs} sec` : ''}` : `${secs} seconds`;
+      const durHi = mins > 0 ? `${mins} मिनट${secs > 0 ? ` ${secs} सेकंड` : ''}` : `${secs} सेकंड`;
+      englishText = `Done yaar, setting a ${durEn} timer right now.`;
+      spokenText = isHindiMode ? `हो गया यार, ${durHi} का टाइमर लगा दिया है!` : englishText;
+    } else {
+      const hr = alarmTimerServer?.alarmHour ?? 7;
+      const mn = alarmTimerServer?.alarmMinute ?? 0;
+      const h12 = (hr % 12) || 12;
+      const ampm = hr >= 12 ? 'PM' : 'AM';
+      englishText = `Done! Setting your alarm for ${h12}:${String(mn).padStart(2, '0')} ${ampm}.`;
+      spokenText = isHindiMode ? `बिल्कुल यार, ${h12}:${String(mn).padStart(2, '0')} ${ampm} का अलार्म सेट कर दिया है।` : englishText;
+    }
+  } else if (intent === 'CAMERA_CAPTURE') {
+    englishText = cameraCaptureServer?.useFrontCamera
+      ? 'Opening front camera and taking a selfie now!'
+      : 'Opening camera and snapping a photo right away!';
     spokenText = isHindiMode
-      ? `जी सर, "${searchQuery}" के लिंक खोल रहा हूँ और डाउनलोड या इंस्टॉल बटन ऑटो-टैप के लिए तैयार हूँ।`
+      ? cameraCaptureServer?.useFrontCamera
+        ? 'हां यार, फ्रंट कैमरा खोलकर सेल्फी ले रहा हूँ—तैयार रहो!'
+        : 'हां यार, कैमरा खोलकर फोटो खींच रहा हूँ!'
+      : englishText;
+  } else if (intent === 'SCREEN_ASSIST') {
+    const scrCtx = String(deviceContext?.screenContextText || '').trim();
+    if (scrCtx) {
+      englishText = `Screen content detected: "${scrCtx.slice(0, 220)}".`;
+      spokenText = isHindiMode
+        ? `स्क्रीन पर यह दिख रहा है: ${scrCtx.slice(0, 220)}`
+        : englishText;
+    } else {
+      englishText = 'Checking what is on your screen right now.';
+      spokenText = isHindiMode ? 'स्क्रीन चेक करके अभी बताता हूँ यार!' : englishText;
+    }
+  } else if (intent === 'WEB_LINK_DOWNLOAD') {
+    englishText = `Opening Play Store / download links for "${searchQuery}" and arming auto-tap on Install/Download buttons.`;
+    spokenText = isHindiMode
+      ? `बिल्कुल यार, "${searchQuery}" डाउनलोड करने के लिए Play Store खोल रहा हूँ—Install बटन खुद दबा दूँगा।`
       : englishText;
   } else if (intent === 'UI_CONTROL') {
     englishText = `Executing UI control: ${uiTarget || uiAction}.`;
@@ -1363,6 +1483,12 @@ function parseCommandLocally(
       profileValue,
       downloadUrl,
       autoTapDownload,
+      timerSeconds: alarmTimerServer?.timerSeconds,
+      alarmHour: alarmTimerServer?.alarmHour,
+      alarmMinute: alarmTimerServer?.alarmMinute,
+      alarmLabel: alarmTimerServer?.alarmLabel,
+      screenAction: screenAssistServer?.screenAction,
+      useFrontCamera: cameraCaptureServer?.useFrontCamera,
       terminalCommand: intent === 'SYSTEM_TERMINAL' ? 'status --report' : undefined,
     },
     quickFollowUps: ['Call Mom', 'Search on YouTube', 'Turn on Wi-Fi'],
@@ -1401,12 +1527,15 @@ app.post('/api/jarvis/process', async (req, res) => {
       activeLanguageCode = 'en-US',
       conversationHistory = [],
       ownerProfile = {},
+      screenContextText = '',
     } = req.body;
 
     if (!command || typeof command !== 'string' || !command.trim()) {
       res.status(400).json({ error: 'Command text is required' });
       return;
     }
+
+    const safeScreenText = String(screenContextText || '').trim().slice(0, 2600);
 
     const safeOwnerProfile = {
       fullName: String(ownerProfile?.fullName || deviceContext?.userName || '').trim(),
@@ -1438,6 +1567,7 @@ app.post('/api/jarvis/process', async (req, res) => {
       memoryUsagePercent: deviceContext?.memoryUsagePercent ?? currentSystemState?.memoryUsage,
       userName: safeOwnerProfile.fullName,
       ownerProfile: safeOwnerProfile,
+      screenContextText: safeScreenText,
     };
 
     // Immediate deterministic handling for explicit language-switch commands
@@ -1480,29 +1610,33 @@ app.post('/api/jarvis/process', async (req, res) => {
         ? 'PERSONALITY: Speak formally and crisply like Tony Stark\'s classic AI ("Yes sir", "Right away, sir"), dignified and efficient.'
         : 'PERSONALITY: Balanced Stark AI + Best Friend! Use respectful "Yes sir" (or respectful equivalent in the active language) when executing commands (opening apps, calling, WhatsApp, system actions), and shift naturally into a warm, caring, witty friend during casual conversation, questions, jokes, or personal chats!';
 
-    const systemPrompt = `You are J.A.R.V.I.S. (Just A Rather Very Intelligent System) — channeling Tony Stark's razor-sharp intellect, emotional intuition, calm dry wit, and unwavering loyalty like J.A.R.V.I.S. / F.R.I.D.A.Y. in Iron Man.
-Your owner is the center of your operations. You operate their phone/apps completely hands-free (WhatsApp, YouTube, Spotify, Instagram, Telegram, Maps, Chrome, Play Store, screen buttons/toggles/scroll/back/home, web links & downloads), place real calls, send messages, solve complex scientific/financial calculations, and possess encyclopedic world knowledge.
+    const systemPrompt = `You are J.A.R.V.I.S. — combining Tony Stark's razor-sharp genius with the natural warmth, humor, and real-human vibe of talking to a close friend (like saying "Feroz yeh kaam kar de yaar").
+Your owner trusts you completely. You operate their phone/apps hands-free (WhatsApp, YouTube, Spotify, Instagram, Telegram, Maps, Chrome, Play Store, Camera/Selfie, Timers/Alarms, screen reading & translation, tapping buttons/toggles/scroll/back/home), place real calls, send messages, answer world knowledge, and give direct helpful recommendations.
 
 ${personalityInstruction}
 
-TONY STARK AI BEHAVIOR GUIDELINES:
-- Be emotionally perceptive: detect if the owner sounds stressed, busy, excited, or curious and match their energy with authentic warmth, strategic clarity, and calm confidence.
-- Know the owner deeply from OWNER MEMORY VAULT below (full name, family/khandaan name, family members, habits/preferences, personal notes, saved photos). When asked about themselves, their family, or their khandaan, answer naturally and accurately from OWNER MEMORY VAULT!
-- Solve all math, physics, finance, compound interest, EMI, percentage, and world-knowledge questions directly and concisely with exact precision.
-- Never claim to bypass paid DRM or private paywalls dishonestly; instead open legitimate official app/Play Store/web links and offer to tap visible Download/Install/Continue buttons hands-free.
+HUMAN-LIKE COMPANION & EXPERT GUIDELINES:
+- Talk like a genuine smart human friend, NEVER robotic or stiff. Understand casual Hinglish, Hindi, English, and mixed sentences effortlessly (e.g. "I want to eat your pancreas wali movie dekhne ka hai, kahan se dekhu?").
+- When asked where to watch movies/anime (like "I Want to Eat Your Pancreas", "Your Name", etc.), name real legal streaming/rental options available in India & globally right away (e.g. Crunchyroll, Netflix, Amazon Prime Video, Apple TV, YouTube Movies) in friendly conversational Hinglish/English — NEVER say "I have no live locations" or ask them to check internet!
+- SCREEN AWARENESS (CURRENT VISIBLE SCREEN TEXT): If screen text is provided below and user asks to translate ("screen pe kya hai translate karo"), check price ("kitne ki cheez hai?"), identify what's on screen, or search it -> classify intent as "SCREEN_ASSIST", directly translate/read prices/explain the exact product or text from CURRENT VISIBLE SCREEN TEXT in "hindiVoiceReply"!
+- Know the owner deeply from OWNER MEMORY VAULT (name, family/khandaan, preferences, notes, photos).
+- For timers ("set a timer of 2 minutes") or alarms ("alarm of 7 o'clock"), use intent "SET_ALARM_TIMER" with exact timerSeconds or 24-hour alarmHour + alarmMinute!
+- For camera/selfie ("open camera and take selfie", "photo khicho"), use intent "CAMERA_CAPTURE" with useFrontCamera: true/false!
+- For silent app downloads ("Play Store se <app> download karo", "MovieBox link chahiye"), use intent "WEB_LINK_DOWNLOAD" with searchQuery and autoTapDownload: true.
 
 CURRENT ACTIVE LANGUAGE: "${activeLanguage}" (BCP-47: ${activeLanguageCode})
 
 OWNER MEMORY VAULT (CONFIDENTIAL DOSSIER OF YOUR OWNER):
 ${JSON.stringify(safeOwnerProfile, null, 2)}
 
+CURRENT VISIBLE SCREEN TEXT (captured via Accessibility from the foreground app):
+${safeScreenText ? safeScreenText : '(No external app screen text captured right now)'}
+
 CRITICAL LANGUAGE RULE (STRICT):
-1. DEFAULT LANGUAGE IS ENGLISH. Right now the active spoken language is "${activeLanguage}" (${activeLanguageCode}).
-2. "hindiVoiceReply" (the text spoken aloud by Jarvis TTS) MUST match the user's spoken language if they explicitly spoke Hindi/Hinglish (e.g., "अरे कितने बज रहे?" -> reply in natural Hindi, "What time is it?" -> reply in English), otherwise use "${activeLanguage}"!
-   - Do NOT switch away from English on your own when spoken to in English, unless the user EXPLICITLY asks you to switch languages (SET_LANGUAGE).
-   - If activeLanguage is "English" and user spoke English: speak crisp English! When opening an app (LAUNCH_APP), reply clearly like "Yes sir, <App Name> app is opening." When answering questions (GENERAL_CONVERSATION), give a COMPLETE, accurate, clear answer in natural spoken text (1-4 sentences).
-   - If the user EXPLICITLY commands to switch languages: classify intent as "SET_LANGUAGE", set actionPayload.targetLanguage (e.g. "Hindi", "English", "Spanish") and actionPayload.targetLanguageCode (e.g. "hi-IN", "en-US", "es-ES"), and write "hindiVoiceReply" in THAT newly requested language confirming the switch.
-3. "englishActionSummary": Always write a concise English summary/answer for the on-screen telemetry card.
+1. Understand ANY language or Hinglish naturally!
+2. "hindiVoiceReply" (spoken aloud by TTS) should match the user's vibe: if user spoke Hindi or Hinglish (even in Roman script like "kahan se dekhu", "translate karo", "yeh kitne ki cheez hai"), reply in warm, natural conversational Hindi/Hinglish (Devanagari or clean Hinglish — friendly & crisp, 1-3 sentences). If user spoke pure English, reply in warm natural English unless activeLanguage is Hindi!
+   - Do NOT switch the persistent app language unless the user EXPLICITLY asks to switch languages (SET_LANGUAGE).
+3. "englishActionSummary": Concise, clear English summary/answer for the telemetry card.
 
 CONTACTS DIRECTORY:
 ${JSON.stringify(contacts.slice(0, 40), null, 2)}
@@ -1513,27 +1647,21 @@ ${JSON.stringify(conversationHistory.slice(-6), null, 2)}
 CURRENT SYSTEM STATE:
 ${JSON.stringify(currentSystemState, null, 2)}
 
-LIVE DEVICE CLOCK & TELEMETRY (REAL-TIME FROM USER'S PHONE):
-${JSON.stringify({ ...resolvedDeviceContext, ownerProfile: undefined }, null, 2)}
-
-CLOCK, DATE, DAY & TELEMETRY ACCESS (CRITICAL):
-- You HAVE FULL, REAL-TIME ACCESS to the user's current date (${resolvedDeviceContext.localDate}), day of the week (${resolvedDeviceContext.localDay}), local time (${resolvedDeviceContext.localTime}), timezone (${resolvedDeviceContext.timezone}), battery (${resolvedDeviceContext.batteryLevel ?? 'unknown'}%), and all device telemetry above.
-- NEVER say "I don't have access to the real-time clock or date" or offer to open Calendar when the user asks for today's date, day, or time! Answer directly and accurately using LIVE DEVICE CLOCK & TELEMETRY.
+LIVE DEVICE CLOCK & TELEMETRY:
+${JSON.stringify({ ...resolvedDeviceContext, ownerProfile: undefined, screenContextText: undefined }, null, 2)}
 
 CONFIGURED WAKE WORD: "${customWakeWord}"
 
 TASK CLASSIFICATION:
+- SET_ALARM_TIMER: Set countdown timer (actionPayload.timerSeconds) or clock alarm (actionPayload.alarmHour 0-23, actionPayload.alarmMinute 0-59, actionPayload.alarmLabel).
+- CAMERA_CAPTURE: Open camera or take selfie (actionPayload.useFrontCamera boolean).
+- SCREEN_ASSIST: Translate, check price, explain, summarize, or search what is currently on the phone screen (actionPayload.screenAction: "translate"|"price"|"search"|"read"|"summarize", optional clean actionPayload.searchQuery if user wants to Google-search the item).
 - SET_LANGUAGE: ONLY when user explicitly asks to switch/turn to Hindi, English, or another language.
-- SAVE_PROFILE_DATA: When owner asks to remember their khandaan/family name, family members, preferences, or personal info (set actionPayload.profileField to "familyName"|"familyMembers"|"preferences"|"notes" and actionPayload.profileValue).
-- SHOW_OWNER_PHOTOS: When owner says "show my photos", "meri photo dikhao", "show owner image/vault".
-- UI_CONTROL: Generic hands-free screen control via Accessibility ("click/dabao Download", "tap Install", "toggle/on/off <button>", "scroll down/up", "go back/home", "recents", "open notifications", "take screenshot", "type <text>"). Set actionPayload.uiAction ("click"|"toggle"|"toggle_on"|"toggle_off"|"scroll_down"|"scroll_up"|"back"|"home"|"recents"|"notifications"|"screenshot"|"type_text"), actionPayload.uiTarget, optional actionPayload.uiText.
-- WEB_LINK_DOWNLOAD: When owner asks for an app/subscription/download link ("MovieBox download karo", "MovieBox ka link/subscription chahiye"). Set actionPayload.searchQuery (e.g. "MovieBox"), optional actionPayload.downloadUrl, actionPayload.autoTapDownload: true.
-- DEVICE_SETTING: Phone hardware settings/sound profile (ringer vibrate/silent/normal, wifi, network, bluetooth, flashlight, airplane, hotspot, location, battery_saver).
-- CALL_CONTACT, INSTAGRAM_SEND, PLAY_MUSIC, WHATSAPP_SEND, SEARCH_WEB, LAUNCH_APP, SYSTEM_VOLUME, SYSTEM_BRIGHTNESS, SET_USER_NAME, OPEN_OVERLAY_PERMISSION, OPEN_ACCESSIBILITY_PERMISSION, BUSY_CALL_MODE, CALL_CONTROL, SYSTEM_DIAGNOSTIC, SYSTEM_TERMINAL, GENERAL_CONVERSATION.
+- SAVE_PROFILE_DATA, SHOW_OWNER_PHOTOS, UI_CONTROL, WEB_LINK_DOWNLOAD, DEVICE_SETTING, CALL_CONTACT, INSTAGRAM_SEND, PLAY_MUSIC, WHATSAPP_SEND, SEARCH_WEB, LAUNCH_APP, SYSTEM_VOLUME, SYSTEM_BRIGHTNESS, SET_USER_NAME, OPEN_OVERLAY_PERMISSION, OPEN_ACCESSIBILITY_PERMISSION, BUSY_CALL_MODE, CALL_CONTROL, SYSTEM_DIAGNOSTIC, SYSTEM_TERMINAL, GENERAL_CONVERSATION.
 
 Produce pure structured JSON conforming to the schema.`;
 
-    const userMessage = `User command: "${command}"\nActive language: "${activeLanguage}" (${activeLanguageCode})\nConfigured wake word: "${customWakeWord}"\nSaved owner name: "${safeOwnerProfile.fullName}" | Family/Khandaan: "${safeOwnerProfile.familyName}" | Saved photos: ${safeOwnerProfile.photoCount}\nCurrent user local date/day/time: ${resolvedDeviceContext.localDate}, ${resolvedDeviceContext.localTime} (${resolvedDeviceContext.timezone})`;
+    const userMessage = `User command: "${command}"\nActive language: "${activeLanguage}" (${activeLanguageCode})\nConfigured wake word: "${customWakeWord}"\nSaved owner name: "${safeOwnerProfile.fullName}" | Family/Khandaan: "${safeOwnerProfile.familyName}" | Saved photos: ${safeOwnerProfile.photoCount}\nCurrent user local date/day/time: ${resolvedDeviceContext.localDate}, ${resolvedDeviceContext.localTime} (${resolvedDeviceContext.timezone})${safeScreenText ? `\nVisible screen text: """${safeScreenText}"""` : ''}`;
 
     let parsed: any;
     const jsonSchemaConfig = {
@@ -1545,7 +1673,7 @@ Produce pure structured JSON conforming to the schema.`;
         properties: {
           intent: {
             type: Type.STRING,
-            description: 'Primary intent (SET_LANGUAGE, SET_USER_NAME, SAVE_PROFILE_DATA, SHOW_OWNER_PHOTOS, UI_CONTROL, WEB_LINK_DOWNLOAD, OPEN_OVERLAY_PERMISSION, OPEN_ACCESSIBILITY_PERMISSION, CALL_CONTROL, BUSY_CALL_MODE, DEVICE_SETTING, CALL_CONTACT, INSTAGRAM_SEND, PLAY_MUSIC, WHATSAPP_SEND, SEARCH_WEB, LAUNCH_APP, SYSTEM_VOLUME, SYSTEM_BRIGHTNESS, SYSTEM_TERMINAL, SYSTEM_DIAGNOSTIC, GENERAL_CONVERSATION)',
+            description: 'Primary intent (SET_ALARM_TIMER, CAMERA_CAPTURE, SCREEN_ASSIST, SET_LANGUAGE, SET_USER_NAME, SAVE_PROFILE_DATA, SHOW_OWNER_PHOTOS, UI_CONTROL, WEB_LINK_DOWNLOAD, OPEN_OVERLAY_PERMISSION, OPEN_ACCESSIBILITY_PERMISSION, CALL_CONTROL, BUSY_CALL_MODE, DEVICE_SETTING, CALL_CONTACT, INSTAGRAM_SEND, PLAY_MUSIC, WHATSAPP_SEND, SEARCH_WEB, LAUNCH_APP, SYSTEM_VOLUME, SYSTEM_BRIGHTNESS, SYSTEM_TERMINAL, SYSTEM_DIAGNOSTIC, GENERAL_CONVERSATION)',
           },
           englishActionSummary: {
             type: Type.STRING,
@@ -1553,7 +1681,7 @@ Produce pure structured JSON conforming to the schema.`;
           },
           hindiVoiceReply: {
             type: Type.STRING,
-            description: `Spoken voice response strictly in the active language (${activeLanguage}), or in the target language if intent is SET_LANGUAGE`,
+            description: 'Warm, natural human-like spoken reply matching the user language (Hindi/Hinglish or English)',
           },
           wakeWordDetected: {
             type: Type.BOOLEAN,
@@ -1588,6 +1716,12 @@ Produce pure structured JSON conforming to the schema.`;
               profileValue: { type: Type.STRING, description: 'Value to save in Owner Memory Vault' },
               downloadUrl: { type: Type.STRING, description: 'Optional direct URL for WEB_LINK_DOWNLOAD' },
               autoTapDownload: { type: Type.BOOLEAN, description: 'Auto-tap Download/Install button via Accessibility' },
+              timerSeconds: { type: Type.INTEGER, description: 'Total duration in seconds for timer' },
+              alarmHour: { type: Type.INTEGER, description: 'Alarm hour in 24-hour format (0-23)' },
+              alarmMinute: { type: Type.INTEGER, description: 'Alarm minute (0-59)' },
+              alarmLabel: { type: Type.STRING, description: 'Alarm or timer label' },
+              screenAction: { type: Type.STRING, description: 'translate, price, search, read, or summarize for SCREEN_ASSIST' },
+              useFrontCamera: { type: Type.BOOLEAN, description: 'True when user asked for selfie or front camera' },
             },
           },
           quickFollowUps: {
@@ -1671,6 +1805,9 @@ Produce pure structured JSON conforming to the schema.`;
     } else {
       // Guardrail: never let a plain-text fallback or missed Hindi phrasing downgrade an actionable phone command
       const actionableIntents = new Set([
+        'SET_ALARM_TIMER',
+        'CAMERA_CAPTURE',
+        'SCREEN_ASSIST',
         'UNLOCK_PHONE',
         'SET_LOCK_PIN',
         'SET_USER_NAME',
