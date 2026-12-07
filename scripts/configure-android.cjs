@@ -1731,7 +1731,7 @@ public class JarvisCommandHelper {
             }
         } catch (Exception ignored) {
         }
-        return openAnyApp(ctx, "clock", "com.sec.android.app.clockpackage");
+        return openAppByName(ctx, "clock", "com.sec.android.app.clockpackage,com.google.android.deskclock", "") ? "ok:clock_opened" : "open_failed";
     }
 
     public static String setAlarm(Context ctx, int hour, int minute, String label) {
@@ -1757,7 +1757,7 @@ public class JarvisCommandHelper {
             }
         } catch (Exception ignored) {
         }
-        return openAnyApp(ctx, "clock", "com.sec.android.app.clockpackage");
+        return openAppByName(ctx, "clock", "com.sec.android.app.clockpackage,com.google.android.deskclock", "") ? "ok:clock_opened" : "open_failed";
     }
 
     public static String getCurrentScreenText(Context ctx) {
@@ -1789,8 +1789,8 @@ public class JarvisCommandHelper {
             }
         } catch (Exception ignored) {
         }
-        String sam = openAnyApp(ctx, "camera", "com.sec.android.app.camera");
-        return sam != null ? sam : "open_failed";
+        boolean opened = openAppByName(ctx, "camera", "com.sec.android.app.camera,com.google.android.GoogleCamera", "");
+        return opened ? "ok:camera_opened" : "open_failed";
     }
 
     public static String openDownloadFlow(Context ctx, String query, String explicitUrl, boolean autoTapDownload) {
@@ -6223,7 +6223,7 @@ public class JarvisBackgroundService extends Service {
                         if (lower.contains("search") || lower.contains("kya cheez") || cmd.contains("सर्च") || cmd.contains("क्या चीज़")) {
                             String q = screenTxt.replaceAll("\\\\s+", " ").trim();
                             if (q.length() > 90) q = q.substring(0, 90);
-                            JarvisCommandHelper.searchInsideApp(this, "google", q);
+                            JarvisCommandHelper.searchInApp(this, "google", q, "https://www.google.com/search?q=" + Uri.encode(q));
                             answer = isHindi ? "स्क्रीन वाली चीज़ को गूगल पर सर्च कर रहा हूँ यार।" : "Searching what's on your screen on Google now!";
                         } else {
                             String snippet = screenTxt.length() > 220 ? screenTxt.substring(0, 220) : screenTxt;
@@ -6275,7 +6275,7 @@ public class JarvisBackgroundService extends Service {
             String answer = JarvisKnowledgeEngine.answerQuestion(this, cmd, recognitionLang, screenTxt);
             if (cmdGen != activeCommandGeneration) return;
             if (answer == null || answer.trim().isEmpty()) {
-                JarvisCommandHelper.searchInsideApp(this, "google", cmd);
+                JarvisCommandHelper.searchInApp(this, "google", cmd, "https://www.google.com/search?q=" + Uri.encode(cmd));
                 answer = isHindi
                     ? "मैं आपके लिए इसका जवाब गूगल पर खोल रहा हूँ यार।"
                     : "Let me pull that up on Google for you right away!";
