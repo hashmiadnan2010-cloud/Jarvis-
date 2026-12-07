@@ -211,7 +211,7 @@ export class JarvisSpeechEngine {
         this.activeTtsCallbacks.onEnd?.();
         this.activeTtsCallbacks = {};
         if (this.wakeWordActiveUntil > 0) {
-          const nextWindowMs = wasWakeAck ? 10000 : 7000;
+          const nextWindowMs = wasWakeAck ? 10000 : 5000;
           if (this.useNativeAndroidSpeech) {
             window.JarvisAndroid?.openNativeCommandWindow?.(nextWindowMs);
           }
@@ -319,13 +319,12 @@ export class JarvisSpeechEngine {
 
   private isIntentionalFollowUpCommand(text: string): boolean {
     const clean = text.trim();
-    const lower = clean.toLowerCase();
-    const words = lower.split(/\s+/).filter(Boolean);
-    if (words.length === 0) return false;
+    const lower = clean.toLowerCase().replace(/[.,!?।]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (lower.length < 2) return false;
 
-    // Ignore obvious side chatter / brother talk ("haan bhai", "theek hai", "acha ruk", "wait", "ek minute")
+    // Ignore obvious passive chatter / filler during the 5s follow-up window
     if (
-      /^(?:haan?|hm+|hmm+|acha+|accha|theek\s+hai|ok(?:ay)?\s+(?:bhai|bro|yaar)|wait(?:\s+a\s+sec(?:ond)?)?|ek\s+minute|ruk\s+(?:ja|bhai)|bhai|bro|yaar|hello\s+bhai|kya\s+kar\s+raha|kuch\s+nahi|chhod|jane\s+de|बात\s+कर|ठीक\s+है|अच्छा|रुको\s+भाई)[.!?\s]*$/i.test(
+      /^(?:haan?|hm+|hmm+|acha+|accha|theek\s+hai|thik\s+hai|ok(?:ay)?(?:\s+(?:bhai|bro|yaar))?|wait(?:\s+a\s+sec(?:ond)?)?|ek\s+minute|ruk\s*(?:ja|bhai)?|bhai|bro|yaar|hello\s+bhai|kya\s+kar\s+raha|kuch\s+nahi|nothing|never\s+mind|no\s+thanks|chhod|jane\s+do|बात\s+कर|ठीक\s+है|अच्छा|रुको\s+भाई|कुछ\s+नहीं)[.!?\s]*$/i.test(
         lower
       )
     ) {
@@ -334,19 +333,8 @@ export class JarvisSpeechEngine {
 
     if (this.isBargeInStopPhrase(clean)) return true;
 
-    const hasActionOrTopicCue =
-      /\b(?:what|who|where|when|why|how|which|define|explain|meaning|tell|more|detail|short|summary|again|repeat|translate|hindi|english|open|launch|search|find|play|pause|next|previous|stop|call|dial|answer|pick|end|hang|whatsapp|instagram|insta|spotify|youtube|google|maps|volume|mute|unmute|brightness|wifi|wi-fi|bluetooth|flashlight|torch|silent|vibrate|normal|battery|time|date|unlock|lock|pin|standby|background|busy|naha|bath|uthao|kaat|kholo|bhejo|chalao|bajao|batao)\b/.test(
-        lower
-      ) ||
-      /क्या|कौन|कहाँ|कब|क्यों|कैसे|बताओ|बताइए|समझाओ|खोलो|सर्च|कॉल|मैसेज|भेजो|चलाओ|बजाओ|उठाओ|काट|हिंदी|अंग्रेजी|और/.test(clean) ||
-      clean.endsWith('?');
-
-    if (hasActionOrTopicCue) {
-      return !this.isIncompleteTrailingPhrase(clean);
-    }
-
-    // Require clear 3+ word meaningful follow-up if no explicit command keyword matched
-    return words.length >= 3 && !this.isIncompleteTrailingPhrase(clean);
+    // During the 5-second active window right after an answer, accept any real command or short follow-up
+    return !this.isNoiseOrTtsEcho(clean);
   }
 
   private isNoiseOrTtsEcho(candidate: string): boolean {
@@ -436,7 +424,7 @@ export class JarvisSpeechEngine {
         return;
       }
       if (interimTranscript && !finalTranscript) {
-        this.scheduleSilenceClose(7500, this.isPostAnswerFollowUp);
+        this.scheduleSilenceClose(this.isPostAnswerFollowUp ? 5000 : 7500, this.isPostAnswerFollowUp);
         clearTimeout(this.interimCommitTimer);
         if (!this.useNativeAndroidSpeech && interimTranscript.trim().length >= 3) {
           const waitMs = this.isBargeInStopPhrase(interimTranscript)
@@ -456,7 +444,7 @@ export class JarvisSpeechEngine {
       }
 
       if (finalTranscript) {
-        this.scheduleSilenceClose(7000, this.isPostAnswerFollowUp);
+        this.scheduleSilenceClose(this.isPostAnswerFollowUp ? 5000 : 7000, this.isPostAnswerFollowUp);
         this.emitCommandDeduped(finalTranscript, false);
       }
     }
@@ -892,7 +880,7 @@ export class JarvisSpeechEngine {
       options.onEnd?.();
 
       if (this.wakeWordActiveUntil > 0) {
-        const nextWindowMs = wasWakeAck ? 10000 : 7000;
+        const nextWindowMs = wasWakeAck ? 10000 : 5000;
         this.scheduleSilenceClose(nextWindowMs, !wasWakeAck);
       }
 

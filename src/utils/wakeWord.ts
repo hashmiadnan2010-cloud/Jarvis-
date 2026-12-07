@@ -1,5 +1,5 @@
 const WAKE_PREFIX_PATTERN =
-  '(?:hey|hay|he|ey|a|o|ok|okay|o\\s+k|yes|hi|hello|yo|ha|haan|oye|arre|arey|listen|हे|है|हैं|ये|ऐ|अरे|ओ|ओके|ओ\\s+के|यस|हाँ|हां|सुनो)';
+  '(?:hey|hay|he|ey|a|o|ok|okay|o\\s+k|yes|hi|hello|yo|ha|haan|oye|arre|arey|listen|sun|suno|bro|bhai|mr|mister|हे|है|हैं|ये|ऐ|अरे|ओ|ओके|ओ\\s+के|यस|हाँ|हां|सुनो|सुन|भाई)';
 
 const BUILTIN_JARVIS_ALIASES = [
   'jarvis',
@@ -17,6 +17,8 @@ const BUILTIN_JARVIS_ALIASES = [
   'jarvisss',
   'jar vs',
   'jar-vs',
+  'jar vis',
+  'jar wis',
   'जार्विस',
   'जारविस',
   'जारवीस',
@@ -26,6 +28,13 @@ const BUILTIN_JARVIS_ALIASES = [
   'जार्विश',
   'जारवेश',
   'जॉर्विस',
+  'जाविस',
+  'जार्बिस',
+  'जरबिस',
+  'जावेस',
+  'जार्वेस',
+  'जा विस',
+  'जार विस',
 ];
 
 const PREFIXED_ASR_FALLBACK_ALIASES = ['service', 'sarvis', 'chavis', 'george', 'सर्विस'];
@@ -152,9 +161,14 @@ export function stripWakeWordPrefixes(text: string, wakeWordInput: string = 'Jar
       `^(?:${WAKE_PREFIX_PATTERN}[,\\s:-]+)?(?:${aliasAlt})(?=$|[\\s,.;:!?'\\"()।-]|'s)(?:'s)?[,\\s:-]*`,
       'iu'
     );
+    const trailingWakeRe = new RegExp(
+      `[,\\s:-]+(?:${WAKE_PREFIX_PATTERN}[,\\s:-]+)?(?:${aliasAlt})(?:'s)?[\\s,.;:!?'\\"()।-]*$`,
+      'iu'
+    );
 
     for (let i = 0; i < 4; i++) {
-      const next = out.replace(singleWakeRe, '').trim();
+      const strippedLead = out.replace(singleWakeRe, '').trim();
+      const next = strippedLead.replace(trailingWakeRe, '').trim();
       if (next === out) break;
       out = next;
     }
