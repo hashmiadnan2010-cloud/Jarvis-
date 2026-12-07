@@ -44,7 +44,7 @@ import {
   isStopSpeakingCommandClient,
   parseCommandLocallyClient,
 } from './utils/localCommandParser';
-import { getPrimaryWakeDisplay, stripWakeWordPrefixes } from './utils/wakeWord';
+import { getPrimaryWakeDisplay, isHelloJarvisWake, stripWakeWordPrefixes } from './utils/wakeWord';
 import {
   AndroidBackgroundStatus,
   answerIncomingPhoneCall,
@@ -1624,14 +1624,23 @@ export default function App() {
           if (now - lastWakeAckAtRef.current < 1000) return;
           lastWakeAckAtRef.current = now;
           const isHindi = (voiceSettings.language || 'English') === 'Hindi';
-          const ackSpeech = isHindi ? 'जी सर!' : 'Yes sir!';
+          const helloWake = isHelloJarvisWake(command, voiceSettings.wakeWord);
+          const ackSpeech = helloWake
+            ? 'Hello, boss is outside right now.'
+            : isHindi
+              ? 'जी सर!'
+              : 'Yes sir!';
           setWakeWordDetected(true);
           jarvisAudio.playWakeWordDetected();
-          setHudStatus(`${ackSpeech} (Listening...)`);
+          setHudStatus(helloWake ? ackSpeech : `${ackSpeech} (Listening...)`);
           setLatestHindiVoice(ackSpeech);
-          setLatestEnglishAction(`Jarvis active: "${ackSpeech}"`);
+          setLatestEnglishAction(helloWake ? ackSpeech : `Jarvis active: "${ackSpeech}"`);
 
-          speakHindiVoiceRef.current(ackSpeech, undefined, Math.max(voiceSettings.speechRate || 1, 1.35));
+          speakHindiVoiceRef.current(
+            ackSpeech,
+            helloWake ? 'en-US' : undefined,
+            helloWake ? Math.max(voiceSettings.speechRate || 1, 1.0) : Math.max(voiceSettings.speechRate || 1, 1.35)
+          );
           return;
         }
 

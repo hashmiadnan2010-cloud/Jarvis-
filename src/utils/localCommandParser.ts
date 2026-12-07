@@ -108,30 +108,30 @@ function extractBusyCallModeClient(command: string): { enabled: boolean; reason:
   }
 
   const hasAutoCue =
-    /\b(?:taking\s+a\s+(?:bath|shower)|in\s+(?:the\s+)?(?:bath|bathroom|shower)|naha\s+raha|nahane\s+ja\s+raha|auto\s*(?:answer|call)\s*(?:mode)?|handle\s+(?:my\s+)?(?:incoming\s+)?calls|busy\s+call\s*mode)\b/i.test(lower) ||
-    /(?:नहा\s*रहा|नहाने\s*जा\s*रहा|कोई\s*कॉल\s*आए|कॉल\s*आए\s*तो|बिजी\s*कॉल\s*मोड)/.test(trimmed) ||
-    (/\b(busy|occupied|unavailable|outside|bahar|meeting|driving|sleeping|bol\s+dena|bata\s+dena)\b/i.test(lower) &&
-      /\b(call|calls|answer|pick|utha|handle|phone|caller)\b/i.test(lower));
+    /\b(?:taking\s+a\s+(?:bath|shower)|in\s+(?:the\s+)?(?:bath|bathroom|shower)|naha\s+raha|nahane\s+ja\s+raha|auto\s*(?:answer|call)\s*(?:start|on|mode)?|handle\s+(?:my\s+)?(?:incoming\s+)?calls|busy\s+call\s*mode)\b/i.test(lower) ||
+    /(?:नहा\s*रहा|नहाने\s*जा\s*रहा|कोई\s*कॉल\s*आए|कॉल\s*आए\s*तो|बिजी\s*कॉल\s*मोड|ऑटो\s*कॉल\s*(?:स्टार्ट|ऑन|चालू))/.test(trimmed) ||
+    (/\b(busy|occupied|unavailable|outside|bahar|meeting|driving|sleeping|dad|father|friend|dost|bol\s+dena|bata\s+dena)\b/i.test(lower) &&
+      /\b(call|calls|answer|pick|utha|handle|phone|caller|baat)\b/i.test(lower));
 
   if (!hasAutoCue) return null;
 
   const customMsgMatch = trimmed.match(
-    /(?:bol\s*dena(?:\s*ki)?|bata\s*dena(?:\s*ki)?|keh\s*dena(?:\s*ki)?|tell\s+(?:them|caller)(?:\s*that)?|say(?:\s*that)?|बोल\s*देना(?:\s*कि)?|बता\s*देना(?:\s*कि)?|कह\s*देना(?:\s*कि)?)\s+(.{3,160})$/i
+    /(?:bol\s*dena(?:\s*ki)?|bata\s*dena(?:\s*ki)?|keh\s*dena(?:\s*ki)?|tell\s+(?:them|caller)(?:\s*that)?|say(?:\s*that)?|बोल\s*देना(?:\s*कि)?|बता\s*देना(?:\s*कि)?|कह\s*देना(?:\s*कि)?|बोलना)\s+(.{3,160})$/i
   );
 
-  let reason = 'busy right now';
+  let reason = 'Hello, boss is busy right now. Boss is outside the home.';
   if (customMsgMatch && customMsgMatch[1].trim().length >= 3) {
-    reason = customMsgMatch[1].trim();
+    reason = customMsgMatch[1].trim().replace(/^["']|["']$/g, '').trim();
   } else if (/naha|bath|shower|bathroom|नहा/.test(lower + trimmed)) {
-    reason = 'taking a bath right now';
-  } else if (/outside|bahar|बाहर/.test(lower + trimmed)) {
-    reason = 'outside right now';
+    reason = 'Hello, boss is busy right now. Boss is taking a bath.';
+  } else if (/outside|bahar|home|बाहर/.test(lower + trimmed)) {
+    reason = 'Hello, boss is busy right now. Boss is outside the home.';
   } else if (/meeting|class|office|मीटिंग/.test(lower + trimmed)) {
-    reason = 'in a meeting right now';
+    reason = 'Hello, boss is busy right now. Boss is in a meeting.';
   } else if (/sleep|so\s+raha|सो\s*रहा/.test(lower + trimmed)) {
-    reason = 'sleeping right now';
+    reason = 'Hello, boss is busy right now. Boss is sleeping.';
   } else if (/driv|गाड़ी/.test(lower + trimmed)) {
-    reason = 'driving right now';
+    reason = 'Hello, boss is busy right now. Boss is driving.';
   }
   return { enabled: true, reason };
 }

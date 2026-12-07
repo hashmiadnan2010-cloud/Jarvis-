@@ -1,5 +1,5 @@
 const WAKE_PREFIX_PATTERN =
-  '(?:hey|hay|he|ey|a|o|ok|okay|o\\s+k|yes|hi|hello|yo|ha|haan|oye|arre|arey|listen|sun|suno|bro|bhai|mr|mister|हे|है|हैं|ये|ऐ|अरे|ओ|ओके|ओ\\s+के|यस|हाँ|हां|सुनो|सुन|भाई)';
+  '(?:hey|hay|he|ey|a|o|ok|okay|o\\s+k|yes|hi|hello|halo|helo|hullo|yo|ha|haan|oye|arre|arey|listen|sun|suno|bro|bhai|mr|mister|हे|है|हैं|ये|ऐ|अरे|ओ|ओके|ओ\\s+के|यस|हाँ|हां|सुनो|सुन|भाई|हेलो|हैलो)';
 
 const BUILTIN_JARVIS_ALIASES = [
   'jarvis',
@@ -181,4 +181,12 @@ export function stripWakeWordPrefixes(text: string, wakeWordInput: string = 'Jar
     }
   }
   return out;
+}
+
+export function isHelloJarvisWake(text: string, wakeWordInput: string = 'Jarvis'): boolean {
+  const trimmed = String(text || '').trim();
+  if (!trimmed) return false;
+  if (stripWakeWordPrefixes(trimmed, wakeWordInput)) return false;
+  const lower = trimmed.toLowerCase();
+  return /^(?:hello|halo|helo|hullo|हेलो|हैलो)[,\s:-]+/i.test(lower) || /^(?:hello|halo|helo|hullo|हेलो|हैलो)[,\s:-]+/i.test(trimmed);
 }

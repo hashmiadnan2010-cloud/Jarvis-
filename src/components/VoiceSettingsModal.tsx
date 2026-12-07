@@ -8,7 +8,6 @@ import {
   clearOwnerVoiceProfile,
   enrollOwnerVoiceProfile,
   getAndroidBackgroundStatus,
-  getStoredUserName,
   openAndroidDefaultAssistantSettings,
   requestAccessibilityAutoSendPermission,
   requestCoreRuntimePermissions,
@@ -68,7 +67,7 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
   const [bgStatus, setBgStatus] = useState<AndroidBackgroundStatus>(() => getAndroidBackgroundStatus());
   const [lockPinInput, setLockPinInput] = useState('');
   const [pinSavedMsg, setPinSavedMsg] = useState('');
-  const [busyReasonInput, setBusyReasonInput] = useState('He is taking a bath right now and cannot take your call.');
+  const [busyReasonInput, setBusyReasonInput] = useState('Hello, boss is busy right now. Boss is outside the home.');
   const [voiceAuthState, setVoiceAuthState] = useState<{ status: string; message: string }>({
     status: 'idle',
     message: '',
@@ -780,28 +779,26 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
                 />
               </div>
               <p className="text-[10px] text-slate-400 leading-tight">
-                Type any message below (e.g. &quot;Adnan boss is outside right now&quot; or &quot;Adnan boss is taking a bath&quot;). When a call arrives, JARVIS answers automatically on max loudspeaker so the caller hears your message clearly.
+                Type the exact message JARVIS should speak ONCE to the caller when an incoming call arrives (background mic stays off during calls to prevent noise).
               </p>
               <div className="flex flex-wrap gap-1.5">
                 {[
-                  'is taking a bath right now',
-                  'is outside right now',
-                  'is in a meeting right now',
+                  { label: 'Boss outside home', full: 'Hello, boss is busy right now. Boss is outside the home.' },
+                  { label: 'Taking a bath', full: 'Hello, boss is busy right now. Boss is taking a bath.' },
+                  { label: 'In a meeting', full: 'Hello, boss is busy right now. Boss is in a meeting.' },
                 ].map((preset) => (
                   <button
-                    key={preset}
+                    key={preset.label}
                     type="button"
                     onClick={() => {
-                      const savedOwner = getStoredUserName();
-                      const prefix = savedOwner ? `${savedOwner} boss ${preset}` : `Boss ${preset}`;
-                      setBusyReasonInput(prefix);
-                      setBusyCallAutoMode(true, prefix);
+                      setBusyReasonInput(preset.full);
+                      setBusyCallAutoMode(true, preset.full);
                       setBgStatus(getAndroidBackgroundStatus());
                       jarvisAudio.playTaskSuccess();
                     }}
                     className="px-2 py-1 rounded bg-amber-900/30 hover:bg-amber-800/40 border border-amber-700/40 text-[10px] font-mono text-amber-200 cursor-pointer"
                   >
-                    {preset}
+                    {preset.label}
                   </button>
                 ))}
               </div>
