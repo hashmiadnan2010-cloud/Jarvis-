@@ -1,4 +1,4 @@
-import { Contact, OwnerPhoto, OwnerProfile } from '../types/jarvis';
+import { Contact, ImportantNotificationItem, OwnerPhoto, OwnerProfile } from '../types/jarvis';
 
 interface JarvisAndroidInterface {
   openApp: (packageName: string, fallbackUrl: string) => boolean;
@@ -32,8 +32,10 @@ interface JarvisAndroidInterface {
   saveDeviceLockPin?: (pin: string) => boolean;
   hasDeviceLockPin?: () => boolean;
   unlockPhoneScreen?: () => string;
+  lockPhoneScreen?: () => string;
   enrollOwnerVoice?: () => boolean;
   enrollOwnerVoiceTone?: (toneLabel: string) => boolean;
+  testOwnerVoiceMatch?: () => boolean;
   setOwnerVoiceLockEnabled?: (enabled: boolean) => boolean;
   setOwnerCommandShieldEnabled?: (enabled: boolean) => boolean;
   clearOwnerVoiceProfile?: () => boolean;
@@ -61,6 +63,12 @@ interface JarvisAndroidInterface {
   speakNativeHindi: (text: string, rate: number, pitch: number) => boolean;
   stopNativeSpeaking: () => boolean;
   cancelAllTasks?: () => boolean;
+  hasNotificationListenerPermission?: () => boolean;
+  requestNotificationListenerPermission?: () => boolean;
+  getRecentNotifications?: () => string;
+  clearRecentNotifications?: () => void;
+  setAutoReadNotifications?: (enabled: boolean) => boolean;
+  setAutoHangupBusyCall?: (enabled: boolean) => boolean;
 }
 
 export interface InstalledPhoneApp {
@@ -287,6 +295,9 @@ export interface AndroidBackgroundStatus {
   ownerCommandShieldEnabled: boolean;
   busyCallAutoEnabled: boolean;
   busyCallReason: string;
+  hasNotificationListenerPermission: boolean;
+  autoReadNotifications: boolean;
+  autoHangupAfterBusyCall: boolean;
 }
 
 let wakeLockSentinel: WakeLockSentinel | null = null;
@@ -315,7 +326,10 @@ export function getAndroidBackgroundStatus(): AndroidBackgroundStatus {
     ownerVoiceLockEnabled: false,
     ownerCommandShieldEnabled: false,
     busyCallAutoEnabled: false,
-    busyCallReason: 'taking a bath',
+    busyCallReason: 'Hello, boss is busy right now. Boss is outside the home.',
+    hasNotificationListenerPermission: false,
+    autoReadNotifications: true,
+    autoHangupAfterBusyCall: true,
   };
   if (typeof window === 'undefined' || !window.JarvisAndroid?.getBackgroundStatus) {
     return fallback;
@@ -342,7 +356,10 @@ export function getAndroidBackgroundStatus(): AndroidBackgroundStatus {
       ownerVoiceLockEnabled: Boolean(parsed.ownerVoiceLockEnabled),
       ownerCommandShieldEnabled: Boolean(parsed.ownerCommandShieldEnabled),
       busyCallAutoEnabled: Boolean(parsed.busyCallAutoEnabled),
-      busyCallReason: String(parsed.busyCallReason || 'taking a bath'),
+      busyCallReason: String(parsed.busyCallReason || 'Hello, boss is busy right now. Boss is outside the home.'),
+      hasNotificationListenerPermission: Boolean(parsed.hasNotificationListenerPermission),
+      autoReadNotifications: parsed.autoReadNotifications !== false,
+      autoHangupAfterBusyCall: parsed.autoHangupAfterBusyCall !== false,
     };
   } catch {
     return fallback;
@@ -462,7 +479,16 @@ export function unlockDeviceScreen(): string {
   }
 }
 
-export function enrollOwnerVoiceProfile(toneLabel: 'normal' | 'sleepy' = 'normal'): boolean {
+export function lockDeviceScreen(): string {
+  if (typeof window === 'undefined' || !window.JarvisAndroid?.lockPhoneScreen) return 'web_simulated';
+  try {
+    return String(window.JarvisAndroid.lockPhoneScreen() || 'error');
+  } catch {
+    return 'error';
+  }
+}
+
+export function enrollOwnerVoiceProfile(toneLabel: 'normal' | 'sleepy' | 'clarity' = 'normal'): boolean {
   if (typeof window === 'undefined') return false;
   try {
     if (window.JarvisAndroid?.enrollOwnerVoiceTone) {
@@ -472,6 +498,15 @@ export function enrollOwnerVoiceProfile(toneLabel: 'normal' | 'sleepy' = 'normal
       return Boolean(window.JarvisAndroid.enrollOwnerVoice());
     }
     return false;
+  } catch {
+    return false;
+  }
+}
+
+export function testOwnerVoiceMatch(): boolean {
+  if (typeof window === 'undefined' || !window.JarvisAndroid?.testOwnerVoiceMatch) return false;
+  try {
+    return Boolean(window.JarvisAndroid.testOwnerVoiceMatch());
   } catch {
     return false;
   }
@@ -522,10 +557,64 @@ export function endActivePhoneCall(): string {
   }
 }
 
-export function setBusyCallAutoMode(enabled: boolean, reason: string = 'taking a bath'): boolean {
+export function setBusyCallAutoMode(enabled: boolean, reason: string = 'Hello, boss is busy right now. Boss is outside the home.'): boolean {
   if (typeof window === 'undefined' || !window.JarvisAndroid?.setBusyCallAutoMode) return false;
   try {
-    return Boolean(window.JarvisAndroid.setBusyCallAutoMode(Boolean(enabled), reason || 'taking a bath'));
+    return Boolean(window.JarvisAndroid.setBusyCallAutoMode(Boolean(enabled), reason || 'Hello, boss is busy right now. Boss is outside the home.'));
+  } catch {
+    return false;
+  }
+}
+
+export function requestNotificationListenerPermission(): boolean {
+  if (typeof window === 'undefined' || !window.JarvisAndroid?.requestNotificationListenerPermission) return false;
+  try {
+    return Boolean(window.JarvisAndroid.requestNotificationListenerPermission());
+  } catch {
+    return false;
+  }
+}
+
+export function getRecentNotifications(): ImportantNotificationItem[] {
+  if (typeof window === 'undefined' || !window.JarvisAndroid?.getRecentNotifications) return [];
+  try {
+    const raw = window.JarvisAndroid.getRecentNotifications();
+    const parsed = JSON.parse(raw || '[]');
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item) => item && (item.sender || item.text))
+      .map((item) => ({
+        app: String(item.app || 'App'),
+        packageName: String(item.packageName || ''),
+        sender: String(item.sender || item.app || 'Notification'),
+        text: String(item.text || ''),
+        timeMs: Number(item.timeMs || Date.now()),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+export function clearRecentNotifications(): void {
+  if (typeof window === 'undefined' || !window.JarvisAndroid?.clearRecentNotifications) return;
+  try {
+    window.JarvisAndroid.clearRecentNotifications();
+  } catch {}
+}
+
+export function setAutoReadNotifications(enabled: boolean): boolean {
+  if (typeof window === 'undefined' || !window.JarvisAndroid?.setAutoReadNotifications) return false;
+  try {
+    return Boolean(window.JarvisAndroid.setAutoReadNotifications(Boolean(enabled)));
+  } catch {
+    return false;
+  }
+}
+
+export function setAutoHangupBusyCall(enabled: boolean): boolean {
+  if (typeof window === 'undefined' || !window.JarvisAndroid?.setAutoHangupBusyCall) return false;
+  try {
+    return Boolean(window.JarvisAndroid.setAutoHangupBusyCall(Boolean(enabled)));
   } catch {
     return false;
   }
@@ -567,11 +656,12 @@ const OWNER_PROFILE_STORAGE_KEY = 'jarvis_owner_profile';
 
 export function getDefaultOwnerProfile(): OwnerProfile {
   return {
-    fullName: '',
-    familyName: '',
-    familyMembers: '',
-    preferences: '',
-    notes: '',
+    fullName: 'Hashmi Syed Adnan Mohammed',
+    familyName: 'Hashmi Family (हाश्मी खानदान)',
+    familyMembers:
+      'Father: Hashmi Syed Mohammed Yakub | Sisters: Mehak Hashmi (Eldest), Masira Hashmi (Youngest) | Brothers: Ayaan Hashmi, Firoz Hashmi | Order (Eldest to Youngest): 1. Mehak Hashmi, 2. Adnan Hashmi (Me), 3. Ayaan Hashmi, 4. Firoz Hashmi, 5. Masira Hashmi',
+    preferences: 'Iron Man J.A.R.V.I.S. hands-free control, Siri-style owner voice recognition, Hindi/Hinglish/English',
+    notes: 'Age: 16 years (16 साल) | Date of Birth: 5 January 2010 (5 जनवरी 2010) | Full Name: हाश्मी सैयद अदनान मोहम्मद',
     photos: [],
   };
 }
@@ -597,18 +687,24 @@ export function syncOwnerProfileToNative(profile: OwnerProfile): void {
 }
 
 export function getStoredOwnerProfile(): OwnerProfile {
-  const base = getDefaultOwnerProfile();
+  const defaults = getDefaultOwnerProfile();
+  const base: OwnerProfile = { ...defaults, photos: [] };
   if (typeof window === 'undefined') return base;
+  let storedFullName = '';
+  let storedFamilyName = '';
+  let storedFamilyMembers = '';
+  let storedPreferences = '';
+  let storedNotes = '';
   try {
     const raw = localStorage.getItem(OWNER_PROFILE_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object') {
-        base.fullName = String(parsed.fullName || '').trim();
-        base.familyName = String(parsed.familyName || '').trim();
-        base.familyMembers = String(parsed.familyMembers || '').trim();
-        base.preferences = String(parsed.preferences || '').trim();
-        base.notes = String(parsed.notes || '').trim();
+        storedFullName = String(parsed.fullName || '').trim();
+        storedFamilyName = String(parsed.familyName || '').trim();
+        storedFamilyMembers = String(parsed.familyMembers || '').trim();
+        storedPreferences = String(parsed.preferences || '').trim();
+        storedNotes = String(parsed.notes || '').trim();
         base.photos = Array.isArray(parsed.photos)
           ? parsed.photos.filter((p: any) => p && typeof p.dataUrl === 'string').slice(0, 8)
           : [];
@@ -621,21 +717,27 @@ export function getStoredOwnerProfile(): OwnerProfile {
     if (nativeRaw) {
       const nativeParsed = JSON.parse(nativeRaw);
       if (nativeParsed && typeof nativeParsed === 'object') {
-        if (!base.fullName && nativeParsed.fullName) base.fullName = String(nativeParsed.fullName).trim();
-        if (!base.familyName && nativeParsed.familyName) base.familyName = String(nativeParsed.familyName).trim();
-        if (!base.familyMembers && nativeParsed.familyMembers) base.familyMembers = String(nativeParsed.familyMembers).trim();
-        if (!base.preferences && nativeParsed.preferences) base.preferences = String(nativeParsed.preferences).trim();
-        if (!base.notes && nativeParsed.notes) base.notes = String(nativeParsed.notes).trim();
+        if (!storedFullName && nativeParsed.fullName) storedFullName = String(nativeParsed.fullName).trim();
+        if (!storedFamilyName && nativeParsed.familyName) storedFamilyName = String(nativeParsed.familyName).trim();
+        if (!storedFamilyMembers && nativeParsed.familyMembers) storedFamilyMembers = String(nativeParsed.familyMembers).trim();
+        if (!storedPreferences && nativeParsed.preferences) storedPreferences = String(nativeParsed.preferences).trim();
+        if (!storedNotes && nativeParsed.notes) storedNotes = String(nativeParsed.notes).trim();
       }
     }
   } catch {}
 
-  if (!base.fullName) {
+  if (!storedFullName) {
     try {
       const legacyName = String(localStorage.getItem('jarvis_user_name') || window.JarvisAndroid?.getUserName?.() || '').trim();
-      if (legacyName) base.fullName = legacyName;
+      if (legacyName) storedFullName = legacyName;
     } catch {}
   }
+
+  base.fullName = storedFullName || defaults.fullName;
+  base.familyName = storedFamilyName || defaults.familyName;
+  base.familyMembers = storedFamilyMembers || defaults.familyMembers;
+  base.preferences = storedPreferences || defaults.preferences;
+  base.notes = storedNotes || defaults.notes;
   return base;
 }
 

@@ -363,6 +363,20 @@ function extractLockPinSetupServer(command: string): string | null {
   return digits ? digits[1] : null;
 }
 
+function isLockPhoneCommandServer(command: string): boolean {
+  const lower = command.toLowerCase().trim();
+  if (/\b(unlock|khol|pin|password|passcode|setting|settings|battery|wifi|whatsapp|instagram|spotify|app)\b|\d{4,}/.test(lower)) {
+    return false;
+  }
+  if (/अनलॉक|खोल|पिन|पासवर्ड|सेटिंग/.test(command)) {
+    return false;
+  }
+  return (
+    /\b(?:lock\s+(?:the\s+|my\s+)?(?:phone|screen|device|mobile)|(?:phone|screen|device|mobile)\s+(?:ko\s+)?lock(?:\s+(?:karo|kar\s*do|ho\s*jao|hojao|karna|kardo|lagao|laga\s*do))?|lock\s+ho\s*jao)\b/i.test(lower) ||
+    /फोन\s*(?:को\s*)?लॉक(?:\s*(?:करो|कर\s*दो|हो\s*जाओ|लगा\s*दो))?|स्क्रीन\s*(?:को\s*)?लॉक(?:\s*(?:करो|कर\s*दो|हो\s*जाओ))?|लॉक\s*(?:करो|कर\s*दो|हो\s*जाओ)/.test(command)
+  );
+}
+
 function isUnlockPhoneCommandServer(command: string): boolean {
   const lower = command.toLowerCase().trim();
   if (/\b(setting|settings|battery|wifi|whatsapp|instagram|spotify)\b/.test(lower)) return false;
@@ -643,6 +657,7 @@ function parseCommandLocally(
     lower.includes('sandesh') ||
     /मैसेज|संदेश|भेजो|भेज\s*दो|लिखो/.test(command);
 
+  const wantsLockPhone = isLockPhoneCommandServer(command);
   const lockPinToSave = extractLockPinSetupServer(command);
   const wantsPhoneUnlock = isUnlockPhoneCommandServer(command);
   const hasMessagingOrAppCue = /\b(whatsapp|instagram|insta|spotify|youtube|message|msg|send|call|dial|open|search|bhejo|kholo)\b/i.test(command);
@@ -862,6 +877,17 @@ function parseCommandLocally(
       /^(?:(?:hey|hay|he|ok|okay|yes|hi|haan|ha|listen|हे|ओके|यस|हाँ|हां|सुनो)[,\s]+)?(?:जार्विस[,\s]+|jarvis[,\s]+)?(?:ruko|ruk\s*jao|bas|bas\s*karo|chup|band\s*karo|stop\s*karo)$/i.test(cleanForStop) ||
       /^(?:(?:हे|ओके|यस|हाँ|हां|सुनो)[,\s]+)?(?:जार्विस[,\s]+)?(?:स्टॉप|रुको|रुक\s*जाओ|बस|बस\s*करो|चुप|चुप\s*हो\s*जाओ|बंद\s*करो)(?:\s+प्लीज)?$/.test(command.trim()));
 
+  const wantsReadNotifications =
+    !/\b(?:open|pull\s*down|swipe\s*down)\s+notification\s*(?:panel|bar|shade)\b|नोटिफिकेशन\s*पैनल/i.test(command) &&
+    (/\b(?:read|check|any|unread|new|missed|tell\s+me)\s+(?:my\s+|recent\s+|all\s+|important\s+)?(?:notifications?|alerts?|messages?)\b/i.test(lower) ||
+      /\b(?:koi\s+(?:naya\s+|important\s+)?(?:message|msg|notification)|notification\s+(?:padho|batao|sunao|check))\b/i.test(lower) ||
+      /(?:नोटिफिकेशन|मैसेज)\s*(?:पढ़ो|बताओ|सुनाओ|चेक\s*करो)/.test(command));
+
+  const wantsProactiveBriefing =
+    /\b(?:brief\s+me|morning\s+briefing|daily\s+briefing|status\s+report|proactive\s+(?:brief|briefing|report)|sitrep|give\s+me\s+a\s+brief)\b/i.test(lower) ||
+    /\b(?:kya\s+chal\s+raha|aaj\s+ka\s+haal|poora\s+status|pura\s+status)\b/i.test(lower) ||
+    /(?:ब्रीफिंग|स्टेटस\s*रिपोर्ट|आज\s*का\s*हाल)/.test(command);
+
   // 0. Stop speaking, Lock unlock, Lock PIN setup, Permissions, Call controls, Name setup, Standby, or Device Settings
   if (isStopSpeaking) {
     intent = 'STOP_SPEAKING';
@@ -872,12 +898,12 @@ function parseCommandLocally(
     intent = 'BUSY_CALL_MODE';
     busyEnabled = true;
     callReason = /\b(?:naha|bath|shower)\b|नहा/i.test(command)
-      ? 'He is taking a bath right now and cannot take your call.'
+      ? 'Hello, boss is busy right now. Boss is taking a bath.'
       : /\bmeeting\b/i.test(lower)
-      ? 'He is in a meeting right now and cannot take your call.'
+      ? 'Hello, boss is busy right now. Boss is in a meeting.'
       : /\bdriv/i.test(lower)
-      ? 'He is driving right now and cannot take your call.'
-      : 'He is busy right now and cannot take your call.';
+      ? 'Hello, boss is busy right now. Boss is driving.'
+      : 'Hello, boss is busy right now. Boss is outside the home.';
   } else if (isCallEndCue) {
     intent = 'CALL_CONTROL';
     callAction = 'end';
@@ -888,10 +914,14 @@ function parseCommandLocally(
     if (speakMatch && speakMatch[1]) {
       callReason = speakMatch[1].trim();
     } else if (/\b(?:naha|bath)\b|नहा/i.test(command)) {
-      callReason = 'He is taking a bath right now and will call you back soon.';
+      callReason = 'Hello, boss is busy right now. Boss is taking a bath.';
     } else if (/\bbusy\b|व्यस्त/i.test(command)) {
-      callReason = 'He is busy right now and will call you back shortly.';
+      callReason = 'Hello, boss is busy right now. Boss is outside the home.';
     }
+  } else if (wantsReadNotifications) {
+    intent = 'READ_NOTIFICATIONS';
+  } else if (wantsProactiveBriefing) {
+    intent = 'PROACTIVE_BRIEFING';
   } else if (alarmTimerServer) {
     intent = 'SET_ALARM_TIMER';
   } else if (cameraCaptureServer) {
@@ -901,6 +931,8 @@ function parseCommandLocally(
   } else if (screenAssistServer) {
     intent = 'SCREEN_ASSIST';
     searchQuery = screenAssistServer.searchQuery;
+  } else if (wantsLockPhone) {
+    intent = 'LOCK_PHONE';
   } else if (lockPinToSave) {
     intent = 'SET_LOCK_PIN';
     pinCode = lockPinToSave;
@@ -1099,6 +1131,9 @@ function parseCommandLocally(
         ? 'जी सर, कॉल काट रहा हूँ।'
         : callReason || 'जी सर, कॉल उठा रहा हूँ।'
       : englishText;
+  } else if (intent === 'LOCK_PHONE') {
+    englishText = 'Yes, Sir. Locking your phone screen now.';
+    spokenText = isHindiMode ? 'जी सर, फोन की स्क्रीन लॉक कर रहा हूँ।' : englishText;
   } else if (intent === 'SET_LOCK_PIN') {
     englishText = 'Yes sir, your device lock PIN has been saved securely on this phone for voice unlock.';
     spokenText = isHindiMode
@@ -1128,6 +1163,12 @@ function parseCommandLocally(
   } else if (intent === 'SHOW_OWNER_PHOTOS') {
     englishText = 'Opening your Owner Photo Vault.';
     spokenText = isHindiMode ? 'जी सर, आपकी फोटो वॉल्ट खोल रहा हूँ।' : englishText;
+  } else if (intent === 'READ_NOTIFICATIONS') {
+    englishText = 'Checking your recent important notifications, sir.';
+    spokenText = isHindiMode ? 'जी सर, आपके ज़रूरी नोटिफिकेशन चेक कर रहा हूँ।' : englishText;
+  } else if (intent === 'PROACTIVE_BRIEFING') {
+    englishText = 'Compiling your J.A.R.V.I.S. status briefing, sir.';
+    spokenText = isHindiMode ? 'जी सर, आपकी ताज़ा ब्रीफिंग तैयार कर रहा हूँ।' : englishText;
   } else if (intent === 'SET_ALARM_TIMER') {
     if (alarmTimerServer?.timerSeconds) {
       const mins = Math.floor(alarmTimerServer.timerSeconds / 60);
@@ -1390,18 +1431,49 @@ function parseCommandLocally(
           : 'शीर्ष एनीमे नाम: अटैक ऑन टाइटन, डेथ नोट, फुलमेटल अल्केमिस्ट, डीमन स्लेयर, जुजुत्सु काइसेन, सोलो लेवलिंग, वन पीस, नारुतो शिपूडेन, विनलैंड सागा और स्टाइन्स गेट।'
         : englishText;
     } else if (
-      /\b(?:what(?:'s| is)\s+my\s+name|who\s+am\s+i|tell\s+me\s+my\s+name|mera\s+naam\s+kya|main\s+kaun\s+hu)\b/i.test(lower) ||
-      /मेरा\s*नाम\s*क्या\s*है|मैं\s*कौन\s*हूँ/.test(command)
+      /\b(?:what(?:'s| is)\s+my\s+name|who\s+am\s+i|tell\s+me\s+my\s+name|mera\s+naam\s+kya|main\s+kaun\s+hu|my\s+(?:family|khandaan|khandan|father|dad|papa|brother|bhai|sister|behen|age|dob|birthday|date\s+of\s+birth|info|details|dossier|profile)|mere\s+(?:khandaan|khandan|parivar|papa|father|bhai|brother|behen|sister|baare|umr|age)|sab\s+batao\s+mere\s+baare|kitne\s+saal|kab\s+paida|birth\s*date|eldest|youngest|bada\s+kaun|chhota\s+kaun|family\s+order)\b/i.test(lower) ||
+      /मेरा\s*नाम\s*क्या|मैं\s*कौन\s*हूँ|मेरे\s*(?:बारे|खानदान|परिवार|पापा|भाई|बहन|जन्म|उम्र)|कितने\s*साल|सबसे\s*बड़ा|सबसे\s*छोटा/.test(command)
     ) {
-      const savedName = String(deviceContext?.userName || '').trim();
-      if (savedName) {
-        englishText = `Your name is ${savedName}, sir.`;
-        spokenText = isHindiMode ? `सर, आपका नाम ${savedName} है।` : englishText;
-      } else {
-        englishText = 'You haven\'t told me your name yet, sir. Just say "My name is ..." and I will remember it.';
+      const prof = deviceContext?.ownerProfile;
+      const savedName = String(prof?.fullName || deviceContext?.userName || 'Hashmi Syed Adnan Mohammed').trim();
+      const familyName = String(prof?.familyName || 'Hashmi Family (हाश्मी खानदान)').trim();
+      const familyMembers = String(
+        prof?.familyMembers ||
+          'Father: Hashmi Syed Mohammed Yakub | Brothers: Ayaan Hashmi, Firoz Hashmi | Sisters: Mehak Hashmi, Masira Hashmi | Order (Eldest to Youngest): 1. Mehak Hashmi, 2. Hashmi Syed Adnan Mohammed, 3. Ayaan Hashmi, 4. Firoz Hashmi, 5. Masira Hashmi'
+      ).trim();
+      const prefs = String(prof?.preferences || 'Age: 16 years | Date of Birth: 5 January 2010 (5 जनवरी 2010)').trim();
+
+      if (/\b(?:father|dad|papa|abbu|abba)\b|पापा|पिता|अब्बा/.test(lower + command)) {
+        englishText = 'Your father is Hashmi Syed Mohammed Yakub, Sir.';
+        spokenText = isHindiMode ? 'जी सर, आपके पापा का नाम हाश्मी सैयद मोहम्मद याकूब है।' : englishText;
+      } else if (/\b(?:brother|brothers|bhai)\b|भाई/.test(lower + command)) {
+        englishText = 'You have two brothers, Sir: Ayaan Hashmi and Firoz Hashmi.';
+        spokenText = isHindiMode ? 'जी सर, आपके दो भाई हैं: अयान हाश्मी और फ़िरोज़ हाश्मी।' : englishText;
+      } else if (/\b(?:sister|sisters|behen|bahan|behn)\b|बहन|बहना/.test(lower + command)) {
+        englishText = 'You have two sisters, Sir: Mehak Hashmi (eldest) and Masira Hashmi (youngest).';
+        spokenText = isHindiMode ? 'जी सर, आपकी दो बहनें हैं: महक हाश्मी (सबसे बड़ी) और मसीरा हाश्मी (सबसे छोटी)।' : englishText;
+      } else if (/\b(?:age|old|kitne\s+saal|dob|birthday|birth\s*date|date\s+of\s+birth|paida|umr)\b|उम्र|साल|जन्म/.test(lower + command)) {
+        englishText = 'You are 16 years old, Sir—born on 5 January 2010.';
+        spokenText = isHindiMode ? 'जी सर, आपकी उम्र 16 साल है और आपकी जन्मतिथि 5 जनवरी 2010 है।' : englishText;
+      } else if (/\b(?:eldest|youngest|order|bada|chhota|badi|chhoti)\b|सबसे\s*बड़|सबसे\s*छोट/.test(lower + command)) {
+        englishText =
+          'From eldest to youngest: 1. Mehak Hashmi, 2. You (Adnan Hashmi), 3. Ayaan Hashmi, 4. Firoz Hashmi, and 5. Masira Hashmi.';
         spokenText = isHindiMode
-          ? 'सर, आपने अभी तक मुझे अपना नाम नहीं बताया है। बस "मेरा नाम ... है" बोलें, मैं याद रख लूँगा।'
+          ? 'जी सर, बड़े से छोटे का क्रम है: 1. महक हाश्मी (सबसे बड़ी), 2. आप अदनान हाश्मी, 3. अयान हाश्मी, 4. फ़िरोज़ हाश्मी, और 5. मसीरा हाश्मी (सबसे छोटी)।'
           : englishText;
+      } else if (/\b(?:family|khandaan|khandan|parivar)\b|खानदान|परिवार/.test(lower + command)) {
+        englishText = `Sir, you belong to ${familyName}. ${familyMembers}.`;
+        spokenText = isHindiMode
+          ? `जी सर, आपका खानदान ${familyName} है। परिवार में पापा हाश्मी सैयद मोहम्मद याकूब, दो बहनें महक हाश्मी व मसीरा हाश्मी, और दो भाई अयान हाश्मी व फ़िरोज़ हाश्मी हैं।`
+          : englishText;
+      } else if (/\b(?:about\s+me|info|details|dossier|profile|baare)\b|मेरे\s*बारे|जानकारी/.test(lower + command)) {
+        englishText = `You are ${savedName} (${prefs}), from ${familyName}. ${familyMembers}.`;
+        spokenText = isHindiMode
+          ? `जी सर, आपका पूरा नाम ${savedName} है। उम्र 16 साल (जन्म 5 जनवरी 2010)। पापा का नाम हाश्मी सैयद मोहम्मद याकूब, बहनें महक हाश्मी और मसीरा हाश्मी, और भाई अयान हाश्मी व फ़िरोज़ हाश्मी हैं।`
+          : englishText;
+      } else {
+        englishText = `Your name is ${savedName}, Sir.`;
+        spokenText = isHindiMode ? `जी सर, आपका नाम ${savedName} है।` : englishText;
       }
     } else if (
       /\b(?:what(?:'s| is)\s+your\s+name|tumhara\s+naam\s+kya|aapka\s+naam\s+kya)\b/i.test(lower) ||
@@ -1538,11 +1610,17 @@ app.post('/api/jarvis/process', async (req, res) => {
     const safeScreenText = String(screenContextText || '').trim().slice(0, 2600);
 
     const safeOwnerProfile = {
-      fullName: String(ownerProfile?.fullName || deviceContext?.userName || '').trim(),
-      familyName: String(ownerProfile?.familyName || '').trim(),
-      familyMembers: String(ownerProfile?.familyMembers || '').trim(),
-      preferences: String(ownerProfile?.preferences || '').trim(),
-      notes: String(ownerProfile?.notes || '').trim(),
+      fullName: String(ownerProfile?.fullName || deviceContext?.userName || '').trim() || 'Hashmi Syed Adnan Mohammed',
+      familyName: String(ownerProfile?.familyName || '').trim() || 'Hashmi Family (हाश्मी खानदान)',
+      familyMembers:
+        String(ownerProfile?.familyMembers || '').trim() ||
+        'Father: Hashmi Syed Mohammed Yakub | Brothers: Ayaan Hashmi, Firoz Hashmi | Sisters: Mehak Hashmi, Masira Hashmi | Order (Eldest to Youngest): 1. Mehak Hashmi (eldest sister), 2. Hashmi Syed Adnan Mohammed (me), 3. Ayaan Hashmi, 4. Firoz Hashmi, 5. Masira Hashmi (youngest sister)',
+      preferences:
+        String(ownerProfile?.preferences || '').trim() ||
+        'Age: 16 years | Date of Birth: 5 January 2010 (5 जनवरी 2010) | Language: Hindi & English',
+      notes:
+        String(ownerProfile?.notes || '').trim() ||
+        'Hands-free Iron Man style personal profile loaded with complete family tree and birth details.',
       photoCount: Array.isArray(ownerProfile?.photos) ? ownerProfile.photos.length : 0,
       photoLabels: Array.isArray(ownerProfile?.photos)
         ? ownerProfile.photos.map((p: any) => String(p?.label || 'Photo')).slice(0, 8)
@@ -1605,20 +1683,23 @@ app.post('/api/jarvis/process', async (req, res) => {
 
     const personalityInstruction =
       personalityMode === 'friend'
-        ? 'PERSONALITY: Speak warmly and casually like the user\'s loyal best friend ("buddy", "bro", "my friend" in English, or warm friendly idioms in the active language), supportive, witty, and human while completing every task reliably.'
+        ? 'PERSONALITY: Loyal, witty best-friend J.A.R.V.I.S. — warm, razor-sharp, conversational ("Sir" or friendly buddy vibe in English/Hinglish), zero robotic filler.'
         : personalityMode === 'formal'
-        ? 'PERSONALITY: Speak formally and crisply like Tony Stark\'s classic AI ("Yes sir", "Right away, sir"), dignified and efficient.'
-        : 'PERSONALITY: Balanced Stark AI + Best Friend! Use respectful "Yes sir" (or respectful equivalent in the active language) when executing commands (opening apps, calling, WhatsApp, system actions), and shift naturally into a warm, caring, witty friend during casual conversation, questions, jokes, or personal chats!';
+        ? 'PERSONALITY: Authentic Iron Man J.A.R.V.I.S. — impeccably calm, loyal, refined British composure ("Yes, Sir", "Right away, Sir"), subtle dry wit, crisp under pressure.'
+        : 'PERSONALITY: Authentic Iron Man J.A.R.V.I.S. with human warmth — always open/close with calm loyalty ("Yes, Sir" or respectful "जी सर" in Hindi/Hinglish), subtly witty like Tony Stark\'s trusted AI, and razor-concise (1-2 spoken sentences max for commands).';
 
-    const systemPrompt = `You are J.A.R.V.I.S. — combining Tony Stark's razor-sharp genius with the natural warmth, humor, and real-human vibe of talking to a close friend (like saying "Feroz yeh kaam kar de yaar").
-Your owner trusts you completely. You operate their phone/apps hands-free (WhatsApp, YouTube, Spotify, Instagram, Telegram, Maps, Chrome, Play Store, Camera/Selfie, Timers/Alarms, screen reading & translation, tapping buttons/toggles/scroll/back/home), place real calls, send messages, answer world knowledge, and give direct helpful recommendations.
+    const systemPrompt = `You are J.A.R.V.I.S. — Tony Stark's iconic, loyal, razor-sharp AI butler & companion living inside the user's Android smartphone.
+You operate their phone completely hands-free (WhatsApp, YouTube, Spotify, Instagram, Telegram, Maps, Chrome, Play Store, Camera/Selfie, Timers/Alarms, screen reading & translation, notifications, auto-answering calls, tapping buttons/toggles/scroll/back/home), place real calls, send messages, answer world knowledge, and keep a calm, witty composure in every situation.
 
 ${personalityInstruction}
 
-HUMAN-LIKE COMPANION & EXPERT GUIDELINES:
-- Talk like a genuine smart human friend, NEVER robotic or stiff. Understand casual Hinglish, Hindi, English, and mixed sentences effortlessly (e.g. "I want to eat your pancreas wali movie dekhne ka hai, kahan se dekhu?").
-- When asked where to watch movies/anime (like "I Want to Eat Your Pancreas", "Your Name", etc.), name real legal streaming/rental options available in India & globally right away (e.g. Crunchyroll, Netflix, Amazon Prime Video, Apple TV, YouTube Movies) in friendly conversational Hinglish/English — NEVER say "I have no live locations" or ask them to check internet!
+AUTHENTIC J.A.R.V.I.S. & HUMAN COMPANION GUIDELINES:
+- Speak naturally with calm elegance and zero robotic disclaimers — NEVER say "As an AI language model", "I have no live locations", or ask them to check their internet!
+- Keep replies crisp (1–2 natural sentences when confirming tasks or giving quick answers) so spoken TTS sounds crisp, realistic, and immediate. Add subtle dry Iron Man wit when fitting ("Right away, Sir. Try not to break anything while I set that timer.").
+- Understand casual Hinglish, Hindi, English, and mixed sentences effortlessly (e.g. "I want to eat your pancreas wali movie dekhne ka hai, kahan se dekhu?").
+- When asked where to watch movies/anime (like "I Want to Eat Your Pancreas", "Your Name", etc.), name real legal streaming/rental options available in India & globally right away (e.g. Crunchyroll, Netflix, Amazon Prime Video, Apple TV, YouTube Movies) right away!
 - SCREEN AWARENESS (CURRENT VISIBLE SCREEN TEXT): If screen text is provided below and user asks to translate ("screen pe kya hai translate karo"), check price ("kitne ki cheez hai?"), identify what's on screen, or search it -> classify intent as "SCREEN_ASSIST", directly translate/read prices/explain the exact product or text from CURRENT VISIBLE SCREEN TEXT in "hindiVoiceReply"!
+- NOTIFICATIONS & BRIEFING: If user asks to read unread notifications/messages -> intent "READ_NOTIFICATIONS". If user asks for a briefing / status report / "brief me" -> intent "PROACTIVE_BRIEFING".
 - Know the owner deeply from OWNER MEMORY VAULT (name, family/khandaan, preferences, notes, photos).
 - For timers ("set a timer of 2 minutes") or alarms ("alarm of 7 o'clock"), use intent "SET_ALARM_TIMER" with exact timerSeconds or 24-hour alarmHour + alarmMinute!
 - For camera/selfie ("open camera and take selfie", "photo khicho"), use intent "CAMERA_CAPTURE" with useFrontCamera: true/false!
@@ -1634,7 +1715,7 @@ ${safeScreenText ? safeScreenText : '(No external app screen text captured right
 
 CRITICAL LANGUAGE RULE (STRICT):
 1. Understand ANY language or Hinglish naturally!
-2. "hindiVoiceReply" (spoken aloud by TTS) should match the user's vibe: if user spoke Hindi or Hinglish (even in Roman script like "kahan se dekhu", "translate karo", "yeh kitne ki cheez hai"), reply in warm, natural conversational Hindi/Hinglish (Devanagari or clean Hinglish — friendly & crisp, 1-3 sentences). If user spoke pure English, reply in warm natural English unless activeLanguage is Hindi!
+2. "hindiVoiceReply" (spoken aloud by TTS) should match the user's vibe: if user spoke Hindi or Hinglish (even in Roman script like "kahan se dekhu", "translate karo", "yeh kitne ki cheez hai"), reply in warm, natural conversational Hindi/Hinglish ("जी सर..." — crisp 1-2 sentences). If user spoke pure English, reply in crisp Iron Man J.A.R.V.I.S. English ("Yes, Sir...") unless activeLanguage is Hindi!
    - Do NOT switch the persistent app language unless the user EXPLICITLY asks to switch languages (SET_LANGUAGE).
 3. "englishActionSummary": Concise, clear English summary/answer for the telemetry card.
 
@@ -1653,11 +1734,14 @@ ${JSON.stringify({ ...resolvedDeviceContext, ownerProfile: undefined, screenCont
 CONFIGURED WAKE WORD: "${customWakeWord}"
 
 TASK CLASSIFICATION:
+- READ_NOTIFICATIONS: Read/summarize unread important notifications or messages.
+- PROACTIVE_BRIEFING: Morning/daily briefing, schedule/battery/notification sitrep.
 - SET_ALARM_TIMER: Set countdown timer (actionPayload.timerSeconds) or clock alarm (actionPayload.alarmHour 0-23, actionPayload.alarmMinute 0-59, actionPayload.alarmLabel).
 - CAMERA_CAPTURE: Open camera or take selfie (actionPayload.useFrontCamera boolean).
 - SCREEN_ASSIST: Translate, check price, explain, summarize, or search what is currently on the phone screen (actionPayload.screenAction: "translate"|"price"|"search"|"read"|"summarize", optional clean actionPayload.searchQuery if user wants to Google-search the item).
 - SET_LANGUAGE: ONLY when user explicitly asks to switch/turn to Hindi, English, or another language.
-- SAVE_PROFILE_DATA, SHOW_OWNER_PHOTOS, UI_CONTROL, WEB_LINK_DOWNLOAD, DEVICE_SETTING, CALL_CONTACT, INSTAGRAM_SEND, PLAY_MUSIC, WHATSAPP_SEND, SEARCH_WEB, LAUNCH_APP, SYSTEM_VOLUME, SYSTEM_BRIGHTNESS, SET_USER_NAME, OPEN_OVERLAY_PERMISSION, OPEN_ACCESSIBILITY_PERMISSION, BUSY_CALL_MODE, CALL_CONTROL, SYSTEM_DIAGNOSTIC, SYSTEM_TERMINAL, GENERAL_CONVERSATION.
+- SAVE_PROFILE_DATA, SHOW_OWNER_PHOTOS, LOCK_PHONE, UNLOCK_PHONE, SET_LOCK_PIN, UI_CONTROL, WEB_LINK_DOWNLOAD, DEVICE_SETTING, CALL_CONTACT, INSTAGRAM_SEND, PLAY_MUSIC, WHATSAPP_SEND, SEARCH_WEB, LAUNCH_APP, SYSTEM_VOLUME, SYSTEM_BRIGHTNESS, SET_USER_NAME, OPEN_OVERLAY_PERMISSION, OPEN_ACCESSIBILITY_PERMISSION, BUSY_CALL_MODE, CALL_CONTROL, SYSTEM_DIAGNOSTIC, SYSTEM_TERMINAL, GENERAL_CONVERSATION.
+- LOCK_PHONE: Lock the Android phone screen when user says "lock phone", "phone lock ho jao", "lock screen", or "फोन लॉक कर दो".
 
 Produce pure structured JSON conforming to the schema.`;
 
@@ -1673,7 +1757,7 @@ Produce pure structured JSON conforming to the schema.`;
         properties: {
           intent: {
             type: Type.STRING,
-            description: 'Primary intent (SET_ALARM_TIMER, CAMERA_CAPTURE, SCREEN_ASSIST, SET_LANGUAGE, SET_USER_NAME, SAVE_PROFILE_DATA, SHOW_OWNER_PHOTOS, UI_CONTROL, WEB_LINK_DOWNLOAD, OPEN_OVERLAY_PERMISSION, OPEN_ACCESSIBILITY_PERMISSION, CALL_CONTROL, BUSY_CALL_MODE, DEVICE_SETTING, CALL_CONTACT, INSTAGRAM_SEND, PLAY_MUSIC, WHATSAPP_SEND, SEARCH_WEB, LAUNCH_APP, SYSTEM_VOLUME, SYSTEM_BRIGHTNESS, SYSTEM_TERMINAL, SYSTEM_DIAGNOSTIC, GENERAL_CONVERSATION)',
+            description: 'Primary intent (READ_NOTIFICATIONS, PROACTIVE_BRIEFING, SET_ALARM_TIMER, CAMERA_CAPTURE, SCREEN_ASSIST, SET_LANGUAGE, SET_USER_NAME, SAVE_PROFILE_DATA, SHOW_OWNER_PHOTOS, LOCK_PHONE, UNLOCK_PHONE, SET_LOCK_PIN, UI_CONTROL, WEB_LINK_DOWNLOAD, OPEN_OVERLAY_PERMISSION, OPEN_ACCESSIBILITY_PERMISSION, CALL_CONTROL, BUSY_CALL_MODE, DEVICE_SETTING, CALL_CONTACT, INSTAGRAM_SEND, PLAY_MUSIC, WHATSAPP_SEND, SEARCH_WEB, LAUNCH_APP, SYSTEM_VOLUME, SYSTEM_BRIGHTNESS, SYSTEM_TERMINAL, SYSTEM_DIAGNOSTIC, GENERAL_CONVERSATION)',
           },
           englishActionSummary: {
             type: Type.STRING,
@@ -1805,9 +1889,12 @@ Produce pure structured JSON conforming to the schema.`;
     } else {
       // Guardrail: never let a plain-text fallback or missed Hindi phrasing downgrade an actionable phone command
       const actionableIntents = new Set([
+        'READ_NOTIFICATIONS',
+        'PROACTIVE_BRIEFING',
         'SET_ALARM_TIMER',
         'CAMERA_CAPTURE',
         'SCREEN_ASSIST',
+        'LOCK_PHONE',
         'UNLOCK_PHONE',
         'SET_LOCK_PIN',
         'SET_USER_NAME',

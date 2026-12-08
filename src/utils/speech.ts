@@ -135,20 +135,18 @@ export class JarvisSpeechEngine {
             this.stopSpeaking();
             return;
           }
+          const tLow = transcript.toLowerCase();
+          const isTtsEcho = Boolean(this.lastSpokenTextLower && this.lastSpokenTextLower.includes(tLow));
           if (this.isWakeAckSpeaking) {
-            const tLow = transcript.toLowerCase();
-            if (tLow.length >= 2 && (!this.lastSpokenTextLower || !this.lastSpokenTextLower.includes(tLow))) {
+            if (tLow.length >= 2 && !isTtsEcho) {
               this.stopSpeaking();
               this.processRecognizedText(isFinal ? transcript : '', isFinal ? '' : transcript);
             }
             return;
           }
-          if (this.matchesStrictWakePhrase(transcript)) {
-            const tLow = transcript.toLowerCase();
-            if (!this.lastSpokenTextLower || !this.lastSpokenTextLower.includes(tLow)) {
-              this.stopSpeaking();
-              this.processRecognizedText(isFinal ? transcript : '', isFinal ? '' : transcript);
-            }
+          if (!isTtsEcho && (this.matchesStrictWakePhrase(transcript) || (isFinal && this.isIntentionalFollowUpCommand(transcript)))) {
+            this.stopSpeaking();
+            this.processRecognizedText(isFinal ? transcript : '', isFinal ? '' : transcript);
           }
           return;
         }
@@ -299,14 +297,14 @@ export class JarvisSpeechEngine {
     const clean = strippedText.trim().toLowerCase();
     const words = clean.split(/\s+/).filter(Boolean);
     if (this.isIncompleteTrailingPhrase(clean)) {
-      return 1550;
+      return 980;
     }
-    // Instant short 1-shot commands ("open whatsapp", "stop", "what time is it", "flashlight on", "call uthao")
+    // Instant short 1-shot commands ("open whatsapp", "lock phone", "what time is it", "flashlight on", "call uthao")
     if (
       words.length <= 3 &&
       !/\b(search|find|youtube|instagram|spotify|google|explain|define|inside|send|whatsapp|message|naha|busy)\b|सर्च|भेजो|इंस्टाग्राम|यूट्यूब/i.test(clean)
     ) {
-      return 480;
+      return 290;
     }
     // Multi-clause, search, dictation, call-handling or long natural sentences wait until speaker finishes full sentence
     const isSearchOrMultiClause =
@@ -314,7 +312,7 @@ export class JarvisSpeechEngine {
       /\b(?:search|find|youtube|yt|instagram|insta|spotify|google|inside|about|between|difference|explain|define|send|whatsapp|message|msg|text|that|saying|ki|naha|bath|busy|aur\s+bol)\b|सर्च|इंस्टाग्राम|यूट्यूब|मैसेज|भेजो|नहा/i.test(
         clean
       );
-    return isSearchOrMultiClause ? 1500 : 780;
+    return isSearchOrMultiClause ? 980 : 520;
   }
 
   private isIntentionalFollowUpCommand(text: string): boolean {
@@ -596,20 +594,18 @@ export class JarvisSpeechEngine {
               this.stopSpeaking();
               return;
             }
+            const tLow = combined.toLowerCase();
+            const isTtsEcho = Boolean(this.lastSpokenTextLower && this.lastSpokenTextLower.includes(tLow));
             if (this.isWakeAckSpeaking) {
-              const tLow = combined.toLowerCase();
-              if (tLow.length >= 2 && (!this.lastSpokenTextLower || !this.lastSpokenTextLower.includes(tLow))) {
+              if (tLow.length >= 2 && !isTtsEcho) {
                 this.stopSpeaking();
                 this.processRecognizedText(finalTranscript, interimTranscript);
               }
               return;
             }
-            if (this.matchesStrictWakePhrase(combined)) {
-              const tLow = combined.toLowerCase();
-              if (!this.lastSpokenTextLower || !this.lastSpokenTextLower.includes(tLow)) {
-                this.stopSpeaking();
-                this.processRecognizedText(finalTranscript, interimTranscript);
-              }
+            if (!isTtsEcho && (this.matchesStrictWakePhrase(combined) || (Boolean(finalTranscript) && this.isIntentionalFollowUpCommand(combined)))) {
+              this.stopSpeaking();
+              this.processRecognizedText(finalTranscript, interimTranscript);
             }
           }
           return;
@@ -759,10 +755,10 @@ export class JarvisSpeechEngine {
     if (typeof window === 'undefined') return;
     if (!text || !text.trim()) return;
 
-    const langCode = options.langCode || 'en-US';
+    const langCode = options.langCode || 'en-IN';
     const langPrefix = langCode.split('-')[0].toLowerCase();
-    const rate = options.rate || 0.95;
-    const pitch = options.pitch || 0.98;
+    const rate = options.rate ?? 1.02;
+    const pitch = options.pitch ?? 1.02;
     const isWakeAck = /^(?:yes[\s,]*sir!?|जी\s*सर!?)$/i.test(text.trim());
     this.lastSpokenTextLower = text.toLowerCase().trim();
     this.isWakeAckSpeaking = isWakeAck;
@@ -842,17 +838,18 @@ export class JarvisSpeechEngine {
     }
 
     if (!selectedVoice) {
+      const naturalVoiceRe = /(?:Natural|Online|Neural|WaveNet|Studio|Siri|Samantha|Daniel|Rishi|Ryan|Madhur|Swara|Google हिन्दी|Google UK English|Google)/i;
       selectedVoice =
         voices.find(
           (v) =>
             v.lang.toLowerCase() === langCode.toLowerCase() &&
-            (v.name.includes('Natural') || v.name.includes('Google'))
+            naturalVoiceRe.test(v.name)
         ) ||
         voices.find((v) => v.lang.toLowerCase() === langCode.toLowerCase()) ||
         voices.find(
           (v) =>
             v.lang.toLowerCase().startsWith(langPrefix) &&
-            (v.name.includes('Natural') || v.name.includes('Google'))
+            naturalVoiceRe.test(v.name)
         ) ||
         voices.find((v) => v.lang.toLowerCase().startsWith(langPrefix));
     }

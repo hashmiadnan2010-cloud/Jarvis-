@@ -27,6 +27,7 @@ export const DownloadModal: React.FC<DownloadModalProps> = ({
   sharedUrl,
 }) => {
   const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedWorkflow, setCopiedWorkflow] = useState(false);
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
 
   if (!isOpen) return null;
@@ -36,6 +37,99 @@ export const DownloadModal: React.FC<DownloadModalProps> = ({
     setCopiedLink(true);
     jarvisAudio.playTaskSuccess();
     setTimeout(() => setCopiedLink(false), 2500);
+  };
+
+  const buildApkWorkflowYaml = `name: Build JARVIS Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+jobs:
+  build-android-apk:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-34 build-tools;34.0.0'
+
+      - name: Install Dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Build Web Bundle
+        run: npx vite build
+
+      - name: Install Capacitor & Add Android Platform
+        env:
+          CAPACITOR_TELEMETRY: 'off'
+        run: |
+          npm install --no-save --legacy-peer-deps @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          rm -rf android
+          npx cap add android
+
+      - name: Configure Android Permissions, Icons & WebView Audio Support
+        run: node scripts/configure-android.cjs
+
+      - name: Sync Web Assets to Android
+        env:
+          CAPACITOR_TELEMETRY: 'off'
+        run: npx cap sync android
+
+      - name: Build Debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Rename APK Artifact
+        run: |
+          mkdir -p apk-output
+          APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            APK_PATH=$(find android/app/build/outputs/apk -type f -name "*.apk" | head -n 1)
+          fi
+          test -n "$APK_PATH" && test -f "$APK_PATH"
+          cp "$APK_PATH" apk-output/JARVIS-AI.apk
+          ls -lh apk-output/JARVIS-AI.apk
+
+      - name: Upload JARVIS APK Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: JARVIS-AI-APK
+          path: apk-output/JARVIS-AI.apk
+          if-no-files-found: error
+          retention-days: 30
+`;
+
+  const handleCopyWorkflow = () => {
+    navigator.clipboard.writeText(buildApkWorkflowYaml);
+    setCopiedWorkflow(true);
+    jarvisAudio.playTaskSuccess();
+    setTimeout(() => setCopiedWorkflow(false), 2500);
   };
 
   const downloadFile = (filename: string, content: string, mime: string) => {
@@ -196,7 +290,7 @@ if __name__ == "__main__":
             </button>
           )}
 
-          <div className="p-3 rounded-lg bg-black/75 border border-emerald-500/30 space-y-1.5 text-[11px] font-sans">
+          <div className="p-3 rounded-lg bg-black/75 border border-emerald-500/30 space-y-2 text-[11px] font-sans">
             <div className="flex items-center justify-between">
               <strong className="text-emerald-300">GitHub Actions APK Builder Ready (Included in Repo)</strong>
               <span className="text-[10px] font-mono text-emerald-400 bg-emerald-950/80 px-2 py-0.5 rounded border border-emerald-500/30">
@@ -205,14 +299,32 @@ if __name__ == "__main__":
             </div>
             <p className="text-slate-300 leading-relaxed">
               This project includes <code className="text-cyan-300">.github/workflows/build-apk.yml</code> and{' '}
-              <code className="text-cyan-300">capacitor.config.json</code>. Connect &amp; push to GitHub to compile{' '}
-              <strong className="text-white">JARVIS-AI.apk</strong> automatically:
+              <code className="text-cyan-300">capacitor.config.json</code>. If the workflow file was deleted on GitHub, restore it below to compile{' '}
+              <strong className="text-white">JARVIS-AI.apk</strong>:
             </p>
             <ol className="list-decimal list-inside text-slate-400 space-y-0.5 font-mono text-[10px]">
-              <li>Push project files to GitHub (<span className="text-slate-200">main</span> or <span className="text-slate-200">master</span> branch).</li>
-              <li>Open <span className="text-slate-200">Actions</span> tab &rarr; <span className="text-slate-200">Build JARVIS Android APK</span> (auto-runs on push, or click <span className="text-slate-200">Run workflow</span>).</li>
+              <li>On GitHub repo &rarr; <span className="text-slate-200">Add file &rarr; Create new file</span> named <code className="text-cyan-300">.github/workflows/build-apk.yml</code> (or upload the downloaded file below).</li>
+              <li>Open <span className="text-slate-200">Actions</span> tab &rarr; <span className="text-slate-200">Build JARVIS Android APK</span> &rarr; click <span className="text-slate-200">Run workflow</span>.</li>
               <li>Download <span className="text-emerald-300">JARVIS-AI-APK</span> from <span className="text-slate-200">Artifacts</span>, unzip <span className="text-slate-200">JARVIS-AI.apk</span>, and install on Android.</li>
             </ol>
+            <div className="flex flex-wrap gap-2 pt-1">
+              <button
+                type="button"
+                onClick={handleCopyWorkflow}
+                className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-black font-bold text-[11px] font-mono flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                {copiedWorkflow ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedWorkflow ? 'WORKFLOW COPIED' : 'COPY build-apk.yml'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => downloadFile('build-apk.yml', buildApkWorkflowYaml, 'text/yaml')}
+                className="px-3 py-1.5 rounded-lg border border-emerald-500/50 bg-emerald-950/60 hover:bg-emerald-900/60 text-emerald-300 font-bold text-[11px] font-mono flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>DOWNLOAD build-apk.yml</span>
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[11px] font-sans text-slate-300">

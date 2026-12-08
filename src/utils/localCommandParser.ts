@@ -149,6 +149,7 @@ export function isHighConfidenceFastAction(command: string, parsedLocal: { inten
     intent === 'PLAY_MUSIC' ||
     intent === 'INSTAGRAM_SEND' ||
     intent === 'STANDBY_BACKGROUND' ||
+    intent === 'LOCK_PHONE' ||
     intent === 'UNLOCK_PHONE' ||
     intent === 'SET_LOCK_PIN' ||
     intent === 'SET_USER_NAME' ||
@@ -158,6 +159,8 @@ export function isHighConfidenceFastAction(command: string, parsedLocal: { inten
     intent === 'WEB_LINK_DOWNLOAD' ||
     intent === 'SET_ALARM_TIMER' ||
     intent === 'CAMERA_CAPTURE' ||
+    intent === 'READ_NOTIFICATIONS' ||
+    intent === 'PROACTIVE_BRIEFING' ||
     intent === 'OPEN_OVERLAY_PERMISSION' ||
     intent === 'OPEN_ACCESSIBILITY_PERMISSION'
   ) {
@@ -694,6 +697,20 @@ function extractLockPinSetupClient(command: string): string | null {
   return digits ? digits[1] : null;
 }
 
+function isLockPhoneCommandClient(command: string): boolean {
+  const lower = command.toLowerCase().trim();
+  if (/\b(unlock|khol|pin|password|passcode|setting|settings|battery|wifi|whatsapp|instagram|spotify|app)\b|\d{4,}/.test(lower)) {
+    return false;
+  }
+  if (/अनलॉक|खोल|पिन|पासवर्ड|सेटिंग/.test(command)) {
+    return false;
+  }
+  return (
+    /\b(?:lock\s+(?:the\s+|my\s+)?(?:phone|screen|device|mobile)|(?:phone|screen|device|mobile)\s+(?:ko\s+)?lock(?:\s+(?:karo|kar\s*do|ho\s*jao|hojao|karna|kardo|lagao|laga\s*do))?|lock\s+ho\s*jao)\b/i.test(lower) ||
+    /फोन\s*(?:को\s*)?लॉक(?:\s*(?:करो|कर\s*दो|हो\s*जाओ|लगा\s*दो))?|स्क्रीन\s*(?:को\s*)?लॉक(?:\s*(?:करो|कर\s*दो|हो\s*जाओ))?|लॉक\s*(?:करो|कर\s*दो|हो\s*जाओ)/.test(command)
+  );
+}
+
 function isUnlockPhoneCommandClient(command: string): boolean {
   const lower = command.toLowerCase().trim();
   if (/\b(setting|settings|battery|wifi|whatsapp|instagram|spotify)\b/.test(lower)) return false;
@@ -1072,6 +1089,27 @@ function extractUiControlCommandClient(
   return null;
 }
 
+function isReadNotificationsQueryClient(command: string): boolean {
+  const lower = command.toLowerCase().trim();
+  if (/\b(?:open|pull\s*down|swipe\s*down)\s+notification\s*(?:panel|bar|shade)\b|नोटिफिकेशन\s*पैनल/.test(lower + command)) {
+    return false;
+  }
+  return (
+    /\b(?:read|check|any|unread|new|missed|tell\s+me)\s+(?:my\s+|recent\s+|all\s+|important\s+)?(?:notifications?|alerts?|messages?)\b/i.test(lower) ||
+    /\b(?:koi\s+(?:naya\s+|important\s+)?(?:message|msg|notification)|notification\s+(?:padho|batao|sunao|check)|messages?\s+(?:padho|sunao))\b/i.test(lower) ||
+    /(?:नोटिफिकेशन|मैसेज)\s*(?:पढ़ो|बताओ|सुनाओ|चेक\s*करो)|कोई\s*(?:नया\s*)?मैसेज\s*आया/.test(command)
+  );
+}
+
+function isProactiveBriefingQueryClient(command: string): boolean {
+  const lower = command.toLowerCase().trim();
+  return (
+    /\b(?:brief\s+me|morning\s+briefing|daily\s+briefing|status\s+report|proactive\s+(?:brief|briefing|report)|sitrep|give\s+me\s+a\s+brief)\b/i.test(lower) ||
+    /\b(?:kya\s+chal\s+raha|aaj\s+ka\s+haal|poora\s+status|pura\s+status)\b/i.test(lower) ||
+    /(?:ब्रीफिंग|स्टेटस\s*रिपोर्ट|आज\s*का\s*हाल)/.test(command)
+  );
+}
+
 export function parseCommandLocallyClient(
   command: string,
   customWakeWord: string = 'Jarvis',
@@ -1201,6 +1239,7 @@ export function parseCommandLocallyClient(
     lower.includes('sandesh') ||
     /मैसेज|संदेश|भेजो|भेज\s*दो|लिखो/.test(command);
 
+  const wantsLockPhone = isLockPhoneCommandClient(command);
   const lockPinToSave = extractLockPinSetupClient(command);
   const wantsPhoneUnlock = isUnlockPhoneCommandClient(command);
   const userNameToSave = extractUserNameSetupClient(command);
@@ -1215,6 +1254,8 @@ export function parseCommandLocallyClient(
   const wantsAccessibilityAutoSend = isAccessibilityAutoSendCommandClient(command);
   const busyCallCmd = extractBusyCallModeClient(command);
   const callCtrlCmd = extractCallControlClient(command);
+  const wantsReadNotifications = isReadNotificationsQueryClient(command);
+  const wantsProactiveBriefing = isProactiveBriefingQueryClient(command);
 
   let mediaAction: 'play' | 'pause' | 'next' | 'previous' | undefined;
   let pinCode: string | undefined;
@@ -1246,6 +1287,10 @@ export function parseCommandLocallyClient(
     intent = 'CALL_CONTROL';
     callAction = callCtrlCmd.callAction;
     callReason = callCtrlCmd.callReason;
+  } else if (wantsReadNotifications) {
+    intent = 'READ_NOTIFICATIONS';
+  } else if (wantsProactiveBriefing) {
+    intent = 'PROACTIVE_BRIEFING';
   } else if (alarmTimerCmd) {
     intent = 'SET_ALARM_TIMER';
     timerSeconds = alarmTimerCmd.timerSeconds;
@@ -1261,6 +1306,8 @@ export function parseCommandLocallyClient(
     intent = 'SCREEN_ASSIST';
     screenAction = screenAssistCmd.screenAction;
     searchQuery = screenAssistCmd.searchQuery;
+  } else if (wantsLockPhone) {
+    intent = 'LOCK_PHONE';
   } else if (lockPinToSave) {
     intent = 'SET_LOCK_PIN';
     pinCode = lockPinToSave;
@@ -1408,6 +1455,9 @@ export function parseCommandLocallyClient(
           : 'जी सर, कॉल स्पीकर पर उठा रहा हूँ।'
         : englishActionSummary;
     }
+  } else if (intent === 'LOCK_PHONE') {
+    englishActionSummary = 'Yes, Sir. Locking your phone screen now.';
+    hindiVoiceReply = isHindiMode ? 'जी सर, फोन की स्क्रीन लॉक कर रहा हूँ।' : englishActionSummary;
   } else if (intent === 'SET_LOCK_PIN') {
     englishActionSummary = 'Yes sir, your device lock PIN has been saved securely on this phone for voice unlock.';
     hindiVoiceReply = isHindiMode
@@ -1447,6 +1497,12 @@ export function parseCommandLocallyClient(
   } else if (intent === 'SHOW_OWNER_PHOTOS') {
     englishActionSummary = 'Opening your Owner Photo Vault.';
     hindiVoiceReply = isHindiMode ? 'जी सर, आपकी सेव की गई फोटो खोल रहा हूँ।' : 'Right away, sir. Opening your saved photos.';
+  } else if (intent === 'READ_NOTIFICATIONS') {
+    englishActionSummary = 'Checking your recent important notifications, sir.';
+    hindiVoiceReply = isHindiMode ? 'जी सर, आपके ज़रूरी नोटिफिकेशन चेक कर रहा हूँ।' : englishActionSummary;
+  } else if (intent === 'PROACTIVE_BRIEFING') {
+    englishActionSummary = 'Compiling your J.A.R.V.I.S. status briefing, sir.';
+    hindiVoiceReply = isHindiMode ? 'जी सर, आपकी ताज़ा ब्रीफिंग तैयार कर रहा हूँ।' : englishActionSummary;
   } else if (intent === 'SET_ALARM_TIMER') {
     if (typeof timerSeconds === 'number' && timerSeconds > 0) {
       const mins = Math.floor(timerSeconds / 60);
@@ -1727,18 +1783,49 @@ export function parseCommandLocallyClient(
           : 'शीर्ष एनीमे नाम: अटैक ऑन टाइटन, डेथ नोट, फुलमेटल अल्केमिस्ट, डीमन स्लेयर, जुजुत्सु काइसेन, सोलो लेवलिंग, वन पीस, नारुतो शिपूडेन, विनलैंड सागा और स्टाइन्स गेट।'
         : englishActionSummary;
     } else if (
-      /\b(?:what(?:'s| is)\s+my\s+name|who\s+am\s+i|tell\s+me\s+my\s+name|mera\s+naam\s+kya|main\s+kaun\s+hu)\b/i.test(lower) ||
-      /मेरा\s*नाम\s*क्या\s*है|मैं\s*कौन\s*हूँ/.test(command)
+      /\b(?:what(?:'s| is)\s+my\s+name|who\s+am\s+i|tell\s+me\s+my\s+name|mera\s+naam\s+kya|main\s+kaun\s+hu|my\s+(?:family|khandaan|khandan|father|dad|papa|brother|bhai|sister|behen|age|dob|birthday|date\s+of\s+birth|info|details|dossier|profile)|mere\s+(?:khandaan|khandan|parivar|papa|father|bhai|brother|behen|sister|baare|umr|age)|sab\s+batao\s+mere\s+baare|kitne\s+saal|kab\s+paida|birth\s*date|eldest|youngest|bada\s+kaun|chhota\s+kaun|family\s+order)\b/i.test(lower) ||
+      /मेरा\s*नाम\s*क्या|मैं\s*कौन\s*हूँ|मेरे\s*(?:बारे|खानदान|परिवार|पापा|भाई|बहन|जन्म|उम्र)|कितने\s*साल|सबसे\s*बड़ा|सबसे\s*छोटा/.test(command)
     ) {
-      const savedName = (deviceContext?.userName || '').trim();
-      if (savedName) {
-        englishActionSummary = `Your name is ${savedName}, sir.`;
-        hindiVoiceReply = isHindiMode ? `सर, आपका नाम ${savedName} है।` : englishActionSummary;
-      } else {
-        englishActionSummary = 'You haven\'t told me your name yet, sir. Just say "My name is ..." and I will remember it.';
+      const prof = deviceContext?.ownerProfile;
+      const savedName = String(prof?.fullName || deviceContext?.userName || 'Hashmi Syed Adnan Mohammed').trim();
+      const familyName = String(prof?.familyName || 'Hashmi Family (हाश्मी खानदान)').trim();
+      const familyMembers = String(
+        prof?.familyMembers ||
+          'Father: Hashmi Syed Mohammed Yakub | Brothers: Ayaan Hashmi, Firoz Hashmi | Sisters: Mehak Hashmi, Masira Hashmi | Order (Eldest to Youngest): 1. Mehak Hashmi, 2. Hashmi Syed Adnan Mohammed, 3. Ayaan Hashmi, 4. Firoz Hashmi, 5. Masira Hashmi'
+      ).trim();
+      const prefs = String(prof?.preferences || 'Age: 16 years | Date of Birth: 5 January 2010 (5 जनवरी 2010)').trim();
+
+      if (/\b(?:father|dad|papa|abbu|abba)\b|पापा|पिता|अब्बा/.test(lower + command)) {
+        englishActionSummary = 'Your father is Hashmi Syed Mohammed Yakub, Sir.';
+        hindiVoiceReply = isHindiMode ? 'जी सर, आपके पापा का नाम हाश्मी सैयद मोहम्मद याकूब है।' : englishActionSummary;
+      } else if (/\b(?:brother|brothers|bhai)\b|भाई/.test(lower + command)) {
+        englishActionSummary = 'You have two brothers, Sir: Ayaan Hashmi and Firoz Hashmi.';
+        hindiVoiceReply = isHindiMode ? 'जी सर, आपके दो भाई हैं: अयान हाश्मी और फ़िरोज़ हाश्मी।' : englishActionSummary;
+      } else if (/\b(?:sister|sisters|behen|bahan|behn)\b|बहन|बहना/.test(lower + command)) {
+        englishActionSummary = 'You have two sisters, Sir: Mehak Hashmi (eldest) and Masira Hashmi (youngest).';
+        hindiVoiceReply = isHindiMode ? 'जी सर, आपकी दो बहनें हैं: महक हाश्मी (सबसे बड़ी) और मसीरा हाश्मी (सबसे छोटी)।' : englishActionSummary;
+      } else if (/\b(?:age|old|kitne\s+saal|dob|birthday|birth\s*date|date\s+of\s+birth|paida|umr)\b|उम्र|साल|जन्म/.test(lower + command)) {
+        englishActionSummary = 'You are 16 years old, Sir—born on 5 January 2010.';
+        hindiVoiceReply = isHindiMode ? 'जी सर, आपकी उम्र 16 साल है और आपकी जन्मतिथि 5 जनवरी 2010 है।' : englishActionSummary;
+      } else if (/\b(?:eldest|youngest|order|bada|chhota|badi|chhoti)\b|सबसे\s*बड़|सबसे\s*छोट/.test(lower + command)) {
+        englishActionSummary =
+          'From eldest to youngest: 1. Mehak Hashmi, 2. You (Adnan Hashmi), 3. Ayaan Hashmi, 4. Firoz Hashmi, and 5. Masira Hashmi.';
         hindiVoiceReply = isHindiMode
-          ? 'सर, आपने अभी तक मुझे अपना नाम नहीं बताया है। बस "मेरा नाम ... है" बोलें, मैं याद रख लूँगा।'
+          ? 'जी सर, बड़े से छोटे का क्रम है: 1. महक हाश्मी (सबसे बड़ी), 2. आप अदनान हाश्मी, 3. अयान हाश्मी, 4. फ़िरोज़ हाश्मी, और 5. मसीरा हाश्मी (सबसे छोटी)।'
           : englishActionSummary;
+      } else if (/\b(?:family|khandaan|khandan|parivar)\b|खानदान|परिवार/.test(lower + command)) {
+        englishActionSummary = `Sir, you belong to ${familyName}. ${familyMembers}.`;
+        hindiVoiceReply = isHindiMode
+          ? `जी सर, आपका खानदान ${familyName} है। परिवार में पापा हाश्मी सैयद मोहम्मद याकूब, दो बहनें महक हाश्मी व मसीरा हाश्मी, और दो भाई अयान हाश्मी व फ़िरोज़ हाश्मी हैं।`
+          : englishActionSummary;
+      } else if (/\b(?:about\s+me|info|details|dossier|profile|baare)\b|मेरे\s*बारे|जानकारी/.test(lower + command)) {
+        englishActionSummary = `You are ${savedName} (${prefs}), from ${familyName}. ${familyMembers}.`;
+        hindiVoiceReply = isHindiMode
+          ? `जी सर, आपका पूरा नाम ${savedName} है। उम्र 16 साल (जन्म 5 जनवरी 2010)। पापा का नाम हाश्मी सैयद मोहम्मद याकूब, बहनें महक हाश्मी और मसीरा हाश्मी, और भाई अयान हाश्मी व फ़िरोज़ हाश्मी हैं।`
+          : englishActionSummary;
+      } else {
+        englishActionSummary = `Your name is ${savedName}, Sir.`;
+        hindiVoiceReply = isHindiMode ? `जी सर, आपका नाम ${savedName} है।` : englishActionSummary;
       }
     } else if (
       /\b(?:what(?:'s| is)\s+your\s+name|who\s+are\s+you|tumhara\s+naam\s+kya|aapka\s+naam\s+kya|aap\s+kaun\s+ho)\b/i.test(lower) ||

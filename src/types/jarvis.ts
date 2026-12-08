@@ -13,6 +13,7 @@ export type IntentType =
   | 'PLAY_MUSIC'
   | 'STANDBY_BACKGROUND'
   | 'UNLOCK_PHONE'
+  | 'LOCK_PHONE'
   | 'SET_LOCK_PIN'
   | 'SYSTEM_TERMINAL'
   | 'MEDIA_CONTROL'
@@ -30,7 +31,17 @@ export type IntentType =
   | 'SET_ALARM_TIMER'
   | 'SCREEN_ASSIST'
   | 'CAMERA_CAPTURE'
+  | 'READ_NOTIFICATIONS'
+  | 'PROACTIVE_BRIEFING'
   | 'GENERAL_CONVERSATION';
+
+export interface ImportantNotificationItem {
+  app: string;
+  packageName: string;
+  sender: string;
+  text: string;
+  timeMs: number;
+}
 
 export interface OwnerPhoto {
   id: string;

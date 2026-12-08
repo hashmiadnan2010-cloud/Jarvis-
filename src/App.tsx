@@ -5,7 +5,6 @@ import {
   Volume2,
   Settings,
   Terminal,
-  MessageSquare,
   Laptop,
   Shield,
   Zap,
@@ -24,8 +23,8 @@ import {
   BatteryWarning,
   Download,
 } from 'lucide-react';
-import { ArcReactorHUD } from './components/ArcReactorHUD';
-import { WhatsAppAutomationModal } from './components/WhatsAppAutomationModal';
+import { ArcReactorHUD, ProactiveHudTip } from './components/ArcReactorHUD';
+import { BossControlPanel } from './components/BossControlPanel';
 import { PCControlsPanel } from './components/PCControlsPanel';
 import { TerminalConsole } from './components/TerminalConsole';
 import { VoiceSettingsModal } from './components/VoiceSettingsModal';
@@ -35,7 +34,7 @@ import { LowBatteryWarningOverlay } from './components/LowBatteryWarningOverlay'
 import { DownloadModal } from './components/DownloadModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { Contact, IntentType, OwnerProfile, PCApp, SystemState, VoiceSettings, CommandLog, TerminalEntry } from './types/jarvis';
+import { Contact, ImportantNotificationItem, IntentType, OwnerProfile, PCApp, SystemState, VoiceSettings, CommandLog, TerminalEntry } from './types/jarvis';
 import { jarvisSpeech } from './utils/speech';
 import { jarvisAudio } from './utils/audioFx';
 import {
@@ -59,10 +58,12 @@ import {
   executeNativeUiControl,
   getAndroidBackgroundStatus,
   getLiveDeviceContext,
+  getRecentNotifications,
   getStoredOwnerProfile,
   isAndroidNativeApp,
   loadDevicePhoneContacts,
   loadInstalledPhoneApps,
+  lockDeviceScreen,
   makeNativePhoneCall,
   moveToBackgroundStandby,
   openAnyPhoneApp,
@@ -71,6 +72,7 @@ import {
   readCurrentScreenText,
   refreshWebBatteryTelemetry,
   requestAccessibilityAutoSendPermission,
+  requestNotificationListenerPermission,
   requestOverlayDisplayPermission,
   saveDeviceLockPin,
   saveStoredUserName,
@@ -367,8 +369,8 @@ const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   wakeWord: 'Jarvis',
   continuousListening: true,
   autoSpeakHindi: true,
-  speechRate: 0.95,
-  speechPitch: 0.98,
+  speechRate: 1.02,
+  speechPitch: 1.02,
   soundEffects: true,
   autoOpenWhatsApp: true,
   backgroundMode: true,
@@ -442,6 +444,10 @@ export default function App() {
   const [bgStatus, setBgStatus] = useState<AndroidBackgroundStatus>(() => getAndroidBackgroundStatus());
   const [ownerProfile, setOwnerProfile] = useState<OwnerProfile>(() => getStoredOwnerProfile());
   const [isPhotoVaultOpen, setIsPhotoVaultOpen] = useState<boolean>(false);
+  const [recentNotifications, setRecentNotifications] = useState<ImportantNotificationItem[]>(() => getRecentNotifications());
+  const [dismissedTipIds, setDismissedTipIds] = useState<string[]>([]);
+  const [sessionMinutes, setSessionMinutes] = useState<number>(0);
+  const sessionStartMsRef = useRef<number>(Date.now());
 
   // Data Collections (persisted + device contacts sync on Android)
   const [contacts, setContacts] = useState<Contact[]>(() => {
@@ -500,15 +506,10 @@ export default function App() {
   ]);
 
   // Active Modals & Tabs
-  const [activeTab, setActiveTab] = useState<'hud' | 'whatsapp' | 'pc' | 'terminal'>('hud');
+  const [activeTab, setActiveTab] = useState<'hud' | 'boss' | 'pc' | 'terminal'>('hud');
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [isBridgeOpen, setIsBridgeOpen] = useState<boolean>(false);
   const [isDownloadOpen, setIsDownloadOpen] = useState<boolean>(false);
-  const [whatsAppDraft, setWhatsAppDraft] = useState<{
-    recipientName: string;
-    recipientPhone: string;
-    message: string;
-  } | null>(null);
 
   // Mini App Modals (Camera, Calculator)
   const [activeOverlayApp, setActiveOverlayApp] = useState<'camera' | 'calculator' | null>(null);
@@ -607,6 +608,7 @@ export default function App() {
         });
       }
       setBgStatus(getAndroidBackgroundStatus());
+      setRecentNotifications(getRecentNotifications());
       const storedProfile = getStoredOwnerProfile();
       setOwnerProfile(storedProfile);
       syncOwnerProfileToNative(storedProfile);
@@ -617,6 +619,8 @@ export default function App() {
     const applyDeviceTelemetry = async () => {
       await refreshWebBatteryTelemetry();
       const telemetry = getLiveDeviceContext();
+      setRecentNotifications(getRecentNotifications());
+      setSessionMinutes(Math.floor((Date.now() - sessionStartMsRef.current) / 60000));
       setSystemState((s) => ({
         ...s,
         batteryLevel:
@@ -1299,6 +1303,50 @@ export default function App() {
           return;
         }
 
+        if (intent === 'READ_NOTIFICATIONS') {
+          const items = getRecentNotifications();
+          setRecentNotifications(items);
+          const latestStatus = getAndroidBackgroundStatus();
+          if (isAndroidNativeApp() && !latestStatus.hasNotificationListenerPermission) {
+            finalEnglishSummary = 'Notification Listener permission is required so J.A.R.V.I.S. can read your important messages aloud.';
+            finalVoiceReply =
+              activeLang === 'Hindi'
+                ? 'सर, महत्वपूर्ण नोटिफिकेशन पढ़ने के लिए कृपया Smart Notifications अनुमति चालू करें।'
+                : 'Yes, Sir. Please enable Smart Notifications access in Voice Settings so I can read important alerts aloud.';
+            requestNotificationListenerPermission();
+          } else if (items.length === 0) {
+            finalEnglishSummary = 'All clear, Sir. No unread important notifications at the moment.';
+            finalVoiceReply =
+              activeLang === 'Hindi'
+                ? 'जी सर, अभी कोई नया महत्वपूर्ण नोटिफिकेशन नहीं है।'
+                : finalEnglishSummary;
+          } else {
+            const topItems = items.slice(0, 3);
+            const joined = topItems
+              .map((n) => `${n.app} from ${n.sender}: ${n.text.slice(0, 90)}`)
+              .join('. ');
+            finalEnglishSummary = `Yes, Sir. You have ${items.length} important notification${items.length > 1 ? 's' : ''}. ${joined}.`;
+            finalVoiceReply =
+              activeLang === 'Hindi'
+                ? `जी सर, आपके ${items.length} महत्वपूर्ण नोटिफिकेशन हैं। ${joined}`
+                : finalEnglishSummary;
+          }
+        } else if (intent === 'PROACTIVE_BRIEFING') {
+          const items = getRecentNotifications();
+          setRecentNotifications(items);
+          const latestStatus = getAndroidBackgroundStatus();
+          const bat = liveDeviceContext.batteryLevel ?? systemState.batteryLevel;
+          const timeStr = liveDeviceContext.localTime || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          const hourNow = new Date().getHours();
+          const greetEn = hourNow < 12 ? 'Good morning' : hourNow < 17 ? 'Good afternoon' : 'Good evening';
+          const autoCallState = latestStatus.busyCallAutoEnabled ? 'armed' : 'standby';
+          finalEnglishSummary = `${greetEn}, Sir. It is ${timeStr}, battery is at ${bat}%, Auto Call Handler is on ${autoCallState}, and you have ${items.length} unread important notification${items.length === 1 ? '' : 's'}.`;
+          finalVoiceReply =
+            activeLang === 'Hindi'
+              ? `नमस्ते सर, अभी ${timeStr} बजे हैं। आपकी बैटरी ${bat}% है, ऑटो कॉल मोड ${latestStatus.busyCallAutoEnabled ? 'चालू' : 'स्टैंडबाय पर'} है, और ${items.length} महत्वपूर्ण नोटिफिकेशन हैं।`
+              : finalEnglishSummary;
+        }
+
         setLatestEnglishAction(finalEnglishSummary);
         setLatestHindiVoice(finalVoiceReply);
         setHudStatus('Task Executed Successfully');
@@ -1418,21 +1466,13 @@ export default function App() {
           lastDispatchedActionRef.current = { sig, at: nowMs };
           jarvisSpeech.closeCommandWindow();
 
-          setWhatsAppDraft({
-            recipientName: displayName,
-            recipientPhone: phoneToMsg,
-            message: messageBody,
-          });
-
-          if (voiceSettings.autoOpenWhatsApp) {
-            const waRes = handleDispatchWhatsApp(phoneToMsg, messageBody, displayName);
-            if (waRes === 'opened_needs_accessibility') {
-              setHudStatus('WhatsApp Opened // Enable Auto-Send in Settings');
-            } else if (waRes === 'sent_auto') {
-              setHudStatus(`WhatsApp Auto-Sent to ${displayName}`);
-            }
+          const waRes = handleDispatchWhatsApp(phoneToMsg, messageBody, displayName);
+          if (waRes === 'opened_needs_accessibility') {
+            setHudStatus('WhatsApp Opened // Enable Auto-Send in Settings');
+          } else if (waRes === 'sent_auto') {
+            setHudStatus(`WhatsApp Auto-Sent to ${displayName}`);
           } else {
-            setActiveTab('whatsapp');
+            setHudStatus(`WhatsApp Ready: ${displayName}`);
           }
         } else if (intent === 'INSTAGRAM_SEND') {
           const igRecipient = String(actionPayload.target || '').trim();
@@ -1609,6 +1649,28 @@ export default function App() {
           } else {
             setHudStatus('Phone Unlock Triggered');
           }
+        } else if (intent === 'LOCK_PHONE') {
+          jarvisSpeech.closeCommandWindow();
+          const lockRes = lockDeviceScreen();
+          if (lockRes === 'needs_accessibility') {
+            const msgA11y =
+              activeLang === 'Hindi'
+                ? 'सर, आवाज से फोन लॉक करने के लिए कृपया JARVIS Accessibility चालू करें।'
+                : 'Sir, please enable JARVIS Accessibility Service so I can lock your screen by voice.';
+            setHudStatus('Enable Accessibility to Lock Screen');
+            setLatestEnglishAction('Accessibility Service required for voice screen lock.');
+            setLatestHindiVoice(msgA11y);
+            speakHindiVoice(msgA11y);
+            requestAccessibilityAutoSendPermission();
+          } else if (lockRes === 'needs_owner_voice_auth') {
+            setHudStatus('Verifying Owner Voice to Lock...');
+            setLatestEnglishAction('Speak clearly to verify Owner Voice before locking screen...');
+          } else if (lockRes === 'web_simulated') {
+            handleLockScreen();
+            setHudStatus('Screen Locked');
+          } else {
+            setHudStatus('Phone Screen Locked');
+          }
         } else if (intent === 'STANDBY_BACKGROUND') {
           setHudStatus('Cool Standby Mode Active // Listening in Background');
           if (standbyDelayTimerRef.current !== null) {
@@ -1782,12 +1844,34 @@ export default function App() {
     const kickMicOnGesture = () => {
       jarvisSpeech.ensureStandbyActive();
     };
+    const onVoiceLockResult = (ev: Event) => {
+      const detail = (ev as CustomEvent).detail;
+      if (!detail) return;
+      const action = String(detail.action || '');
+      const status = String(detail.status || '');
+      if (detail.ok) {
+        jarvisAudio.playTaskSuccess();
+        setHudStatus(action === 'lock' ? 'Owner Verified // Phone Locked' : 'Owner Verified // Phone Unlocked');
+        setLatestEnglishAction(
+          action === 'lock'
+            ? 'Owner voice verified. Device screen locked.'
+            : 'Owner voice verified. Device screen unlocked.'
+        );
+      } else if (status.startsWith('owner_mismatch')) {
+        jarvisAudio.playEmergencyWarning();
+        setHudStatus('Owner Voice Did Not Match');
+        setLatestEnglishAction('Owner voice did not match. Lock/unlock rejected.');
+        setLatestHindiVoice('Owner voice did not match.');
+      }
+    };
     window.addEventListener('pointerdown', kickMicOnGesture, { passive: true });
     window.addEventListener('keydown', kickMicOnGesture, { passive: true });
+    window.addEventListener('jarvis-voice-lock-result', onVoiceLockResult);
 
     return () => {
       window.removeEventListener('pointerdown', kickMicOnGesture);
       window.removeEventListener('keydown', kickMicOnGesture);
+      window.removeEventListener('jarvis-voice-lock-result', onVoiceLockResult);
       jarvisSpeech.stopListening();
     };
   }, [voiceSettings.wakeWord, voiceSettings.language]);
@@ -2033,7 +2117,7 @@ export default function App() {
         <div className="hidden md:flex items-center gap-1 p-1 rounded-xl bg-slate-950 border border-cyan-900/60 text-xs font-mono">
           {[
             { id: 'hud', label: 'ARC REACTOR HUD', icon: Zap },
-            { id: 'whatsapp', label: 'WHATSAPP GATEWAY', icon: MessageSquare },
+            { id: 'boss', label: 'BOSS CONTROL', icon: Shield },
             { id: 'pc', label: 'PC CONTROLS', icon: Laptop },
             { id: 'terminal', label: 'TERMINAL BASH', icon: Terminal },
           ].map((tab) => {
@@ -2189,10 +2273,10 @@ export default function App() {
           HUD
         </button>
         <button
-          onClick={() => setActiveTab('whatsapp')}
-          className={`px-2.5 py-1 rounded ${activeTab === 'whatsapp' ? 'bg-cyan-500 text-black font-bold' : 'text-slate-400'}`}
+          onClick={() => setActiveTab('boss')}
+          className={`px-2.5 py-1 rounded ${activeTab === 'boss' ? 'bg-cyan-500 text-black font-bold' : 'text-slate-400'}`}
         >
-          WhatsApp
+          Boss Control
         </button>
         <button
           onClick={() => setActiveTab('pc')}
@@ -2237,7 +2321,46 @@ export default function App() {
         </div>
 
         {/* Tab 1: HUD & Command Central */}
-        {activeTab === 'hud' && (
+        {activeTab === 'hud' && (() => {
+          const hourNow = new Date().getHours();
+          const batNow = systemState.batteryLevel;
+          let activeTip: ProactiveHudTip | null = null;
+          if (batNow <= 20 && !systemState.isCharging && !dismissedTipIds.includes('low-bat')) {
+            activeTip = {
+              id: 'low-bat',
+              title: 'PROACTIVE POWER ADVISOR',
+              detail: `Sir, battery is down to ${batNow}%. Shall I engage Eco Power Mode to extend standby?`,
+              actionLabel: 'ECO MODE',
+              onAction: handleActivatePowerSaving,
+            };
+          } else if (recentNotifications.length > 0 && !dismissedTipIds.includes('unread-notifs')) {
+            const first = recentNotifications[0];
+            activeTip = {
+              id: 'unread-notifs',
+              title: `IMPORTANT ALERT (${recentNotifications.length})`,
+              detail: `${first.app} — ${first.sender}: "${first.text.slice(0, 75)}${first.text.length > 75 ? '...' : ''}"`,
+              actionLabel: 'READ ALL',
+              onAction: () => processJarvisCommand('Read my notifications', false),
+            };
+          } else if (hourNow >= 6 && hourNow < 11 && !dismissedTipIds.includes('morning-brief')) {
+            activeTip = {
+              id: 'morning-brief',
+              title: 'MORNING BRIEFING READY',
+              detail: 'Good morning, Sir. All systems are nominal. Tap Brief Me for your status & alerts summary.',
+              actionLabel: 'BRIEF ME',
+              onAction: () => processJarvisCommand('Brief me', false),
+            };
+          } else if (sessionMinutes >= 60 && !dismissedTipIds.includes('screen-break')) {
+            activeTip = {
+              id: 'screen-break',
+              title: 'WELLNESS CHECK',
+              detail: `Sir, this session has been active for ${sessionMinutes} minutes. A quick hydration break is advised.`,
+              actionLabel: 'GOT IT',
+              onAction: () => setDismissedTipIds((prev) => [...prev, 'screen-break']),
+            };
+          }
+
+          return (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             {/* Left 7 Columns: Arc Reactor Visualizer & HUD */}
             <div className="lg:col-span-7 space-y-6">
@@ -2252,6 +2375,23 @@ export default function App() {
                 hindiSpeechText={latestHindiVoice}
                 englishActionText={latestEnglishAction}
                 activeLanguage={voiceSettings.language || 'English'}
+                busyCallAutoEnabled={bgStatus.busyCallAutoEnabled}
+                onToggleBusyCallMode={() => {
+                  const next = !bgStatus.busyCallAutoEnabled;
+                  const reason = bgStatus.busyCallReason || 'Hello, boss is busy right now. Boss is outside the home.';
+                  setBusyCallAutoMode(next, reason);
+                  setBgStatus(getAndroidBackgroundStatus());
+                  jarvisAudio.playTaskSuccess();
+                  setHudStatus(next ? 'Auto Call Handler ARMED' : 'Auto Call Handler OFF');
+                }}
+                unreadNotificationsCount={recentNotifications.length}
+                onReadNotifications={() => processJarvisCommand('Read my notifications', false)}
+                proactiveTip={activeTip}
+                onDismissProactiveTip={() => {
+                  if (activeTip) {
+                    setDismissedTipIds((prev) => [...prev, activeTip!.id]);
+                  }
+                }}
               />
 
               {/* Android Permissions Quick Setup Banner */}
@@ -2334,25 +2474,17 @@ export default function App() {
               />
             </div>
           </div>
-        )}
+          );
+        })()}
 
-        {/* Tab 2: WhatsApp & Calling Gateway */}
-        {activeTab === 'whatsapp' && (
-          <WhatsAppAutomationModal
-            contacts={contacts}
-            onAddContact={(newC) =>
-              setContacts((prev) => {
-                const updated = [newC, ...prev];
-                try {
-                  localStorage.setItem('jarvis_contacts', JSON.stringify(updated));
-                } catch {}
-                return updated;
-              })
-            }
-            activeDraft={whatsAppDraft}
-            onClearDraft={() => setWhatsAppDraft(null)}
-            onDispatchMessage={handleDispatchWhatsApp}
-            onCallContact={handleMakePhoneCall}
+        {/* Tab 2: Boss Control, Call Reason, Lock Screen, Voice ID & Personal Vault */}
+        {activeTab === 'boss' && (
+          <BossControlPanel
+            ownerProfile={ownerProfile}
+            onUpdateOwnerProfile={(updated) => setOwnerProfile(updated)}
+            bgStatus={bgStatus}
+            onRefreshBgStatus={() => setBgStatus(getAndroidBackgroundStatus())}
+            onLockScreenUi={handleLockScreen}
           />
         )}
 

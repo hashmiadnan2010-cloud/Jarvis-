@@ -1,7 +1,15 @@
 import React, { useEffect, useRef } from 'react';
-import { Mic, MicOff, Volume2, Shield, Activity, Radio } from 'lucide-react';
+import { Mic, MicOff, Volume2, Shield, Activity, Radio, PhoneCall, Bell, Sparkles, X } from 'lucide-react';
 import { jarvisAudio } from '../utils/audioFx';
 import { getPrimaryWakeDisplay } from '../utils/wakeWord';
+
+export interface ProactiveHudTip {
+  id: string;
+  title: string;
+  detail: string;
+  actionLabel?: string;
+  onAction?: () => void;
+}
 
 interface ArcReactorHUDProps {
   isListening: boolean;
@@ -14,6 +22,12 @@ interface ArcReactorHUDProps {
   hindiSpeechText?: string;
   englishActionText?: string;
   activeLanguage?: string;
+  busyCallAutoEnabled?: boolean;
+  onToggleBusyCallMode?: () => void;
+  unreadNotificationsCount?: number;
+  onReadNotifications?: () => void;
+  proactiveTip?: ProactiveHudTip | null;
+  onDismissProactiveTip?: () => void;
 }
 
 export const ArcReactorHUD: React.FC<ArcReactorHUDProps> = ({
@@ -27,6 +41,12 @@ export const ArcReactorHUD: React.FC<ArcReactorHUDProps> = ({
   hindiSpeechText,
   englishActionText,
   activeLanguage = 'English',
+  busyCallAutoEnabled = false,
+  onToggleBusyCallMode,
+  unreadNotificationsCount = 0,
+  onReadNotifications,
+  proactiveTip,
+  onDismissProactiveTip,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -239,6 +259,78 @@ export const ArcReactorHUD: React.FC<ArcReactorHUDProps> = ({
           />
           <span>STATUS: {statusText.toUpperCase()}</span>
         </div>
+
+        {/* Quick 1-Tap Controls Row (Auto Call & Unread Alerts) */}
+        {(onToggleBusyCallMode || onReadNotifications) && (
+          <div className="w-full flex flex-wrap items-center justify-center gap-2 pt-1">
+            {onToggleBusyCallMode && (
+              <button
+                type="button"
+                onClick={onToggleBusyCallMode}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[11px] font-mono font-bold transition-colors cursor-pointer ${
+                  busyCallAutoEnabled
+                    ? 'border-amber-400/70 bg-amber-950/60 text-amber-200 hover:bg-amber-900/60'
+                    : 'border-slate-800 bg-slate-900/70 text-slate-300 hover:border-cyan-500/50 hover:text-cyan-200'
+                }`}
+              >
+                <PhoneCall className={`w-3.5 h-3.5 ${busyCallAutoEnabled ? 'text-amber-400' : 'text-slate-400'}`} />
+                <span>AUTO CALL: {busyCallAutoEnabled ? 'ON' : 'OFF'}</span>
+              </button>
+            )}
+            {onReadNotifications && (
+              <button
+                type="button"
+                onClick={onReadNotifications}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[11px] font-mono font-bold transition-colors cursor-pointer ${
+                  unreadNotificationsCount > 0
+                    ? 'border-cyan-400/70 bg-cyan-950/60 text-cyan-200 hover:bg-cyan-900/60'
+                    : 'border-slate-800 bg-slate-900/70 text-slate-300 hover:border-cyan-500/50 hover:text-cyan-200'
+                }`}
+              >
+                <Bell className={`w-3.5 h-3.5 ${unreadNotificationsCount > 0 ? 'text-cyan-300' : 'text-slate-400'}`} />
+                <span>ALERTS{unreadNotificationsCount > 0 ? ` (${unreadNotificationsCount})` : ''}</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Proactive Advisor Card ("Sir, Do This") */}
+        {proactiveTip && (
+          <div className="w-full p-3 rounded-lg bg-amber-950/20 border border-amber-500/40 text-left flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2 min-w-0">
+              <Sparkles className="w-4 h-4 text-amber-400 mt-0.5 shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[10px] font-mono uppercase tracking-wider text-amber-300 font-bold">
+                  {proactiveTip.title}
+                </div>
+                <div className="text-xs text-slate-200 leading-snug mt-0.5">
+                  {proactiveTip.detail}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {proactiveTip.actionLabel && proactiveTip.onAction && (
+                <button
+                  type="button"
+                  onClick={proactiveTip.onAction}
+                  className="px-2.5 py-1 rounded-md bg-amber-500 hover:bg-amber-400 text-black text-[10px] font-mono font-bold transition-colors cursor-pointer"
+                >
+                  {proactiveTip.actionLabel}
+                </button>
+              )}
+              {onDismissProactiveTip && (
+                <button
+                  type="button"
+                  onClick={onDismissProactiveTip}
+                  className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+                  title="Dismiss"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Hindi Speech Voice Bubble */}
         {hindiSpeechText && (

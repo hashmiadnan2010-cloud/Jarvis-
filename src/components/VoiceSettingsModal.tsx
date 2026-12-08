@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Settings, Volume2, Mic, Sparkles, Check, X, Play, Radio, ShieldCheck, Smartphone, BatteryCharging, Layers, Lock, PhoneCall, User, Users, ImagePlus, Trash2 } from 'lucide-react';
+import { Settings, Volume2, Mic, Sparkles, Check, X, Play, Radio, ShieldCheck, Smartphone, BatteryCharging, Layers, Lock, PhoneCall, User, Users, ImagePlus, Trash2, Bell } from 'lucide-react';
 import { OwnerPhoto, OwnerProfile, PersonalityMode, VoiceSettings } from '../types/jarvis';
 import { JarvisSpeechEngine, VoiceOption } from '../utils/speech';
 import { jarvisAudio } from '../utils/audioFx';
@@ -13,11 +13,14 @@ import {
   requestAccessibilityAutoSendPermission,
   requestCoreRuntimePermissions,
   requestDndAccessPermission,
+  requestNotificationListenerPermission,
   requestOverlayDisplayPermission,
   requestUnrestrictedBatteryPermission,
   requestWriteSystemSettingsPermission,
   saveDeviceLockPin,
   saveStoredOwnerProfile,
+  setAutoHangupBusyCall,
+  setAutoReadNotifications,
   setBusyCallAutoMode,
   setOwnerCommandShieldEnabled,
   setOwnerVoiceLockEnabled,
@@ -597,9 +600,35 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
                 type="button"
                 onClick={() => {
                   jarvisAudio.playTerminalTick();
+                  requestNotificationListenerPermission();
+                }}
+                className={`p-2.5 rounded-lg border text-left transition-all cursor-pointer ${
+                  bgStatus.hasNotificationListenerPermission
+                    ? 'border-emerald-500/50 bg-emerald-950/40 text-emerald-200'
+                    : 'border-amber-500/40 bg-slate-900/80 text-amber-200 hover:border-amber-400'
+                }`}
+              >
+                <div className="flex items-center justify-between text-[11px] font-bold font-mono">
+                  <span className="flex items-center gap-1">
+                    <Bell className="w-3.5 h-3.5" />
+                    Smart Notifications
+                  </span>
+                  <span className="text-[9px] px-1.5 py-0.5 rounded bg-black/50">
+                    {bgStatus.isNativeAndroid ? (bgStatus.hasNotificationListenerPermission ? 'GRANTED' : 'ALLOW') : 'APK'}
+                  </span>
+                </div>
+                <div className="text-[10px] text-slate-400 mt-1 leading-tight">
+                  Filters OTP/spam &amp; reads important WhatsApp/SMS messages aloud
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  jarvisAudio.playTerminalTick();
                   openAndroidDefaultAssistantSettings();
                 }}
-                className="sm:col-span-2 p-2.5 rounded-lg border border-cyan-500/40 bg-cyan-950/40 text-cyan-200 hover:border-cyan-400 text-left transition-all cursor-pointer"
+                className="p-2.5 rounded-lg border border-cyan-500/40 bg-cyan-950/40 text-cyan-200 hover:border-cyan-400 text-left transition-all cursor-pointer"
               >
                 <div className="flex items-center justify-between text-[11px] font-bold font-mono">
                   <span className="flex items-center gap-1">
@@ -873,6 +902,36 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
                 >
                   SAVE
                 </button>
+              </div>
+              <div className="pt-1 space-y-1.5 border-t border-amber-900/30">
+                <label className="flex items-center justify-between cursor-pointer">
+                  <span className="text-[10px] font-mono text-slate-300">
+                    Auto Hang-Up After Speaking Busy Message
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(bgStatus.autoHangupAfterBusyCall)}
+                    onChange={(e) => {
+                      setAutoHangupBusyCall(e.target.checked);
+                      setBgStatus(getAndroidBackgroundStatus());
+                    }}
+                    className="w-3.5 h-3.5 accent-amber-400 cursor-pointer"
+                  />
+                </label>
+                <label className="flex items-center justify-between cursor-pointer">
+                  <span className="text-[10px] font-mono text-slate-300">
+                    Auto-Read Important Incoming Notifications (Filter OTP/Spam)
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(bgStatus.autoReadNotifications)}
+                    onChange={(e) => {
+                      setAutoReadNotifications(e.target.checked);
+                      setBgStatus(getAndroidBackgroundStatus());
+                    }}
+                    className="w-3.5 h-3.5 accent-cyan-400 cursor-pointer"
+                  />
+                </label>
               </div>
             </div>
 
