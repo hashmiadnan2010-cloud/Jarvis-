@@ -69,6 +69,13 @@ interface JarvisAndroidInterface {
   clearRecentNotifications?: () => void;
   setAutoReadNotifications?: (enabled: boolean) => boolean;
   setAutoHangupBusyCall?: (enabled: boolean) => boolean;
+  setAutoWhatsAppAfterBusyCall?: (enabled: boolean) => boolean;
+  setBusyCallWhatsAppMessage?: (message: string) => boolean;
+  setProactiveCoachConfig?: (enabled: boolean, breakMinutes: number, message: string, suggestionsJson: string) => boolean;
+  testProactiveCoachNow?: () => boolean;
+  scheduleJarvisReminder?: (text: string, triggerAtMs: number, daily: boolean) => string;
+  getScheduledRemindersJson?: () => string;
+  deleteScheduledReminder?: (reminderId: string) => boolean;
 }
 
 export interface InstalledPhoneApp {
@@ -298,7 +305,25 @@ export interface AndroidBackgroundStatus {
   hasNotificationListenerPermission: boolean;
   autoReadNotifications: boolean;
   autoHangupAfterBusyCall: boolean;
+  hasCallLogPermission: boolean;
+  autoWhatsAppAfterBusyCall: boolean;
+  busyCallWhatsAppMessage: string;
+  proactiveCoachEnabled: boolean;
+  screenBreakMinutes: number;
+  screenBreakMessage: string;
+  customSuggestionsJson: string;
 }
+
+export interface ScheduledReminderItem {
+  id: string;
+  text: string;
+  triggerAtMs: number;
+  daily: boolean;
+  createdAtMs?: number;
+}
+
+const WEB_REMINDERS_KEY = 'jarvis_web_reminders';
+const WEB_COACH_CONFIG_KEY = 'jarvis_proactive_coach_config';
 
 let wakeLockSentinel: WakeLockSentinel | null = null;
 
@@ -307,6 +332,29 @@ export function isAndroidNativeApp(): boolean {
 }
 
 export function getAndroidBackgroundStatus(): AndroidBackgroundStatus {
+  let webCoach = {
+    enabled: true,
+    breakMinutes: 25,
+    message: 'Sir, aapka screen time badh gaya hai. Thoda aankhon ko aaram dein aur paani pi lijiye.',
+    suggestionsJson: '["Padhai par dhyaan do, kal exam ki taiyari karni hai","Paani piyo aur 5 minute stretch karo"]',
+  };
+  if (typeof window !== 'undefined') {
+    try {
+      const saved = localStorage.getItem(WEB_COACH_CONFIG_KEY);
+      if (saved) {
+        const parsedCoach = JSON.parse(saved);
+        if (parsedCoach && typeof parsedCoach === 'object') {
+          webCoach = {
+            enabled: parsedCoach.enabled !== false,
+            breakMinutes: Number(parsedCoach.breakMinutes || 25),
+            message: String(parsedCoach.message || webCoach.message),
+            suggestionsJson: String(parsedCoach.suggestionsJson || webCoach.suggestionsJson),
+          };
+        }
+      }
+    } catch {}
+  }
+
   const fallback: AndroidBackgroundStatus = {
     isNativeAndroid: isAndroidNativeApp(),
     canDrawOverlays: false,
@@ -330,6 +378,13 @@ export function getAndroidBackgroundStatus(): AndroidBackgroundStatus {
     hasNotificationListenerPermission: false,
     autoReadNotifications: true,
     autoHangupAfterBusyCall: true,
+    hasCallLogPermission: false,
+    autoWhatsAppAfterBusyCall: true,
+    busyCallWhatsAppMessage: 'Boss abhi busy hain, 5 minute ke baad phone lagao.',
+    proactiveCoachEnabled: webCoach.enabled,
+    screenBreakMinutes: webCoach.breakMinutes,
+    screenBreakMessage: webCoach.message,
+    customSuggestionsJson: webCoach.suggestionsJson,
   };
   if (typeof window === 'undefined' || !window.JarvisAndroid?.getBackgroundStatus) {
     return fallback;
@@ -360,6 +415,13 @@ export function getAndroidBackgroundStatus(): AndroidBackgroundStatus {
       hasNotificationListenerPermission: Boolean(parsed.hasNotificationListenerPermission),
       autoReadNotifications: parsed.autoReadNotifications !== false,
       autoHangupAfterBusyCall: parsed.autoHangupAfterBusyCall !== false,
+      hasCallLogPermission: Boolean(parsed.hasCallLogPermission),
+      autoWhatsAppAfterBusyCall: parsed.autoWhatsAppAfterBusyCall !== false,
+      busyCallWhatsAppMessage: String(parsed.busyCallWhatsAppMessage || 'Boss abhi busy hain, 5 minute ke baad phone lagao.'),
+      proactiveCoachEnabled: parsed.proactiveCoachEnabled !== false,
+      screenBreakMinutes: Math.max(1, Number(parsed.screenBreakMinutes || 25)),
+      screenBreakMessage: String(parsed.screenBreakMessage || webCoach.message),
+      customSuggestionsJson: String(parsed.customSuggestionsJson || webCoach.suggestionsJson),
     };
   } catch {
     return fallback;
@@ -488,7 +550,9 @@ export function lockDeviceScreen(): string {
   }
 }
 
-export function enrollOwnerVoiceProfile(toneLabel: 'normal' | 'sleepy' | 'clarity' = 'normal'): boolean {
+export function enrollOwnerVoiceProfile(
+  toneLabel: 'step1' | 'step2' | 'step3' | 'normal' | 'sleepy' | 'clarity' = 'normal'
+): boolean {
   if (typeof window === 'undefined') return false;
   try {
     if (window.JarvisAndroid?.enrollOwnerVoiceTone) {
@@ -615,6 +679,288 @@ export function setAutoHangupBusyCall(enabled: boolean): boolean {
   if (typeof window === 'undefined' || !window.JarvisAndroid?.setAutoHangupBusyCall) return false;
   try {
     return Boolean(window.JarvisAndroid.setAutoHangupBusyCall(Boolean(enabled)));
+  } catch {
+    return false;
+  }
+}
+
+export function setAutoWhatsAppBusyCall(enabled: boolean): boolean {
+  if (typeof window === 'undefined' || !window.JarvisAndroid?.setAutoWhatsAppAfterBusyCall) return false;
+  try {
+    return Boolean(window.JarvisAndroid.setAutoWhatsAppAfterBusyCall(Boolean(enabled)));
+  } catch {
+    return false;
+  }
+}
+
+export function setBusyCallWhatsAppMessage(message: string): boolean {
+  if (typeof window === 'undefined' || !window.JarvisAndroid?.setBusyCallWhatsAppMessage) return false;
+  try {
+    return Boolean(window.JarvisAndroid.setBusyCallWhatsAppMessage(String(message || '').trim()));
+  } catch {
+    return false;
+  }
+}
+
+export function setProactiveCoachConfig(
+  enabled: boolean,
+  breakMinutes: number,
+  message: string,
+  customSuggestions: string[]
+): boolean {
+  const safeMins = Math.max(1, Math.min(240, Math.round(breakMinutes || 25)));
+  const safeMsg = String(message || '').trim() || 'Sir, thoda break le lijiye aur paani pi lijiye.';
+  const suggestionsJson = JSON.stringify(
+    (customSuggestions || []).map((s) => String(s || '').trim()).filter(Boolean).slice(0, 15)
+  );
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(
+        WEB_COACH_CONFIG_KEY,
+        JSON.stringify({ enabled: Boolean(enabled), breakMinutes: safeMins, message: safeMsg, suggestionsJson })
+      );
+      window.dispatchEvent(new CustomEvent('jarvis-coach-config-updated'));
+    } catch {}
+  }
+  if (typeof window === 'undefined' || !window.JarvisAndroid?.setProactiveCoachConfig) return true;
+  try {
+    return Boolean(window.JarvisAndroid.setProactiveCoachConfig(Boolean(enabled), safeMins, safeMsg, suggestionsJson));
+  } catch {
+    return false;
+  }
+}
+
+export function testProactiveCoachNow(): boolean {
+  if (typeof window !== 'undefined' && window.JarvisAndroid?.testProactiveCoachNow) {
+    try {
+      return Boolean(window.JarvisAndroid.testProactiveCoachNow());
+    } catch {
+      return false;
+    }
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('jarvis-proactive-coach-test'));
+    return true;
+  }
+  return false;
+}
+
+export function getNativeScheduledReminders(): ScheduledReminderItem[] {
+  if (typeof window === 'undefined') return [];
+  if (window.JarvisAndroid?.getScheduledRemindersJson) {
+    try {
+      const raw = window.JarvisAndroid.getScheduledRemindersJson();
+      const parsed = JSON.parse(raw || '[]');
+      if (Array.isArray(parsed)) {
+        return parsed
+          .filter((item) => item && item.text)
+          .map((item) => ({
+            id: String(item.id || `rem-${item.triggerAtMs || Date.now()}`),
+            text: String(item.text || ''),
+            triggerAtMs: Number(item.triggerAtMs || Date.now()),
+            daily: Boolean(item.daily),
+            createdAtMs: Number(item.createdAtMs || Date.now()),
+          }));
+      }
+    } catch {}
+  }
+  try {
+    const raw = localStorage.getItem(WEB_REMINDERS_KEY);
+    const parsed = JSON.parse(raw || '[]');
+    if (Array.isArray(parsed)) {
+      return parsed.filter((item) => item && item.text);
+    }
+  } catch {}
+  return [];
+}
+
+export function scheduleNativeReminder(
+  text: string,
+  triggerAtMs: number,
+  daily: boolean = false
+): { id: string; ok: boolean; mode: 'native' | 'web' } {
+  const cleanText = String(text || '').trim() || 'Reminder';
+  const targetMs = Math.max(Date.now() + 5000, Number(triggerAtMs || Date.now() + 60000));
+  if (typeof window !== 'undefined' && window.JarvisAndroid?.scheduleJarvisReminder) {
+    try {
+      const id = String(window.JarvisAndroid.scheduleJarvisReminder(cleanText, targetMs, Boolean(daily)) || '');
+      if (id) {
+        window.dispatchEvent(new CustomEvent('jarvis-reminders-updated'));
+        return { id, ok: true, mode: 'native' };
+      }
+    } catch {}
+  }
+  const webId = `rem-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+  if (typeof window !== 'undefined') {
+    try {
+      const current = getNativeScheduledReminders().filter((r) => r.id !== webId);
+      current.push({ id: webId, text: cleanText, triggerAtMs: targetMs, daily: Boolean(daily), createdAtMs: Date.now() });
+      current.sort((a, b) => a.triggerAtMs - b.triggerAtMs);
+      localStorage.setItem(WEB_REMINDERS_KEY, JSON.stringify(current.slice(0, 40)));
+      window.dispatchEvent(new CustomEvent('jarvis-reminders-updated'));
+    } catch {}
+  }
+  return { id: webId, ok: true, mode: 'web' };
+}
+
+export function deleteNativeReminder(reminderId: string): boolean {
+  const cleanId = String(reminderId || '').trim();
+  if (!cleanId || typeof window === 'undefined') return false;
+  if (window.JarvisAndroid?.deleteScheduledReminder) {
+    try {
+      const ok = Boolean(window.JarvisAndroid.deleteScheduledReminder(cleanId));
+      window.dispatchEvent(new CustomEvent('jarvis-reminders-updated'));
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+  try {
+    const current = getNativeScheduledReminders().filter((r) => r.id !== cleanId);
+    localStorage.setItem(WEB_REMINDERS_KEY, JSON.stringify(current));
+    window.dispatchEvent(new CustomEvent('jarvis-reminders-updated'));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function setAutoWhatsAppBusyCall(enabled: boolean): boolean {
+  if (typeof window === 'undefined' || !window.JarvisAndroid?.setAutoWhatsAppAfterBusyCall) return false;
+  try {
+    return Boolean(window.JarvisAndroid.setAutoWhatsAppAfterBusyCall(Boolean(enabled)));
+  } catch {
+    return false;
+  }
+}
+
+export function setBusyCallWhatsAppMessage(message: string): boolean {
+  if (typeof window === 'undefined' || !window.JarvisAndroid?.setBusyCallWhatsAppMessage) return false;
+  try {
+    return Boolean(window.JarvisAndroid.setBusyCallWhatsAppMessage(String(message || '').trim()));
+  } catch {
+    return false;
+  }
+}
+
+export function setProactiveCoachConfig(
+  enabled: boolean,
+  breakMinutes: number,
+  message: string,
+  customSuggestions: string[]
+): boolean {
+  const safeMins = Math.max(1, Math.min(240, Math.round(breakMinutes || 25)));
+  const safeMsg = String(message || '').trim() || 'Sir, thoda break le lijiye aur paani pi lijiye.';
+  const suggestionsJson = JSON.stringify(
+    (customSuggestions || []).map((s) => String(s || '').trim()).filter(Boolean).slice(0, 15)
+  );
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(
+        WEB_COACH_CONFIG_KEY,
+        JSON.stringify({ enabled: Boolean(enabled), breakMinutes: safeMins, message: safeMsg, suggestionsJson })
+      );
+      window.dispatchEvent(new CustomEvent('jarvis-coach-config-updated'));
+    } catch {}
+  }
+  if (typeof window === 'undefined' || !window.JarvisAndroid?.setProactiveCoachConfig) return true;
+  try {
+    return Boolean(window.JarvisAndroid.setProactiveCoachConfig(Boolean(enabled), safeMins, safeMsg, suggestionsJson));
+  } catch {
+    return false;
+  }
+}
+
+export function testProactiveCoachNow(): boolean {
+  if (typeof window !== 'undefined' && window.JarvisAndroid?.testProactiveCoachNow) {
+    try {
+      return Boolean(window.JarvisAndroid.testProactiveCoachNow());
+    } catch {
+      return false;
+    }
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('jarvis-proactive-coach-test'));
+    return true;
+  }
+  return false;
+}
+
+export function getNativeScheduledReminders(): ScheduledReminderItem[] {
+  if (typeof window === 'undefined') return [];
+  if (window.JarvisAndroid?.getScheduledRemindersJson) {
+    try {
+      const raw = window.JarvisAndroid.getScheduledRemindersJson();
+      const parsed = JSON.parse(raw || '[]');
+      if (Array.isArray(parsed)) {
+        return parsed
+          .filter((item) => item && item.text)
+          .map((item) => ({
+            id: String(item.id || `rem-${item.triggerAtMs || Date.now()}`),
+            text: String(item.text || ''),
+            triggerAtMs: Number(item.triggerAtMs || Date.now()),
+            daily: Boolean(item.daily),
+            createdAtMs: Number(item.createdAtMs || Date.now()),
+          }));
+      }
+    } catch {}
+  }
+  try {
+    const raw = localStorage.getItem(WEB_REMINDERS_KEY);
+    const parsed = JSON.parse(raw || '[]');
+    if (Array.isArray(parsed)) {
+      return parsed.filter((item) => item && item.text);
+    }
+  } catch {}
+  return [];
+}
+
+export function scheduleNativeReminder(
+  text: string,
+  triggerAtMs: number,
+  daily: boolean = false
+): { id: string; ok: boolean; mode: 'native' | 'web' } {
+  const cleanText = String(text || '').trim() || 'Reminder';
+  const targetMs = Math.max(Date.now() + 5000, Number(triggerAtMs || Date.now() + 60000));
+  if (typeof window !== 'undefined' && window.JarvisAndroid?.scheduleJarvisReminder) {
+    try {
+      const id = String(window.JarvisAndroid.scheduleJarvisReminder(cleanText, targetMs, Boolean(daily)) || '');
+      if (id) {
+        window.dispatchEvent(new CustomEvent('jarvis-reminders-updated'));
+        return { id, ok: true, mode: 'native' };
+      }
+    } catch {}
+  }
+  const webId = `rem-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+  if (typeof window !== 'undefined') {
+    try {
+      const current = getNativeScheduledReminders().filter((r) => r.id !== webId);
+      current.push({ id: webId, text: cleanText, triggerAtMs: targetMs, daily: Boolean(daily), createdAtMs: Date.now() });
+      current.sort((a, b) => a.triggerAtMs - b.triggerAtMs);
+      localStorage.setItem(WEB_REMINDERS_KEY, JSON.stringify(current.slice(0, 40)));
+      window.dispatchEvent(new CustomEvent('jarvis-reminders-updated'));
+    } catch {}
+  }
+  return { id: webId, ok: true, mode: 'web' };
+}
+
+export function deleteNativeReminder(reminderId: string): boolean {
+  const cleanId = String(reminderId || '').trim();
+  if (!cleanId || typeof window === 'undefined') return false;
+  if (window.JarvisAndroid?.deleteScheduledReminder) {
+    try {
+      const ok = Boolean(window.JarvisAndroid.deleteScheduledReminder(cleanId));
+      window.dispatchEvent(new CustomEvent('jarvis-reminders-updated'));
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+  try {
+    const current = getNativeScheduledReminders().filter((r) => r.id !== cleanId);
+    localStorage.setItem(WEB_REMINDERS_KEY, JSON.stringify(current));
+    window.dispatchEvent(new CustomEvent('jarvis-reminders-updated'));
+    return true;
   } catch {
     return false;
   }

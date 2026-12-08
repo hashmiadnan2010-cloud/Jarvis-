@@ -162,6 +162,10 @@ export interface CommandLog {
     screenAction?: 'translate' | 'price' | 'search' | 'read' | 'summarize';
     screenText?: string;
     useFrontCamera?: boolean;
+    reminderText?: string;
+    reminderTriggerAtMs?: number;
+    reminderTimeLabel?: string;
+    reminderDaily?: boolean;
   };
   quickFollowUps?: string[];
 }

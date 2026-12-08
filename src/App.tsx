@@ -52,12 +52,14 @@ import {
   consumeNativePendingWakeCommand,
   controlNativeMusicPlayback,
   controlPhoneSetting,
+  deleteNativeReminder,
   dispatchNativeInstagram,
   dispatchNativeWhatsApp,
   endActivePhoneCall,
   executeNativeUiControl,
   getAndroidBackgroundStatus,
   getLiveDeviceContext,
+  getNativeScheduledReminders,
   getRecentNotifications,
   getStoredOwnerProfile,
   isAndroidNativeApp,
@@ -76,6 +78,7 @@ import {
   requestOverlayDisplayPermission,
   saveDeviceLockPin,
   saveStoredUserName,
+  scheduleNativeReminder,
   searchInsidePhoneApp,
   setBusyCallAutoMode,
   setDeviceHardwareBrightness,
@@ -1574,6 +1577,19 @@ export default function App() {
           setOwnerProfile(getStoredOwnerProfile());
           setIsPhotoVaultOpen(true);
           setHudStatus('Owner Photo Vault Opened');
+        } else if (intent === 'CREATE_REMINDER') {
+          jarvisSpeech.closeCommandWindow();
+          const remText = String(actionPayload.reminderText || clean).trim();
+          const remTriggerAtMs =
+            typeof actionPayload.reminderTriggerAtMs === 'number' && actionPayload.reminderTriggerAtMs > Date.now()
+              ? actionPayload.reminderTriggerAtMs
+              : Date.now() + 15 * 60000;
+          const remDaily = Boolean(actionPayload.reminderDaily);
+          scheduleNativeReminder(remText, remTriggerAtMs, remDaily);
+          const lbl =
+            actionPayload.reminderTimeLabel ||
+            new Date(remTriggerAtMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true });
+          setHudStatus(`Reminder Scheduled: ${lbl}`);
         } else if (intent === 'SET_ALARM_TIMER') {
           jarvisSpeech.closeCommandWindow();
           if (typeof actionPayload.timerSeconds === 'number' && actionPayload.timerSeconds > 0) {
@@ -1875,6 +1891,138 @@ export default function App() {
       jarvisSpeech.stopListening();
     };
   }, [voiceSettings.wakeWord, voiceSettings.language]);
+
+  // Web/non-native proactive screen-time coach & scheduled reminders ticker
+  useEffect(() => {
+    const speakCoachPrompt = () => {
+      const latestBg = getAndroidBackgroundStatus();
+      let customList: string[] = [];
+      try {
+        const parsed = JSON.parse(latestBg.customSuggestionsJson || '[]');
+        if (Array.isArray(parsed)) customList = parsed.map(String).filter(Boolean);
+      } catch {}
+      const pool = [latestBg.screenBreakMessage, ...customList].filter(Boolean);
+      const chosen = pool.length > 0 ? pool[Math.floor(Math.random() * pool.length)] : 'Sir, please take a short break and drink some water.';
+      jarvisAudio.playWakeWordDetected();
+      setHudStatus('Proactive Coach Alert');
+      setLatestEnglishAction(chosen);
+      setLatestHindiVoice(chosen);
+      speakHindiVoiceRef.current(chosen);
+    };
+
+    const handleCoachConfigRefresh = () => {
+      setBgStatus(getAndroidBackgroundStatus());
+    };
+    const handleWebCoachTest = () => {
+      speakCoachPrompt();
+    };
+    window.addEventListener('jarvis-coach-config-updated', handleCoachConfigRefresh);
+    window.addEventListener('jarvis-proactive-coach-test', handleWebCoachTest);
+
+    let lastWebCoachFiredMs = 0;
+    const intervalId = window.setInterval(() => {
+      if (isAndroidNativeApp()) return;
+      const now = Date.now();
+      const reminders = getNativeScheduledReminders();
+      for (const rem of reminders) {
+        if (rem.triggerAtMs <= now) {
+          const line = `Sir, yaad dila raha hoon: ${rem.text}`;
+          jarvisAudio.playTaskSuccess();
+          setHudStatus(`Reminder: ${rem.text}`);
+          setLatestEnglishAction(`Reminder triggered: ${rem.text}`);
+          setLatestHindiVoice(line);
+          speakHindiVoiceRef.current(line);
+          deleteNativeReminder(rem.id);
+          if (rem.daily) {
+            scheduleNativeReminder(rem.text, rem.triggerAtMs + 24 * 60 * 60 * 1000, true);
+          }
+          break;
+        }
+      }
+
+      const latestBg = getAndroidBackgroundStatus();
+      if (latestBg.proactiveCoachEnabled) {
+        const elapsedMin = Math.floor((now - sessionStartMsRef.current) / 60000);
+        const intervalMin = Math.max(1, latestBg.screenBreakMinutes || 25);
+        if (elapsedMin >= intervalMin && now - lastWebCoachFiredMs >= intervalMin * 60000) {
+          lastWebCoachFiredMs = now;
+          speakCoachPrompt();
+        }
+      }
+    }, 15000);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('jarvis-coach-config-updated', handleCoachConfigRefresh);
+      window.removeEventListener('jarvis-proactive-coach-test', handleWebCoachTest);
+    };
+  }, []);
+
+  // Web/non-native proactive screen-time coach & scheduled reminders ticker
+  useEffect(() => {
+    const speakCoachPrompt = () => {
+      const latestBg = getAndroidBackgroundStatus();
+      let customList: string[] = [];
+      try {
+        const parsed = JSON.parse(latestBg.customSuggestionsJson || '[]');
+        if (Array.isArray(parsed)) customList = parsed.map(String).filter(Boolean);
+      } catch {}
+      const pool = [latestBg.screenBreakMessage, ...customList].filter(Boolean);
+      const chosen = pool.length > 0 ? pool[Math.floor(Math.random() * pool.length)] : 'Sir, please take a short break and drink some water.';
+      jarvisAudio.playWakeWordDetected();
+      setHudStatus('Proactive Coach Alert');
+      setLatestEnglishAction(chosen);
+      setLatestHindiVoice(chosen);
+      speakHindiVoiceRef.current(chosen);
+    };
+
+    const handleCoachConfigRefresh = () => {
+      setBgStatus(getAndroidBackgroundStatus());
+    };
+    const handleWebCoachTest = () => {
+      speakCoachPrompt();
+    };
+    window.addEventListener('jarvis-coach-config-updated', handleCoachConfigRefresh);
+    window.addEventListener('jarvis-proactive-coach-test', handleWebCoachTest);
+
+    let lastWebCoachFiredMs = 0;
+    const intervalId = window.setInterval(() => {
+      if (isAndroidNativeApp()) return;
+      const now = Date.now();
+      const reminders = getNativeScheduledReminders();
+      for (const rem of reminders) {
+        if (rem.triggerAtMs <= now) {
+          const line = `Sir, yaad dila raha hoon: ${rem.text}`;
+          jarvisAudio.playTaskSuccess();
+          setHudStatus(`Reminder: ${rem.text}`);
+          setLatestEnglishAction(`Reminder triggered: ${rem.text}`);
+          setLatestHindiVoice(line);
+          speakHindiVoiceRef.current(line);
+          deleteNativeReminder(rem.id);
+          if (rem.daily) {
+            scheduleNativeReminder(rem.text, rem.triggerAtMs + 24 * 60 * 60 * 1000, true);
+          }
+          break;
+        }
+      }
+
+      const latestBg = getAndroidBackgroundStatus();
+      if (latestBg.proactiveCoachEnabled) {
+        const elapsedMin = Math.floor((now - sessionStartMsRef.current) / 60000);
+        const intervalMin = Math.max(1, latestBg.screenBreakMinutes || 25);
+        if (elapsedMin >= intervalMin && now - lastWebCoachFiredMs >= intervalMin * 60000) {
+          lastWebCoachFiredMs = now;
+          speakCoachPrompt();
+        }
+      }
+    }, 15000);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('jarvis-coach-config-updated', handleCoachConfigRefresh);
+      window.removeEventListener('jarvis-proactive-coach-test', handleWebCoachTest);
+    };
+  }, []);
 
   // Toggle Active Command Window (Standby mic always remains ON)
   const toggleListening = () => {

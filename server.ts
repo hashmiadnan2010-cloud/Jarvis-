@@ -752,8 +752,99 @@ function parseCommandLocally(
     }
   }
 
+  let reminderServer: { reminderText: string; reminderTriggerAtMs: number; reminderTimeLabel: string; reminderDaily: boolean } | null = null;
+  if (
+    /\b(?:remind\s+me|set\s+(?:a\s+)?reminder|create\s+(?:a\s+)?reminder|reminder\s+set|yaad\s+dila(?:na|o|de|dena|do|iye)?|routine\s+set|daily\s+routine)\b/i.test(lower) ||
+    /याद\s*दिला|रिमाइंडर|डेली\s*रूटीन|रूटीन\s*सेट/.test(command)
+  ) {
+    const isDaily =
+      /\b(?:daily|every\s*day|everyday|roz|rozana|har\s*roz|har\s*din)\b/i.test(lower) ||
+      /रोज़|रोज|प्रतिदिन|हर\s*दिन/.test(command);
+    const now = new Date();
+    let triggerAtMs = 0;
+    let timeLabel = '';
+    const relMatch =
+      lower.match(/\b(?:in|after)\s+(\d+(?:\.\d+)?)\s*(hours?|hrs?|hr|minutes?|mins?|min|seconds?|secs?|sec)\b/i) ||
+      lower.match(/\b(\d+(?:\.\d+)?)\s*(hours?|hrs?|hr|ghante|ghanta|minutes?|mins?|min|minute|seconds?|secs?|sec)\s*(?:baad|ke\s+baad|mein|me|later)\b/i) ||
+      command.match(/(\d+(?:\.\d+)?)\s*(घंटे|घंटा|मिनट|सेकंड)\s*(?:बाद|के\s*बाद|में)/);
+
+    if (relMatch) {
+      const num = parseFloat(relMatch[1]);
+      const unit = relMatch[2].toLowerCase();
+      let deltaMs = num * 60000;
+      if (/hour|hr|ghant|घंट/.test(unit)) deltaMs = num * 3600000;
+      else if (/sec|सेकंड/.test(unit)) deltaMs = num * 1000;
+      triggerAtMs = Date.now() + Math.max(5000, Math.round(deltaMs));
+      timeLabel = new Date(triggerAtMs).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
+    } else {
+      const clockMatch =
+        lower.match(/\b(\d{1,2})\s*[:.]\s*(\d{2})\s*(am|pm|a\.m\.|p\.m\.)?\b/i) ||
+        lower.match(/\b(\d{1,2})\s*(?:o['’]?\s*clock|baje|बजे|am|pm|a\.m\.|p\.m\.)\b/i) ||
+        lower.match(/\b(?:at|ko|par|pe)\s+(\d{1,2})(?:\s*[:.]\s*(\d{2}))?\b/i);
+      let hour = now.getHours();
+      let minute = 0;
+      let meridiem = '';
+      if (clockMatch) {
+        hour = Math.min(23, Math.max(0, parseInt(clockMatch[1], 10)));
+        if (clockMatch[2] && /^\d{2}$/.test(clockMatch[2])) {
+          minute = Math.min(59, Math.max(0, parseInt(clockMatch[2], 10)));
+          meridiem = (clockMatch[3] || '').toLowerCase();
+        } else if (/\b(?:am|a\.m\.)\b/i.test(clockMatch[0])) meridiem = 'am';
+        else if (/\b(?:pm|p\.m\.)\b/i.test(clockMatch[0])) meridiem = 'pm';
+      }
+      if (!meridiem) {
+        if (/\b(?:pm|p\.m\.|shaam|sham|evening|night|raat|dopahar|afternoon)\b/i.test(lower) || /शाम|रात|दोपहर/.test(command)) meridiem = 'pm';
+        else if (/\b(?:am|a\.m\.|subah|morning|savere)\b/i.test(lower) || /सुबह|सवेरे/.test(command)) meridiem = 'am';
+      }
+      if (clockMatch) {
+        if (meridiem.startsWith('p') && hour >= 1 && hour < 12) hour += 12;
+        else if (meridiem.startsWith('a') && hour === 12) hour = 0;
+        const target = new Date(now);
+        target.setHours(hour, minute, 0, 0);
+        if (/\b(?:tomorrow|kal)\b/i.test(lower) || /कल/.test(command)) {
+          target.setDate(target.getDate() + 1);
+        } else if (target.getTime() <= Date.now() + 5000) {
+          if (!meridiem && hour >= 1 && hour < 12) {
+            const pmTry = new Date(target);
+            pmTry.setHours(hour + 12, minute, 0, 0);
+            if (pmTry.getTime() > Date.now() + 5000) target.setHours(hour + 12, minute, 0, 0);
+            else target.setDate(target.getDate() + 1);
+          } else {
+            target.setDate(target.getDate() + 1);
+          }
+        }
+        triggerAtMs = target.getTime();
+        timeLabel = target.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
+      } else {
+        triggerAtMs = Date.now() + 15 * 60000;
+        timeLabel = new Date(triggerAtMs).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
+      }
+    }
+
+    let taskText = command
+      .replace(/^(?:hey|hi|ok|okay|please|jarvis|हे|ओके|जार्विस)[,\s]+/gi, '')
+      .replace(/\b(?:remind\s+me|set\s+(?:a\s+)?reminder(?:\s+for|\s+to)?|create\s+(?:a\s+)?reminder(?:\s+for|\s+to)?|daily\s+routine|routine|daily|every\s*day|everyday|roz|rozana|har\s*roz|har\s*din)\b/gi, ' ')
+      .replace(/\b(?:shaam|sham|subah|savere|raat|dopahar|morning|evening|night|afternoon|tomorrow|kal|aaj|today)\s*(?:ko|mein|me|par|pe)?\b/gi, ' ')
+      .replace(/\b(?:in|after)?\s*\d+(?:\.\d+)?\s*(?:hours?|hrs?|hr|ghante|ghanta|minutes?|mins?|min|minute|seconds?|secs?|sec)\s*(?:baad|ke\s+baad|mein|me|later)?\b/gi, ' ')
+      .replace(/\b(?:at|for|ko|par|pe)?\s*\d{1,2}(?:\s*[:.]\s*\d{2})?\s*(?:o['’]?\s*clock|baje|am|pm|a\.m\.|p\.m\.)?\b/gi, ' ')
+      .replace(/\b(?:ki|ke|ka|to|that|yaad\s+dila(?:na|o|de|dena|do|iye)?|mujhe|mere\s*ko)\b/gi, ' ')
+      .replace(/शाम|सुबह|रात|दोपहर|कल|आज|रोज़|रोज|को|की|के|का|बजे|बाद|के\s*बाद|में|मुझे|मेरे\s*को|याद\s*दिला(?:ना|ओ|देना|दो|ना)?|रिमाइंडर|सेट\s*कर(?:ना|ो|दो)?/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (!taskText || taskText.length < 2) taskText = 'Scheduled Reminder';
+    else taskText = taskText.charAt(0).toUpperCase() + taskText.slice(1);
+
+    reminderServer = {
+      reminderText: taskText,
+      reminderTriggerAtMs: triggerAtMs,
+      reminderTimeLabel: timeLabel,
+      reminderDaily: isDaily,
+    };
+  }
+
   let alarmTimerServer: { timerSeconds?: number; alarmHour?: number; alarmMinute?: number; alarmLabel: string } | null = null;
-  if (/\btimer\b/i.test(lower) || /टाइमर/.test(command)) {
+  if (!reminderServer && (/\btimer\b/i.test(lower) || /टाइमर/.test(command))) {
     let totalSeconds = 0;
     const hrM = lower.match(/(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|hr|ghante|ghanta|घंटे|घंटा)\b/);
     const minM = lower.match(/(\d+(?:\.\d+)?)\s*(?:minutes?|mins?|min|minute|मिनट)\b/);
@@ -767,7 +858,7 @@ function parseCommandLocally(
     }
     if (totalSeconds <= 0) totalSeconds = 120;
     alarmTimerServer = { timerSeconds: totalSeconds, alarmLabel: 'Jarvis Timer' };
-  } else if (/\balarm\b/i.test(lower) || /अलार्म/.test(command)) {
+  } else if (!reminderServer && (/\balarm\b/i.test(lower) || /अलार्म/.test(command))) {
     const timeM =
       lower.match(/\b(\d{1,2})\s*[:.]\s*(\d{2})\s*(am|pm|a\.m\.|p\.m\.)?\b/i) ||
       lower.match(/\b(\d{1,2})\s*(?:o['’]?\s*clock|baje|बजे|am|pm|a\.m\.|p\.m\.)\b/i) ||
@@ -922,6 +1013,8 @@ function parseCommandLocally(
     intent = 'READ_NOTIFICATIONS';
   } else if (wantsProactiveBriefing) {
     intent = 'PROACTIVE_BRIEFING';
+  } else if (reminderServer) {
+    intent = 'CREATE_REMINDER';
   } else if (alarmTimerServer) {
     intent = 'SET_ALARM_TIMER';
   } else if (cameraCaptureServer) {
@@ -1169,6 +1262,12 @@ function parseCommandLocally(
   } else if (intent === 'PROACTIVE_BRIEFING') {
     englishText = 'Compiling your J.A.R.V.I.S. status briefing, sir.';
     spokenText = isHindiMode ? 'जी सर, आपकी ताज़ा ब्रीफिंग तैयार कर रहा हूँ।' : englishText;
+  } else if (intent === 'CREATE_REMINDER' && reminderServer) {
+    const dailyTag = reminderServer.reminderDaily ? ' (Daily)' : '';
+    englishText = `Reminder scheduled for ${reminderServer.reminderTimeLabel}${dailyTag}: "${reminderServer.reminderText}".`;
+    spokenText = isHindiMode
+      ? `जी सर, ${reminderServer.reminderTimeLabel}${reminderServer.reminderDaily ? ' (रोज़ाना)' : ''} के लिए रिमाइंडर सेट कर दिया है: "${reminderServer.reminderText}"। समय होते ही मैं खुद बोलकर याद दिला दूँगा!`
+      : `Yes, Sir. I have scheduled your${reminderServer.reminderDaily ? ' daily' : ''} reminder for ${reminderServer.reminderTimeLabel}: "${reminderServer.reminderText}".`;
   } else if (intent === 'SET_ALARM_TIMER') {
     if (alarmTimerServer?.timerSeconds) {
       const mins = Math.floor(alarmTimerServer.timerSeconds / 60);
@@ -1559,6 +1658,10 @@ function parseCommandLocally(
       alarmHour: alarmTimerServer?.alarmHour,
       alarmMinute: alarmTimerServer?.alarmMinute,
       alarmLabel: alarmTimerServer?.alarmLabel,
+      reminderText: reminderServer?.reminderText,
+      reminderTriggerAtMs: reminderServer?.reminderTriggerAtMs,
+      reminderTimeLabel: reminderServer?.reminderTimeLabel,
+      reminderDaily: reminderServer?.reminderDaily,
       screenAction: screenAssistServer?.screenAction,
       useFrontCamera: cameraCaptureServer?.useFrontCamera,
       terminalCommand: intent === 'SYSTEM_TERMINAL' ? 'status --report' : undefined,
@@ -1736,6 +1839,7 @@ CONFIGURED WAKE WORD: "${customWakeWord}"
 TASK CLASSIFICATION:
 - READ_NOTIFICATIONS: Read/summarize unread important notifications or messages.
 - PROACTIVE_BRIEFING: Morning/daily briefing, schedule/battery/notification sitrep.
+- CREATE_REMINDER: Schedule a spoken reminder or daily routine (e.g. "Shaam ko 6 baje padhai ki yaad dila dena", "15 minute baad paani peene ki yaad dilana", "Remind me at 7:30 PM to take medicine"). Extract reminderText and reminderDaily boolean.
 - SET_ALARM_TIMER: Set countdown timer (actionPayload.timerSeconds) or clock alarm (actionPayload.alarmHour 0-23, actionPayload.alarmMinute 0-59, actionPayload.alarmLabel).
 - CAMERA_CAPTURE: Open camera or take selfie (actionPayload.useFrontCamera boolean).
 - SCREEN_ASSIST: Translate, check price, explain, summarize, or search what is currently on the phone screen (actionPayload.screenAction: "translate"|"price"|"search"|"read"|"summarize", optional clean actionPayload.searchQuery if user wants to Google-search the item).
@@ -1757,7 +1861,7 @@ Produce pure structured JSON conforming to the schema.`;
         properties: {
           intent: {
             type: Type.STRING,
-            description: 'Primary intent (READ_NOTIFICATIONS, PROACTIVE_BRIEFING, SET_ALARM_TIMER, CAMERA_CAPTURE, SCREEN_ASSIST, SET_LANGUAGE, SET_USER_NAME, SAVE_PROFILE_DATA, SHOW_OWNER_PHOTOS, LOCK_PHONE, UNLOCK_PHONE, SET_LOCK_PIN, UI_CONTROL, WEB_LINK_DOWNLOAD, OPEN_OVERLAY_PERMISSION, OPEN_ACCESSIBILITY_PERMISSION, CALL_CONTROL, BUSY_CALL_MODE, DEVICE_SETTING, CALL_CONTACT, INSTAGRAM_SEND, PLAY_MUSIC, WHATSAPP_SEND, SEARCH_WEB, LAUNCH_APP, SYSTEM_VOLUME, SYSTEM_BRIGHTNESS, SYSTEM_TERMINAL, SYSTEM_DIAGNOSTIC, GENERAL_CONVERSATION)',
+            description: 'Primary intent (READ_NOTIFICATIONS, PROACTIVE_BRIEFING, CREATE_REMINDER, SET_ALARM_TIMER, CAMERA_CAPTURE, SCREEN_ASSIST, SET_LANGUAGE, SET_USER_NAME, SAVE_PROFILE_DATA, SHOW_OWNER_PHOTOS, LOCK_PHONE, UNLOCK_PHONE, SET_LOCK_PIN, UI_CONTROL, WEB_LINK_DOWNLOAD, OPEN_OVERLAY_PERMISSION, OPEN_ACCESSIBILITY_PERMISSION, CALL_CONTROL, BUSY_CALL_MODE, DEVICE_SETTING, CALL_CONTACT, INSTAGRAM_SEND, PLAY_MUSIC, WHATSAPP_SEND, SEARCH_WEB, LAUNCH_APP, SYSTEM_VOLUME, SYSTEM_BRIGHTNESS, SYSTEM_TERMINAL, SYSTEM_DIAGNOSTIC, GENERAL_CONVERSATION)',
           },
           englishActionSummary: {
             type: Type.STRING,
@@ -1804,6 +1908,10 @@ Produce pure structured JSON conforming to the schema.`;
               alarmHour: { type: Type.INTEGER, description: 'Alarm hour in 24-hour format (0-23)' },
               alarmMinute: { type: Type.INTEGER, description: 'Alarm minute (0-59)' },
               alarmLabel: { type: Type.STRING, description: 'Alarm or timer label' },
+              reminderText: { type: Type.STRING, description: 'Reminder task message when intent is CREATE_REMINDER' },
+              reminderTriggerAtMs: { type: Type.NUMBER, description: 'Unix timestamp ms when reminder fires' },
+              reminderTimeLabel: { type: Type.STRING, description: 'Human-readable time label like 6:00 PM' },
+              reminderDaily: { type: Type.BOOLEAN, description: 'True when reminder repeats daily' },
               screenAction: { type: Type.STRING, description: 'translate, price, search, read, or summarize for SCREEN_ASSIST' },
               useFrontCamera: { type: Type.BOOLEAN, description: 'True when user asked for selfie or front camera' },
             },
@@ -1891,6 +1999,7 @@ Produce pure structured JSON conforming to the schema.`;
       const actionableIntents = new Set([
         'READ_NOTIFICATIONS',
         'PROACTIVE_BRIEFING',
+        'CREATE_REMINDER',
         'SET_ALARM_TIMER',
         'CAMERA_CAPTURE',
         'SCREEN_ASSIST',
