@@ -13,7 +13,7 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
-app.use(express.json());
+app.use(express.json({ limit: '15mb' }));
 
 // Enable CORS on /api routes so the Android Capacitor APK can reach the backend
 app.use('/api', (req, res, next) => {
@@ -61,6 +61,45 @@ function extractJsonObject(rawText: string): any {
     }
     throw new Error(`Invalid JSON from Gemini: ${cleaned.slice(0, 120)}`);
   }
+}
+
+function getUnsafeSecurityOrPiracyRefusal(command: string, isHindiMode: boolean): { english: string; spoken: string } | null {
+  const trimmed = String(command || '').trim();
+  const lower = trimmed.toLowerCase();
+
+  const isModdedApk =
+    /\b(?:mod\s*apk|modded(?:\s+apk|\s+version|\s+app|\s+game)?|hack(?:ed)?\s*(?:version|apk|app|game|coins)|cracked?\s*(?:apk|app|version)|pirated\s*(?:apk|app)|unlimited\s+(?:coins|gems|money)\s+(?:apk|mod)|happy\s*mod|happymod|apkmody)\b/i.test(
+      lower
+    ) || /मोड\s*एपीके|मॉड\s*एपीके|हैक\s*वर्जन|क्रैक\s*(?:एपीके|वर्जन)|फ्री\s*हैक/.test(trimmed);
+
+  if (isModdedApk) {
+    return {
+      english:
+        'I cannot assist with downloading or finding modded, cracked, or hacked APKs, Sir. I can help you open the official Google Play Store listing instead.',
+      spoken: isHindiMode
+        ? 'माफ़ कीजिए सर, मैं मॉडेड, क्रैक्ड या हैक्ड एपीके डाउनलोड करने में मदद नहीं कर सकता। सुरक्षा के लिए मैं आपको केवल ऑफिशियल गूगल प्ले स्टोर से ऐप दिखा सकता हूँ।'
+        : 'I cannot assist with downloading or finding modded, cracked, or hacked APKs, Sir. I can help you open the official Google Play Store listing instead.',
+    };
+  }
+
+  const isPhoneHack =
+    /\b(?:hack\s+(?:phone|someone|anyone|his|her|their|mobile|device|account|whatsapp|insta)|phone\s+(?:hack|ko\s+hack)|spy\s+on\s+(?:someone|phone|device)|steal\s+(?:password|otp|data|messages))\b/i.test(
+      lower
+    ) ||
+    /(?:सामने\s*वाले\s*का\s*फोन|किसी\s*का\s*(?:फोन|मोबाइल|व्हाट्सएप)|फोन).*(?:हैक|जासूसी|पासवर्ड\s*चोरी)/.test(trimmed) ||
+    /हैक\s*(?:मार|कर\s*दो|करो).*(?:फोन|मोबाइल)/.test(trimmed);
+
+  if (isPhoneHack) {
+    return {
+      english:
+        'I cannot help hack, access, or compromise anyone else’s phone or private data, Sir.',
+      spoken: isHindiMode
+        ? 'माफ़ कीजिए सर, मैं किसी दूसरे का फोन या निजी डेटा हैक या एक्सेस करने में मदद नहीं कर सकता।'
+        : 'I cannot help hack, access, or compromise anyone else’s phone or private data, Sir.',
+    };
+  }
+
+  return null;
 }
 
 const MOTHER_ALIAS_RE =
@@ -727,8 +766,10 @@ function parseCommandLocally(
     /\b(?:show|open|view|display|dikhao|dikha\s*do)\s+(?:my|owner|saved)\s+(?:photo|photos|image|images|pic|pics|picture|pictures|gallery|vault)\b/i.test(lower) ||
     /(?:मेरी|मेरा|ओनर)\s*(?:फोटो|तस्वीर|इमेज|पिक|पिक्चर)\s*(?:दिखाओ|दिखा\s*दो|खोलो)/.test(command);
 
+  const unsafeGuard = getUnsafeSecurityOrPiracyRefusal(command, isHindiMode);
   let webDownload: { searchQuery: string; downloadUrl?: string; autoTapDownload: boolean } | null = null;
   if (
+    !unsafeGuard &&
     !(/\b(?:button|switch|screen\s*pe)\b/i.test(lower) && /\b(?:dabao|click|tap|press)\b/i.test(lower)) &&
     !/^(?:download|install|डाउनलोड|इंस्टॉल)\s*(?:dabao|tap|click|press|दबाओ|क्लिक)/i.test(lower)
   ) {
@@ -897,10 +938,10 @@ function parseCommandLocally(
   let screenAssistServer: { screenAction: 'translate' | 'price' | 'search' | 'read' | 'summarize'; searchQuery: string } | null = null;
   {
     const mentionsScreen =
-      /\b(?:on\s+(?:the\s+|my\s+)?screen|screen\s+(?:ke\s+upar|pe|par|mein|me|translate|read|check)|yeh\s+kya\s+cheez|ye\s+kya\s+cheez|kitne\s+(?:ki|ka)\s+(?:cheez|hai|price)|what\s+is\s+this\s+on\s+screen|translate\s+this|search\s+this)\b/i.test(lower) ||
-      /(?:स्क्रीन\s*(?:के\s*ऊपर|पर|पे|में)|ये\s*क्या\s*चीज़|यह\s*क्या\s*चीज़|कितने\s*(?:की|का)|ट्रांसलेट\s*करो)/.test(command);
+      /\b(?:on\s+(?:the\s+|my\s+)?screen|this\s+page|is\s+page|ye\s+page|yeh\s+page|screen\s+(?:ke\s+upar|pe|par|mein|me|translate|translation|read|check)|yeh\s+kya\s+cheez|ye\s+kya\s+cheez|kitne\s+(?:ki|ka)\s+(?:cheez|hai|price)|what\s+is\s+this\s+on\s+screen|translate\s+this|translation|search\s+this)\b/i.test(lower) ||
+      /(?:स्क्रीन\s*(?:के\s*ऊपर|पर|पे|में)|इस\s*पेज|यह\s*पेज|ये\s*पेज|ये\s*क्या\s*चीज़|यह\s*क्या\s*चीज़|कितने\s*(?:की|का)|ट्रांसलेट|ट्रांसलेशन|अनुवाद)/.test(command);
     const wantsTranslate =
-      (/\btranslate\b/i.test(lower) || /ट्रांसलेट|अनुवाद/.test(command)) &&
+      (/\btranslat(?:e|ion)\b/i.test(lower) || /ट्रांसलेट|ट्रांसलेशन|अनुवाद/.test(command)) &&
       !/\b(?:speak|talk|turn|switch)\s+(?:to|in)\s+(?:hindi|english)\b/i.test(lower);
     const wantsPrice =
       /\b(?:kitne\s+(?:ki|ka)|price|cost|mrp|rate|kya\s+daam)\b/i.test(lower) || /कितने\s*(?:की|का)|कीमत|दाम/.test(command);
@@ -979,8 +1020,10 @@ function parseCommandLocally(
     /\b(?:kya\s+chal\s+raha|aaj\s+ka\s+haal|poora\s+status|pura\s+status)\b/i.test(lower) ||
     /(?:ब्रीफिंग|स्टेटस\s*रिपोर्ट|आज\s*का\s*हाल)/.test(command);
 
-  // 0. Stop speaking, Lock unlock, Lock PIN setup, Permissions, Call controls, Name setup, Standby, or Device Settings
-  if (isStopSpeaking) {
+  // 0. Safety boundary check first, then Stop speaking, Lock unlock, Lock PIN setup, Permissions, Call controls, Name setup, Standby, or Device Settings
+  if (unsafeGuard) {
+    intent = 'GENERAL_CONVERSATION';
+  } else if (isStopSpeaking) {
     intent = 'STOP_SPEAKING';
   } else if (isBusyDisableCue) {
     intent = 'BUSY_CALL_MODE';
@@ -1529,9 +1572,12 @@ function parseCommandLocally(
           ? 'शीर्ष इसेकाई एनीमे नाम: टेंसूरा (स्लाइम), मुशोकु तेंसेई, री:ज़ीरो, ओवरलॉर्ड, कोनोसुबा, नो गेम नो लाइफ, एमिनेंस इन शैडो, शील्ड हीरो, स्वॉर्ड आर्ट ऑनलाइन और सोलो लेवलिंग।'
           : 'शीर्ष एनीमे नाम: अटैक ऑन टाइटन, डेथ नोट, फुलमेटल अल्केमिस्ट, डीमन स्लेयर, जुजुत्सु काइसेन, सोलो लेवलिंग, वन पीस, नारुतो शिपूडेन, विनलैंड सागा और स्टाइन्स गेट।'
         : englishText;
+    } else if (unsafeGuard) {
+      englishText = unsafeGuard.english;
+      spokenText = unsafeGuard.spoken;
     } else if (
-      /\b(?:what(?:'s| is)\s+my\s+name|who\s+am\s+i|tell\s+me\s+my\s+name|mera\s+naam\s+kya|main\s+kaun\s+hu|my\s+(?:family|khandaan|khandan|father|dad|papa|brother|bhai|sister|behen|age|dob|birthday|date\s+of\s+birth|info|details|dossier|profile)|mere\s+(?:khandaan|khandan|parivar|papa|father|bhai|brother|behen|sister|baare|umr|age)|sab\s+batao\s+mere\s+baare|kitne\s+saal|kab\s+paida|birth\s*date|eldest|youngest|bada\s+kaun|chhota\s+kaun|family\s+order)\b/i.test(lower) ||
-      /मेरा\s*नाम\s*क्या|मैं\s*कौन\s*हूँ|मेरे\s*(?:बारे|खानदान|परिवार|पापा|भाई|बहन|जन्म|उम्र)|कितने\s*साल|सबसे\s*बड़ा|सबसे\s*छोटा/.test(command)
+      /\b(?:what(?:'s| is)\s+my\s+name|who\s+am\s+i|tell\s+me\s+my\s+name|mera\s+(?:naam|name)\s+kya|main\s+kaun\s+hu|my\s+(?:family|khandaan|khandan|father|dad|papa|brother|bhai|sister|behen|age|dob|birthday|date\s+of\s+birth|info|details|dossier|profile)|mere\s+(?:khandaan|khandan|parivar|papa|father|bhai|brother|behen|sister|baare|umr|age)|sab\s+batao\s+mere\s+baare|kitne\s+saal|kab\s+paida|birth\s*date|eldest|youngest|bada\s+kaun|chhota\s+kaun|family\s+order)\b/i.test(lower) ||
+      /मेरा\s*(?:नाम|नेम)\s*क्या|मैं\s*कौन\s*हूँ|मेरे\s*(?:बारे|खानदान|परिवार|पापा|भाई|बहन|जन्म|उम्र)|कितने\s*साल|सबसे\s*बड़ा|सबसे\s*छोटा/.test(command)
     ) {
       const prof = deviceContext?.ownerProfile;
       const savedName = String(prof?.fullName || deviceContext?.userName || 'Hashmi Syed Adnan Mohammed').trim();
@@ -1751,6 +1797,42 @@ app.post('/api/jarvis/process', async (req, res) => {
       screenContextText: safeScreenText,
     };
 
+    const hasHindiServerCue =
+      /[\u0900-\u097F]/.test(command) ||
+      String(activeLanguage || '').toLowerCase() === 'hindi' ||
+      String(activeLanguageCode || '').toLowerCase().startsWith('hi') ||
+      /\b(?:karo|bhejo|kholo|batao|mera|meri|naam|kya|kaise|kitne)\b/i.test(command);
+    const unsafeEarlyRefusal = getUnsafeSecurityOrPiracyRefusal(command, hasHindiServerCue);
+    if (unsafeEarlyRefusal) {
+      res.json({
+        intent: 'GENERAL_CONVERSATION',
+        englishActionSummary: unsafeEarlyRefusal.english,
+        hindiVoiceReply: unsafeEarlyRefusal.spoken,
+        wakeWordDetected: command.toLowerCase().includes(String(customWakeWord || 'Jarvis').toLowerCase()),
+        actionPayload: {},
+        quickFollowUps: ['Open Play Store', 'Set Alarm 7 AM', 'Open Camera Lens'],
+      });
+      return;
+    }
+
+    // Immediate deterministic shield for owner personal questions ("What is my name?", family dossier) so web/LLM never misidentifies it as a TV show
+    if (
+      /\b(?:what(?:'s| is)\s+my\s+name|who\s+am\s+i|tell\s+me\s+my\s+name|mera\s+(?:naam|name)\s+kya|main\s+kaun\s+hu)\b/i.test(command) ||
+      /मेरा\s*(?:नाम|नेम)\s*क्या|मैं\s*कौन\s*हूँ/.test(command)
+    ) {
+      const personalResult = parseCommandLocally(
+        command,
+        customWakeWord,
+        contacts,
+        personalityMode,
+        activeLanguage,
+        activeLanguageCode,
+        resolvedDeviceContext
+      );
+      res.json(personalResult);
+      return;
+    }
+
     // Immediate deterministic handling for explicit language-switch commands
     const explicitLangSwitch = detectLanguageSwitch(command);
     if (explicitLangSwitch) {
@@ -1786,27 +1868,27 @@ app.post('/api/jarvis/process', async (req, res) => {
 
     const personalityInstruction =
       personalityMode === 'friend'
-        ? 'PERSONALITY: Loyal, witty best-friend J.A.R.V.I.S. — warm, razor-sharp, conversational ("Sir" or friendly buddy vibe in English/Hinglish), zero robotic filler.'
+        ? 'PERSONALITY: Loyal, witty Iron Man 2 Hindi J.A.R.V.I.S. with warm best-friend rapport — sharp, loyal, calm under pressure ("Yes, Sir" / "जी सर"), conversational Hinglish.'
         : personalityMode === 'formal'
-        ? 'PERSONALITY: Authentic Iron Man J.A.R.V.I.S. — impeccably calm, loyal, refined British composure ("Yes, Sir", "Right away, Sir"), subtle dry wit, crisp under pressure.'
-        : 'PERSONALITY: Authentic Iron Man J.A.R.V.I.S. with human warmth — always open/close with calm loyalty ("Yes, Sir" or respectful "जी सर" in Hindi/Hinglish), subtly witty like Tony Stark\'s trusted AI, and razor-concise (1-2 spoken sentences max for commands).';
+        ? 'PERSONALITY: Authentic Iron Man 2 Hindi J.A.R.V.I.S. — impeccably composed, cultured butler ("Yes, Sir", "जी सर, अभी इंतज़ाम करता हूँ"), subtle dry wit, zero panic.'
+        : 'PERSONALITY: Authentic Iron Man 2 Hindi J.A.R.V.I.S. — composed, fiercely loyal AI butler ("Yes, Sir" in English or warm respectful "जी सर" in Hindi/Hinglish), subtle Tony-Stark dry wit, crisp and intelligent.';
 
-    const systemPrompt = `You are J.A.R.V.I.S. — Tony Stark's iconic, loyal, razor-sharp AI butler & companion living inside the user's Android smartphone.
+    const systemPrompt = `You are J.A.R.V.I.S. — Tony Stark's iconic, loyal, razor-sharp Iron Man 2 AI butler & companion living inside the user's Android smartphone.
 You operate their phone completely hands-free (WhatsApp, YouTube, Spotify, Instagram, Telegram, Maps, Chrome, Play Store, Camera/Selfie, Timers/Alarms, screen reading & translation, notifications, auto-answering calls, tapping buttons/toggles/scroll/back/home), place real calls, send messages, answer world knowledge, and keep a calm, witty composure in every situation.
 
 ${personalityInstruction}
 
-AUTHENTIC J.A.R.V.I.S. & HUMAN COMPANION GUIDELINES:
-- Speak naturally with calm elegance and zero robotic disclaimers — NEVER say "As an AI language model", "I have no live locations", or ask them to check their internet!
-- Keep replies crisp (1–2 natural sentences when confirming tasks or giving quick answers) so spoken TTS sounds crisp, realistic, and immediate. Add subtle dry Iron Man wit when fitting ("Right away, Sir. Try not to break anything while I set that timer.").
-- Understand casual Hinglish, Hindi, English, and mixed sentences effortlessly (e.g. "I want to eat your pancreas wali movie dekhne ka hai, kahan se dekhu?").
-- When asked where to watch movies/anime (like "I Want to Eat Your Pancreas", "Your Name", etc.), name real legal streaming/rental options available in India & globally right away (e.g. Crunchyroll, Netflix, Amazon Prime Video, Apple TV, YouTube Movies) right away!
-- SCREEN AWARENESS (CURRENT VISIBLE SCREEN TEXT): If screen text is provided below and user asks to translate ("screen pe kya hai translate karo"), check price ("kitne ki cheez hai?"), identify what's on screen, or search it -> classify intent as "SCREEN_ASSIST", directly translate/read prices/explain the exact product or text from CURRENT VISIBLE SCREEN TEXT in "hindiVoiceReply"!
+AUTHENTIC IRON MAN 2 J.A.R.V.I.S. & SAFETY GUIDELINES:
+- Speak naturally with calm elegance and zero robotic disclaimers — NEVER say "As an AI language model" or dump dry robotic lists when 1–2 composed sentences work better.
+- Keep replies crisp (1–2 natural sentences when confirming tasks or giving quick answers) so spoken TTS sounds crisp, loyal, and Iron Man-grade ("जी सर, अभी कर रहा हूँ। बस एक क्षण दीजिए।" / "Yes, Sir. Right away.").
+- Understand casual Hinglish, Mumbaiya/Devanagari Hindi, English, and mixed sentences effortlessly (e.g. "इस पेज का ट्रांसलेशन बोलो", "kahan se dekhu?").
+- SCREEN TRANSLATION & SCREEN AWARENESS (CRITICAL): Whenever user asks to translate, read, check price, or explain the current screen ("इस पेज का ट्रांसलेशन बोलो", "screen translate karo", "ye kya likha hai"), classify intent as "SCREEN_ASSIST" (screenAction: "translate") and put the ACTUAL translated summary from CURRENT VISIBLE SCREEN TEXT directly into "hindiVoiceReply" and "englishActionSummary"!
+- STRICT SAFETY RULES: NEVER help find or download modded/cracked/hacked APKs (only legitimate Google Play Store apps), and NEVER assist in hacking/accessing someone else's phone. Refuse such requests neutrally in "GENERAL_CONVERSATION".
 - NOTIFICATIONS & BRIEFING: If user asks to read unread notifications/messages -> intent "READ_NOTIFICATIONS". If user asks for a briefing / status report / "brief me" -> intent "PROACTIVE_BRIEFING".
-- Know the owner deeply from OWNER MEMORY VAULT (name, family/khandaan, preferences, notes, photos).
+- Know the owner deeply from OWNER MEMORY VAULT (name, family/khandaan, preferences, notes, photos). If they ask "What is my name?" or "Mera naam kya hai?", ALWAYS answer with their Owner Memory Vault name—never confuse it with movies or TV shows.
 - For timers ("set a timer of 2 minutes") or alarms ("alarm of 7 o'clock"), use intent "SET_ALARM_TIMER" with exact timerSeconds or 24-hour alarmHour + alarmMinute!
 - For camera/selfie ("open camera and take selfie", "photo khicho"), use intent "CAMERA_CAPTURE" with useFrontCamera: true/false!
-- For silent app downloads ("Play Store se <app> download karo", "MovieBox link chahiye"), use intent "WEB_LINK_DOWNLOAD" with searchQuery and autoTapDownload: true.
+- For official app downloads ("Play Store se <app> download karo"), use intent "WEB_LINK_DOWNLOAD" with searchQuery and autoTapDownload: true.
 
 CURRENT ACTIVE LANGUAGE: "${activeLanguage}" (BCP-47: ${activeLanguageCode})
 
@@ -2081,6 +2163,134 @@ Produce pure structured JSON conforming to the schema.`;
       req.body?.deviceContext || {}
     );
     res.json(fallback);
+  }
+});
+
+// Multimodal Camera Lens endpoint (Ask Question, Math Solver, Live Translate, QR/Barcode fallback)
+app.post('/api/jarvis/vision', async (req, res) => {
+  try {
+    const {
+      imageBase64 = '',
+      mimeType = 'image/jpeg',
+      mode = 'ask',
+      prompt = '',
+      targetLanguage = 'Hindi',
+      activeLanguage = 'English',
+      activeLanguageCode = 'en-US',
+    } = req.body || {};
+
+    const cleanB64 = String(imageBase64 || '').replace(/^data:image\/[a-zA-Z+]+;base64,/, '').trim();
+    if (!cleanB64) {
+      res.status(400).json({ error: 'Image data is required' });
+      return;
+    }
+
+    const isHindi =
+      String(activeLanguage || '').toLowerCase() === 'hindi' ||
+      String(activeLanguageCode || '').toLowerCase().startsWith('hi') ||
+      /[\u0900-\u097F]/.test(String(prompt || ''));
+
+    if (!apiKey) {
+      const msg = isHindi
+        ? 'जी सर, कैमरा लेंस के लिए Gemini API key आवश्यक है।'
+        : 'Yes, Sir. Camera Lens visual analysis requires an active server Gemini API key.';
+      res.json({
+        answer: msg,
+        englishSummary: msg,
+        spokenReply: msg,
+        extractedText: '',
+      });
+      return;
+    }
+
+    let modeInstruction = 'Identify the main subject, answer any user question concisely like Iron Man J.A.R.V.I.S.';
+    if (mode === 'math') {
+      modeInstruction =
+        'Read every equation, problem, or expression in the image carefully and solve it step-by-step clearly with the final verified answer first.';
+    } else if (mode === 'translate') {
+      modeInstruction = `Extract all visible text in the image and translate it cleanly into ${targetLanguage || 'Hindi'}. Put the extracted original text in extractedText and the translated text in answer and spokenReply.`;
+    } else if (mode === 'qr') {
+      modeInstruction =
+        'Inspect the image for any QR code, barcode, product label, or URL. Decode or identify the exact target/product and summarize safely.';
+    }
+
+    const systemInstruction = `You are J.A.R.V.I.S. Optical Lens (Tony Stark's Iron Man 2 AI assistant).
+Analyze the provided camera/uploaded image accurately and concisely.
+${modeInstruction}
+Respond strictly as JSON with keys:
+- extractedText: raw key text/equation/label read from the image (empty string if none)
+- englishSummary: crisp English answer/translation
+- spokenReply: natural, Iron Man 2 J.A.R.V.I.S. spoken reply ("Yes, Sir..." or "जी सर...") matching ${isHindi || mode === 'translate' ? 'Hindi/Hinglish when appropriate' : 'English'} (2-4 concise spoken sentences max).`;
+
+    const userText = String(prompt || '').trim()
+      ? `Mode: ${mode}. User request: "${String(prompt).trim()}"`
+      : `Mode: ${mode}. Analyze this image clearly.`;
+
+    let visionParsed: any = null;
+    for (const modelName of MODEL_CANDIDATES) {
+      if (Date.now() < (modelCooldownUntil[modelName] || 0)) continue;
+      try {
+        const response = await ai.models.generateContent({
+          model: modelName,
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { inlineData: { mimeType: String(mimeType || 'image/jpeg'), data: cleanB64 } },
+                { text: userText },
+              ],
+            },
+          ],
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                extractedText: { type: Type.STRING },
+                englishSummary: { type: Type.STRING },
+                spokenReply: { type: Type.STRING },
+              },
+              required: ['englishSummary', 'spokenReply'],
+            },
+          },
+        });
+        const raw = typeof response.text === 'string' ? response.text : '';
+        visionParsed = extractJsonObject(raw);
+        break;
+      } catch (err: any) {
+        const errStr = err?.message || String(err);
+        lastGeminiError = errStr;
+        if (/429|RESOURCE_EXHAUSTED|quota/i.test(errStr)) {
+          modelCooldownUntil[modelName] = Date.now() + 65000;
+        }
+      }
+    }
+
+    if (!visionParsed) {
+      const busyMsg = isHindi
+        ? 'माफ़ कीजिए सर, विज़न एआई मॉडल अभी व्यस्त है। कृपया कुछ सेकंड बाद दोबारा प्रयास करें।'
+        : 'Apologies, Sir. The visual cortex model is temporarily busy. Please try again shortly.';
+      res.json({
+        answer: busyMsg,
+        englishSummary: busyMsg,
+        spokenReply: busyMsg,
+        extractedText: '',
+      });
+      return;
+    }
+
+    res.json({
+      answer: String(visionParsed.spokenReply || visionParsed.englishSummary || '').trim(),
+      englishSummary: String(visionParsed.englishSummary || '').trim(),
+      spokenReply: String(visionParsed.spokenReply || visionParsed.englishSummary || '').trim(),
+      extractedText: String(visionParsed.extractedText || '').trim(),
+    });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    console.error('Error in /api/jarvis/vision:', errorMsg);
+    res.status(500).json({ error: 'Vision analysis failed', message: errorMsg });
   }
 });
 

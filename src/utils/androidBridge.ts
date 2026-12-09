@@ -77,6 +77,8 @@ interface JarvisAndroidInterface {
   scheduleJarvisReminder?: (text: string, triggerAtMs: number, daily: boolean) => string;
   getScheduledRemindersJson?: () => string;
   deleteScheduledReminder?: (reminderId: string) => boolean;
+  requestPinJarvisWidget?: () => string;
+  consumeLaunchActionMode?: () => string;
 }
 
 export interface InstalledPhoneApp {
@@ -1582,5 +1584,30 @@ export function getLiveDeviceContext(): LiveDeviceContext {
   }
 
   return ctx;
+}
+
+export function consumeNativeLaunchActionMode(): string {
+  if (typeof window === 'undefined' || !window.JarvisAndroid?.consumeLaunchActionMode) return '';
+  try {
+    return String(window.JarvisAndroid.consumeLaunchActionMode() || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function pinJarvisHomeWidget(): { supported: boolean; ok: boolean; status: string } {
+  if (typeof window === 'undefined' || !window.JarvisAndroid?.requestPinJarvisWidget) {
+    return { supported: false, ok: false, status: 'web_only' };
+  }
+  try {
+    const status = String(window.JarvisAndroid.requestPinJarvisWidget() || 'error').trim();
+    return {
+      supported: status !== 'unsupported',
+      ok: status === 'requested' || status === 'pinned',
+      status,
+    };
+  } catch {
+    return { supported: false, ok: false, status: 'error' };
+  }
 }
 

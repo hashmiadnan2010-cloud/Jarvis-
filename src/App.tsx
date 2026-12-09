@@ -22,9 +22,11 @@ import {
   Battery,
   BatteryWarning,
   Download,
+  Scan,
 } from 'lucide-react';
 import { ArcReactorHUD, ProactiveHudTip } from './components/ArcReactorHUD';
 import { BossControlPanel } from './components/BossControlPanel';
+import { CameraLensModal } from './components/CameraLensModal';
 import { PCControlsPanel } from './components/PCControlsPanel';
 import { TerminalConsole } from './components/TerminalConsole';
 import { VoiceSettingsModal } from './components/VoiceSettingsModal';
@@ -49,6 +51,7 @@ import {
   answerIncomingPhoneCall,
   cancelAllNativeTasks,
   captureCameraPhotoNative,
+  consumeNativeLaunchActionMode,
   consumeNativePendingWakeCommand,
   controlNativeMusicPlayback,
   controlPhoneSetting,
@@ -513,6 +516,7 @@ export default function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [isBridgeOpen, setIsBridgeOpen] = useState<boolean>(false);
   const [isDownloadOpen, setIsDownloadOpen] = useState<boolean>(false);
+  const [isCameraLensOpen, setIsCameraLensOpen] = useState<boolean>(false);
 
   // Mini App Modals (Camera, Calculator)
   const [activeOverlayApp, setActiveOverlayApp] = useState<'camera' | 'calculator' | null>(null);
@@ -1830,28 +1834,24 @@ export default function App() {
       onCommandHeard: (command: string, wakeMatched: boolean) => {
         const cleanCommand = stripWakeWordPrefixes(command, voiceSettings.wakeWord);
 
-        // If the user ONLY said "Hey Jarvis" / "Jarvis" without a task: instant "Yes sir!" + 15s fast-command window
+        // If the user ONLY said "Hey Jarvis" / "Hello Jarvis" without a task: crisp "Yes, sir!" / "जी सर!" + fast-command window
         if (!cleanCommand) {
           const now = Date.now();
           if (now - lastWakeAckAtRef.current < 1000) return;
           lastWakeAckAtRef.current = now;
-          const isHindi = (voiceSettings.language || 'English') === 'Hindi';
+          const isHindi = (voiceSettings.language || 'English') === 'Hindi' || /हे|हेलो|नमस्ते|जार्विस/.test(command);
           const helloWake = isHelloJarvisWake(command, voiceSettings.wakeWord);
-          const ackSpeech = helloWake
-            ? 'Hello, boss is outside right now.'
-            : isHindi
-              ? 'जी सर!'
-              : 'Yes sir!';
+          const ackSpeech = isHindi ? 'जी सर!' : 'Yes, sir!';
           setWakeWordDetected(true);
           jarvisAudio.playWakeWordDetected();
-          setHudStatus(helloWake ? ackSpeech : `${ackSpeech} (Listening...)`);
+          setHudStatus(`${ackSpeech} (Listening...)`);
           setLatestHindiVoice(ackSpeech);
-          setLatestEnglishAction(helloWake ? ackSpeech : `Jarvis active: "${ackSpeech}"`);
+          setLatestEnglishAction(`Jarvis active: "${ackSpeech}"`);
 
           speakHindiVoiceRef.current(
             ackSpeech,
-            helloWake ? 'en-US' : undefined,
-            helloWake ? Math.max(voiceSettings.speechRate || 1, 1.0) : Math.max(voiceSettings.speechRate || 1, 1.35)
+            isHindi ? 'hi-IN' : 'en-US',
+            helloWake ? Math.max(voiceSettings.speechRate || 1, 1.05) : Math.max(voiceSettings.speechRate || 1, 1.25)
           );
           return;
         }
@@ -1905,14 +1905,41 @@ export default function App() {
         setLatestHindiVoice('Owner voice did not match.');
       }
     };
+    const handleWidgetLaunchMode = (modeRaw: string) => {
+      const m = String(modeRaw || '').trim().toLowerCase();
+      if (!m) return;
+      if (m === 'lens' || m === 'camera') {
+        jarvisAudio.playTerminalTick();
+        setIsCameraLensOpen(true);
+      } else if (m === 'voice') {
+        jarvisSpeech.startListening(true);
+        jarvisSpeech.openCommandWindow(12000);
+        setWakeWordDetected(true);
+        jarvisAudio.playWakeWordDetected();
+        setHudStatus('Widget Voice Active // Listening...');
+      }
+    };
+    const initialLaunchMode = consumeNativeLaunchActionMode();
+    if (initialLaunchMode) {
+      handleWidgetLaunchMode(initialLaunchMode);
+    }
+    const onNativeLaunchAction = (ev: Event) => {
+      const detail = (ev as CustomEvent).detail;
+      if (detail?.mode) {
+        handleWidgetLaunchMode(String(detail.mode));
+      }
+    };
+
     window.addEventListener('pointerdown', kickMicOnGesture, { passive: true });
     window.addEventListener('keydown', kickMicOnGesture, { passive: true });
     window.addEventListener('jarvis-voice-lock-result', onVoiceLockResult);
+    window.addEventListener('jarvis-launch-action', onNativeLaunchAction);
 
     return () => {
       window.removeEventListener('pointerdown', kickMicOnGesture);
       window.removeEventListener('keydown', kickMicOnGesture);
       window.removeEventListener('jarvis-voice-lock-result', onVoiceLockResult);
+      window.removeEventListener('jarvis-launch-action', onNativeLaunchAction);
       jarvisSpeech.stopListening();
     };
   }, [voiceSettings.wakeWord, voiceSettings.language]);
@@ -2328,6 +2355,20 @@ export default function App() {
             <span className="hidden sm:inline">{isListening ? 'LISTENING' : 'MIC MUTED'}</span>
           </button>
 
+          {/* Camera Lens Corner / Header Quick Launcher (>=44px touch target) */}
+          <button
+            type="button"
+            onClick={() => {
+              jarvisAudio.playTerminalTick();
+              setIsCameraLensOpen(true);
+            }}
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border border-cyan-500/50 bg-cyan-950/60 hover:bg-cyan-900/60 text-cyan-200 text-xs font-mono font-bold transition-all cursor-pointer"
+            title="J.A.R.V.I.S. Camera Lens (Ask, Math, Translate, QR)"
+          >
+            <Scan className="w-4 h-4 text-cyan-300" />
+            <span className="hidden lg:inline">LENS</span>
+          </button>
+
           {/* PC Companion Bridge Launcher */}
           <button
             onClick={() => {
@@ -2704,11 +2745,24 @@ export default function App() {
             </button>
           </div>
 
+          {/* Corner Ergonomic Camera Lens Button */}
+          <button
+            type="button"
+            onClick={() => {
+              jarvisAudio.playTerminalTick();
+              setIsCameraLensOpen(true);
+            }}
+            className="min-w-[44px] min-h-[44px] p-3 rounded-xl border border-cyan-500/50 bg-cyan-950/60 hover:bg-cyan-900/70 text-cyan-300 flex items-center justify-center transition-all cursor-pointer"
+            title="Open Camera Lens (Ask AI, Solve Math, Translate, QR Scan)"
+          >
+            <Scan className="w-5 h-5" />
+          </button>
+
           {/* Quick Voice Trigger Button */}
           <button
             type="button"
             onClick={toggleListening}
-            className={`p-3 rounded-xl border font-bold flex items-center justify-center transition-all ${
+            className={`min-w-[44px] min-h-[44px] p-3 rounded-xl border font-bold flex items-center justify-center transition-all ${
               wakeWordDetected
                 ? 'border-amber-400 bg-amber-950/70 text-amber-300 shadow-[0_0_16px_rgba(245,158,11,0.45)]'
                 : isListening
@@ -2731,6 +2785,15 @@ export default function App() {
           </button>
         </form>
       </footer>
+
+      {/* J.A.R.V.I.S. Optical Camera Lens Modal */}
+      <CameraLensModal
+        isOpen={isCameraLensOpen}
+        onClose={() => setIsCameraLensOpen(false)}
+        activeLanguage={voiceSettings.language || 'English'}
+        activeLanguageCode={voiceSettings.languageCode || 'en-US'}
+        onSpeakReply={(reply) => speakHindiVoice(reply)}
+      />
 
       {/* Camera Live HUD Overlay Modal */}
       {activeOverlayApp === 'camera' && (

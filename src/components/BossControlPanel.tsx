@@ -4,6 +4,7 @@ import {
   CalendarClock,
   Check,
   ImagePlus,
+  LayoutGrid,
   Lock,
   MessageSquare,
   Mic,
@@ -26,6 +27,7 @@ import {
   getNativeScheduledReminders,
   getStoredOwnerProfile,
   lockDeviceScreen,
+  pinJarvisHomeWidget,
   requestAccessibilityAutoSendPermission,
   requestNotificationListenerPermission,
   saveDeviceLockPin,
@@ -116,6 +118,7 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
   });
   const [newSuggestionInput, setNewSuggestionInput] = useState<string>('');
   const [coachSavedMsg, setCoachSavedMsg] = useState<string>('');
+  const [widgetPinMsg, setWidgetPinMsg] = useState<string>('');
 
   // Scheduled Reminders & Routines state
   const [reminders, setReminders] = useState<ScheduledReminderItem[]>(() => getNativeScheduledReminders());
@@ -260,9 +263,28 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-2 text-[11px] font-mono">
+        <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+          <button
+            type="button"
+            onClick={() => {
+              jarvisAudio.playTerminalTick();
+              const res = pinJarvisHomeWidget();
+              if (!res.supported) {
+                setWidgetPinMsg('Available on Android home screen (Widgets > J.A.R.V.I.S.).');
+              } else if (res.ok) {
+                setWidgetPinMsg('Widget pin prompt opened! Confirm "Add" on your home screen.');
+                jarvisAudio.playTaskSuccess();
+              } else {
+                setWidgetPinMsg('Long-press home screen > Widgets > drag J.A.R.V.I.S. Search Bar.');
+              }
+            }}
+            className="min-h-[44px] px-3 py-1.5 rounded-lg border border-cyan-500/50 bg-cyan-950/60 hover:bg-cyan-900/60 text-cyan-200 font-bold flex items-center gap-1.5 cursor-pointer"
+          >
+            <LayoutGrid className="w-4 h-4 text-cyan-300" />
+            <span>ADD HOME WIDGET</span>
+          </button>
           <span
-            className={`px-2.5 py-1 rounded-lg border ${
+            className={`min-h-[44px] px-2.5 py-1.5 rounded-lg border flex items-center ${
               bgStatus.hasOwnerVoiceProfile
                 ? 'border-emerald-500/40 bg-emerald-950/50 text-emerald-300'
                 : 'border-amber-500/40 bg-amber-950/30 text-amber-300'
@@ -274,6 +296,9 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
           </span>
         </div>
       </div>
+      {widgetPinMsg && (
+        <div className="text-[11px] font-mono text-emerald-300 -mt-2">{widgetPinMsg}</div>
+      )}
 
       {/* Main Two-Column Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">

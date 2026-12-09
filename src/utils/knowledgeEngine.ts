@@ -204,7 +204,7 @@ export function resolveInstantKnowledgeAnswer(
 
   if (
     /\b(?:what(?:'s|\s+is)?\s+my\s+name|tell\s+me\s+my\s+name|do\s+you\s+know\s+my\s+name|mera\s+(?:naam|name)\s+kya)\b/i.test(lower) ||
-    /मेरा\s*नाम\s*क्या/.test(cleanQ)
+    /मेरा\s*(?:नाम|नेम)\s*क्या/.test(cleanQ)
   ) {
     if (savedName) {
       const famSuffix = profile.familyName
@@ -306,7 +306,7 @@ export async function resolveLiveKnowledgeAnswer(
       const eLow = extractStr.toLowerCase();
       return (
         /\((?:[^)]*\b(?:film|movie|song|album|soundtrack|ep|single|tv\s*series|television|video\s*game)\b[^)]*)\)/.test(tLow) ||
-        /\bis\s+a\s+\d{4}\s+(?:indian|hindi|american|english|british|tamil|telugu|drama|comedy|action|thriller|romance|horror|science\s*fiction)?\s*(?:film|movie|song|album|television\s*series)\b/.test(
+        /\bis\s+a\s+(?:\d{4}\s+)?(?:indian|hindi|american|english|british|tamil|telugu|south\s+korean|korean|japanese|streaming|drama|comedy|action|thriller|romance|horror|science\s*fiction)?\s*(?:streaming\s+)?(?:film|movie|song|album|television\s*series|tv\s*series|web\s*series)\b/.test(
           eLow
         )
       );

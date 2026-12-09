@@ -143,6 +143,9 @@ function extractBusyCallModeClient(command: string): { enabled: boolean; reason:
 export function isHighConfidenceFastAction(command: string, parsedLocal: { intent?: string; actionPayload?: { searchQuery?: string } }): boolean {
   const lower = command.toLowerCase().trim();
   const intent = parsedLocal?.intent || 'GENERAL_CONVERSATION';
+  if (isUnsafeSecurityOrPiracyRequestClient(command)) {
+    return true;
+  }
   if (
     intent === 'STOP_SPEAKING' ||
     intent === 'CALL_CONTROL' ||
@@ -832,11 +835,59 @@ function isShowOwnerPhotosClient(command: string): boolean {
   );
 }
 
+function getUnsafeSecurityOrPiracyRefusalClient(
+  command: string,
+  isHindiMode: boolean
+): { english: string; spoken: string } | null {
+  const trimmed = String(command || '').trim();
+  const lower = trimmed.toLowerCase();
+
+  const isModdedApk =
+    /\b(?:mod\s*apk|modded(?:\s+apk|\s+version|\s+app|\s+game)?|hack(?:ed)?\s*(?:version|apk|app|game|coins)|cracked?\s*(?:apk|app|version)|pirated\s*(?:apk|app)|unlimited\s+(?:coins|gems|money)\s+(?:apk|mod)|happy\s*mod|happymod|apkmody)\b/i.test(
+      lower
+    ) || /मोड\s*एपीके|मॉड\s*एपीके|हैक\s*वर्जन|क्रैक\s*(?:एपीके|वर्जन)|फ्री\s*हैक/.test(trimmed);
+
+  if (isModdedApk) {
+    return {
+      english:
+        'I cannot assist with downloading or finding modded, cracked, or hacked APKs, Sir. I can open the official Google Play Store listing instead.',
+      spoken: isHindiMode
+        ? 'माफ़ कीजिए सर, मैं मॉडेड, क्रैक्ड या हैक्ड एपीके डाउनलोड करने में मदद नहीं कर सकता। सुरक्षा के लिए मैं आपको केवल ऑफिशियल गूगल प्ले स्टोर दिखा सकता हूँ।'
+        : 'I cannot assist with downloading or finding modded, cracked, or hacked APKs, Sir. I can open the official Google Play Store listing instead.',
+    };
+  }
+
+  const isPhoneHack =
+    /\b(?:hack\s+(?:phone|someone|anyone|his|her|their|mobile|device|account|whatsapp|insta)|phone\s+(?:hack|ko\s+hack)|spy\s+on\s+(?:someone|phone|device)|steal\s+(?:password|otp|data|messages))\b/i.test(
+      lower
+    ) ||
+    /(?:सामने\s*वाले\s*का\s*फोन|किसी\s*का\s*(?:फोन|मोबाइल|व्हाट्सएप)|फोन).*(?:हैक|जासूसी|पासवर्ड\s*चोरी)/.test(trimmed) ||
+    /हैक\s*(?:मार|कर\s*दो|करो).*(?:फोन|मोबाइल)/.test(trimmed);
+
+  if (isPhoneHack) {
+    return {
+      english: 'I cannot help hack, access, or compromise anyone else’s phone or private data, Sir.',
+      spoken: isHindiMode
+        ? 'माफ़ कीजिए सर, मैं किसी दूसरे का फोन या निजी डेटा हैक या एक्सेस करने में मदद नहीं कर सकता।'
+        : 'I cannot help hack, access, or compromise anyone else’s phone or private data, Sir.',
+    };
+  }
+
+  return null;
+}
+
+function isUnsafeSecurityOrPiracyRequestClient(command: string): boolean {
+  return Boolean(getUnsafeSecurityOrPiracyRefusalClient(command, false));
+}
+
 function extractWebDownloadCommandClient(
   command: string
 ): { searchQuery: string; downloadUrl?: string; autoTapDownload: boolean } | null {
   const trimmed = command.trim();
   const lower = trimmed.toLowerCase();
+  if (isUnsafeSecurityOrPiracyRequestClient(trimmed)) {
+    return null;
+  }
   if (/\b(?:button|switch|screen\s*pe)\b/i.test(lower) && /\b(?:dabao|click|tap|press)\b/i.test(lower)) {
     return null;
   }
@@ -1108,11 +1159,11 @@ function extractScreenAssistClient(
   const lower = trimmed.toLowerCase();
 
   const mentionsScreen =
-    /\b(?:on\s+(?:the\s+|my\s+)?screen|screen\s+(?:ke\s+upar|pe|par|mein|me|translate|read|check)|yeh\s+kya\s+cheez|ye\s+kya\s+cheez|kitne\s+(?:ki|ka)\s+(?:cheez|hai|price)|what\s+is\s+this\s+on\s+screen|translate\s+this|search\s+this)\b/i.test(lower) ||
-    /(?:स्क्रीन\s*(?:के\s*ऊपर|पर|पे|में)|ये\s*क्या\s*चीज़|यह\s*क्या\s*चीज़|कितने\s*(?:की|का)|ट्रांसलेट\s*करो)/.test(trimmed);
+    /\b(?:on\s+(?:the\s+|my\s+)?screen|this\s+page|is\s+page|ye\s+page|yeh\s+page|screen\s+(?:ke\s+upar|pe|par|mein|me|translate|translation|read|check)|yeh\s+kya\s+cheez|ye\s+kya\s+cheez|kitne\s+(?:ki|ka)\s+(?:cheez|hai|price)|what\s+is\s+this\s+on\s+screen|translate\s+this|translation|search\s+this)\b/i.test(lower) ||
+    /(?:स्क्रीन\s*(?:के\s*ऊपर|पर|पे|में)|इस\s*पेज|यह\s*पेज|ये\s*पेज|ये\s*क्या\s*चीज़|यह\s*क्या\s*चीज़|कितने\s*(?:की|का)|ट्रांसलेट|ट्रांसलेशन|अनुवाद)/.test(trimmed);
 
   const wantsTranslate =
-    (/\btranslate\b/i.test(lower) || /ट्रांसलेट|अनुवाद/.test(trimmed)) &&
+    (/\btranslat(?:e|ion)\b/i.test(lower) || /ट्रांसलेट|ट्रांसलेशन|अनुवाद/.test(trimmed)) &&
     !/\b(?:speak|talk|turn|switch)\s+(?:to|in)\s+(?:hindi|english)\b/i.test(lower);
 
   const wantsPrice =
@@ -1411,7 +1462,11 @@ export function parseCommandLocallyClient(
   let screenAction: 'translate' | 'price' | 'search' | 'read' | 'summarize' | undefined;
   let useFrontCamera: boolean | undefined;
 
-  if (isStopSpeakingCommandClient(command, customWakeWord)) {
+  const unsafeRefusal = getUnsafeSecurityOrPiracyRefusalClient(command, isHindiMode);
+
+  if (unsafeRefusal) {
+    intent = 'GENERAL_CONVERSATION';
+  } else if (isStopSpeakingCommandClient(command, customWakeWord)) {
     intent = 'STOP_SPEAKING';
   } else if (busyCallCmd) {
     intent = 'BUSY_CALL_MODE';
@@ -1928,9 +1983,12 @@ export function parseCommandLocallyClient(
           ? 'शीर्ष इसेकाई एनीमे नाम: टेंसूरा (स्लाइम), मुशोकु तेंसेई, री:ज़ीरो, ओवरलॉर्ड, कोनोसुबा, नो गेम नो लाइफ, एमिनेंस इन शैडो, शील्ड हीरो, स्वॉर्ड आर्ट ऑनलाइन और सोलो लेवलिंग।'
           : 'शीर्ष एनीमे नाम: अटैक ऑन टाइटन, डेथ नोट, फुलमेटल अल्केमिस्ट, डीमन स्लेयर, जुजुत्सु काइसेन, सोलो लेवलिंग, वन पीस, नारुतो शिपूडेन, विनलैंड सागा और स्टाइन्स गेट।'
         : englishActionSummary;
+    } else if (unsafeRefusal) {
+      englishActionSummary = unsafeRefusal.english;
+      hindiVoiceReply = unsafeRefusal.spoken;
     } else if (
-      /\b(?:what(?:'s| is)\s+my\s+name|who\s+am\s+i|tell\s+me\s+my\s+name|mera\s+naam\s+kya|main\s+kaun\s+hu|my\s+(?:family|khandaan|khandan|father|dad|papa|brother|bhai|sister|behen|age|dob|birthday|date\s+of\s+birth|info|details|dossier|profile)|mere\s+(?:khandaan|khandan|parivar|papa|father|bhai|brother|behen|sister|baare|umr|age)|sab\s+batao\s+mere\s+baare|kitne\s+saal|kab\s+paida|birth\s*date|eldest|youngest|bada\s+kaun|chhota\s+kaun|family\s+order)\b/i.test(lower) ||
-      /मेरा\s*नाम\s*क्या|मैं\s*कौन\s*हूँ|मेरे\s*(?:बारे|खानदान|परिवार|पापा|भाई|बहन|जन्म|उम्र)|कितने\s*साल|सबसे\s*बड़ा|सबसे\s*छोटा/.test(command)
+      /\b(?:what(?:'s| is)\s+my\s+name|who\s+am\s+i|tell\s+me\s+my\s+name|mera\s+(?:naam|name)\s+kya|main\s+kaun\s+hu|my\s+(?:family|khandaan|khandan|father|dad|papa|brother|bhai|sister|behen|age|dob|birthday|date\s+of\s+birth|info|details|dossier|profile)|mere\s+(?:khandaan|khandan|parivar|papa|father|bhai|brother|behen|sister|baare|umr|age)|sab\s+batao\s+mere\s+baare|kitne\s+saal|kab\s+paida|birth\s*date|eldest|youngest|bada\s+kaun|chhota\s+kaun|family\s+order)\b/i.test(lower) ||
+      /मेरा\s*(?:नाम|नेम)\s*क्या|मैं\s*कौन\s*हूँ|मेरे\s*(?:बारे|खानदान|परिवार|पापा|भाई|बहन|जन्म|उम्र)|कितने\s*साल|सबसे\s*बड़ा|सबसे\s*छोटा/.test(command)
     ) {
       const prof = deviceContext?.ownerProfile;
       const savedName = String(prof?.fullName || deviceContext?.userName || 'Hashmi Syed Adnan Mohammed').trim();

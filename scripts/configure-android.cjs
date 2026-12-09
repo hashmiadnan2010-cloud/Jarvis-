@@ -149,6 +149,24 @@ if (!manifest.includes('JarvisNotificationListenerService')) {
   manifest = manifest.replace('</application>', `${notifDecl}    </application>`);
 }
 
+if (!manifest.includes('JarvisWidgetProvider')) {
+  const widgetDecl = [
+    '        <receiver',
+    '            android:name=".JarvisWidgetProvider"',
+    '            android:label="J.A.R.V.I.S. Search &amp; Lens"',
+    '            android:exported="true">',
+    '            <intent-filter>',
+    '                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />',
+    '            </intent-filter>',
+    '            <meta-data',
+    '                android:name="android.appwidget.provider"',
+    '                android:resource="@xml/jarvis_widget_info" />',
+    '        </receiver>',
+    '',
+  ].join('\n');
+  manifest = manifest.replace('</application>', `${widgetDecl}    </application>`);
+}
+
 // Replace or add <queries> block so Android 11+ can resolve ALL installed launcher apps (Insta, Calendar, Dialer, Truecaller, Google, Free Fire, etc.)
 const queriesBlock = [
   '    <queries>',
@@ -265,6 +283,144 @@ const a11yXml = [
   '',
 ].join('\n');
 fs.writeFileSync(a11yXmlPath, a11yXml);
+
+// 1c. Write Google-style Home Screen Widget XML resources (pill search bar + Voice Mic + Camera Lens)
+const drawableDir = path.join('android', 'app', 'src', 'main', 'res', 'drawable');
+const layoutDir = path.join('android', 'app', 'src', 'main', 'res', 'layout');
+fs.mkdirSync(drawableDir, { recursive: true });
+fs.mkdirSync(layoutDir, { recursive: true });
+
+fs.writeFileSync(
+  path.join(drawableDir, 'jarvis_widget_bg.xml'),
+  [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    '<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">',
+    '    <solid android:color="#EE071324" />',
+    '    <stroke android:width="1.5dp" android:color="#8022D3EE" />',
+    '    <corners android:radius="28dp" />',
+    '</shape>',
+    '',
+  ].join('\n')
+);
+
+fs.writeFileSync(
+  path.join(drawableDir, 'jarvis_widget_chip_bg.xml'),
+  [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    '<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">',
+    '    <solid android:color="#2622D3EE" />',
+    '    <stroke android:width="1dp" android:color="#4D22D3EE" />',
+    '</shape>',
+    '',
+  ].join('\n')
+);
+
+fs.writeFileSync(
+  path.join(drawableDir, 'jarvis_ic_arc.xml'),
+  [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    '<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">',
+    '    <path android:strokeColor="#22D3EE" android:strokeWidth="1.8" android:pathData="M12,2A10,10 0 1,1 2,12A10,10 0 0,1 12,2Z" />',
+    '    <path android:fillColor="#67E8F9" android:pathData="M12,7.5A4.5,4.5 0 1,0 16.5,12A4.5,4.5 0 0,0 12,7.5Z" />',
+    '</vector>',
+    '',
+  ].join('\n')
+);
+
+fs.writeFileSync(
+  path.join(drawableDir, 'jarvis_ic_mic.xml'),
+  [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    '<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">',
+    '    <path android:fillColor="#67E8F9" android:pathData="M12,14c1.66,0 3,-1.34 3,-3V5c0,-1.66 -1.34,-3 -3,-3S9,3.34 9,5v6c0,1.66 1.34,3 3,3zM17.3,11c0,3 -2.54,5.1 -5.3,5.1S6.7,14 6.7,11H5c0,3.41 2.72,6.23 6,6.72V21h2v-3.28c3.28,-0.49 6,-3.31 6,-6.72h-1.7z" />',
+    '</vector>',
+    '',
+  ].join('\n')
+);
+
+fs.writeFileSync(
+  path.join(drawableDir, 'jarvis_ic_lens.xml'),
+  [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    '<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">',
+    '    <path android:strokeColor="#67E8F9" android:strokeWidth="1.9" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M4,8V6a2,2 0 0,1 2,-2h2M16,4h2a2,2 0 0,1 2,2v2M4,16v2a2,2 0 0,0 2,2h2M16,20h2a2,2 0 0,0 2,-2v-2" />',
+    '    <path android:strokeColor="#67E8F9" android:strokeWidth="1.8" android:pathData="M12,9A3,3 0 1,1 9,12A3,3 0 0,1 12,9Z" />',
+    '</vector>',
+    '',
+  ].join('\n')
+);
+
+fs.writeFileSync(
+  path.join(layoutDir, 'jarvis_widget.xml'),
+  [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    '<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"',
+    '    android:id="@+id/jarvis_widget_root"',
+    '    android:layout_width="match_parent"',
+    '    android:layout_height="56dp"',
+    '    android:background="@drawable/jarvis_widget_bg"',
+    '    android:gravity="center_vertical"',
+    '    android:orientation="horizontal"',
+    '    android:paddingStart="12dp"',
+    '    android:paddingEnd="10dp">',
+    '    <ImageView',
+    '        android:id="@+id/jarvis_widget_brand_icon"',
+    '        android:layout_width="28dp"',
+    '        android:layout_height="28dp"',
+    '        android:contentDescription="J.A.R.V.I.S."',
+    '        android:src="@drawable/jarvis_ic_arc" />',
+    '    <TextView',
+    '        android:id="@+id/jarvis_widget_prompt"',
+    '        android:layout_width="0dp"',
+    '        android:layout_height="wrap_content"',
+    '        android:layout_marginStart="10dp"',
+    '        android:layout_weight="1"',
+    '        android:ellipsize="end"',
+    '        android:maxLines="1"',
+    '        android:text="Ask J.A.R.V.I.S..."',
+    '        android:textColor="#CFFAFE"',
+    '        android:textSize="14sp"',
+    '        android:textStyle="bold" />',
+    '    <ImageButton',
+    '        android:id="@+id/jarvis_widget_mic_btn"',
+    '        android:layout_width="40dp"',
+    '        android:layout_height="40dp"',
+    '        android:layout_marginEnd="6dp"',
+    '        android:background="@drawable/jarvis_widget_chip_bg"',
+    '        android:contentDescription="Voice Assistant"',
+    '        android:padding="9dp"',
+    '        android:scaleType="fitCenter"',
+    '        android:src="@drawable/jarvis_ic_mic" />',
+    '    <ImageButton',
+    '        android:id="@+id/jarvis_widget_lens_btn"',
+    '        android:layout_width="40dp"',
+    '        android:layout_height="40dp"',
+    '        android:background="@drawable/jarvis_widget_chip_bg"',
+    '        android:contentDescription="Camera Lens"',
+    '        android:padding="9dp"',
+    '        android:scaleType="fitCenter"',
+    '        android:src="@drawable/jarvis_ic_lens" />',
+    '</LinearLayout>',
+    '',
+  ].join('\n')
+);
+
+fs.writeFileSync(
+  path.join(xmlDir, 'jarvis_widget_info.xml'),
+  [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    '<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"',
+    '    android:initialLayout="@layout/jarvis_widget"',
+    '    android:minHeight="48dp"',
+    '    android:minWidth="250dp"',
+    '    android:resizeMode="horizontal"',
+    '    android:targetCellHeight="1"',
+    '    android:targetCellWidth="4"',
+    '    android:updatePeriodMillis="0"',
+    '    android:widgetCategory="home_screen" />',
+    '',
+  ].join('\n')
+);
 
 const valuesDir = path.join('android', 'app', 'src', 'main', 'res', 'values');
 fs.mkdirSync(valuesDir, { recursive: true });
@@ -1455,12 +1611,22 @@ public class JarvisKnowledgeEngine {
         final String cleanQ = cleanQuestion(question);
         final String detectedLang = detectLangFromText(cleanQ, langCode);
         final boolean isHindi = "hi".equals(detectedLang);
+        if (JarvisCommandHelper.isUnsafeSecurityOrPiracyRequest(question)) {
+            return isHindi
+                ? "सर, मैं मॉडेड, क्रैक्ड या हैक्ड APK ढूंढने या किसी और का फोन हैक करने में मदद नहीं कर सकता। सुरक्षित काम के लिए Play Store से ऑफिशियल ऐप्स यूज़ करें।"
+                : "Sorry sir, I cannot help find cracked, hacked, or modded APKs, or assist with unauthorized access to another phone. I can help you install official apps from the Play Store instead.";
+        }
         final boolean hasScreen = screenContext != null && !screenContext.trim().isEmpty();
+        final String qLow = cleanQ.toLowerCase(Locale.ROOT);
+        final boolean asksScreenContent = qLow.matches(".*\\\\b(?:translate|translation|this\\\\s+page|is\\\\s+page|on\\\\s+(?:the\\\\s+|my\\\\s+)?screen|what\\\\s+is\\\\s+on|search\\\\s+this|ye\\\\s+kya|yeh\\\\s+kya|kitne\\\\s+ki|kitne\\\\s+ka)\\\\b.*")
+            || question.contains("स्क्रीन") || question.contains("पेज") || question.contains("ट्रांसलेट") || question.contains("ट्रांसलेशन") || question.contains("अनुवाद");
 
-        if (!hasScreen) {
+        if (!asksScreenContent) {
             String personal = tryPersonalAnswer(ctx, question, cleanQ, isHindi);
             if (!personal.isEmpty()) return personal;
+        }
 
+        if (!hasScreen) {
             String mathAnswer = tryMathCalculation(cleanQ, isHindi);
             if (!mathAnswer.isEmpty()) return mathAnswer;
 
@@ -1691,8 +1857,8 @@ public class JarvisKnowledgeEngine {
                 : "Sir, your family is " + familyName + ". " + familyMembers;
         }
 
-        if (combined.matches(".*\\\\b(?:what(?:'s| is)\\\\s+my\\\\s+name|who\\\\s+am\\\\s+i|tell\\\\s+me\\\\s+my\\\\s+name|mera\\\\s+naam\\\\s+kya|main\\\\s+kaun\\\\s+hu)\\\\b.*")
-            || (rawQ != null && (rawQ.contains("मेरा नाम क्या") || rawQ.contains("मैं कौन हूँ")))) {
+        if (combined.matches(".*\\\\b(?:what(?:'s| is)\\\\s+my\\\\s+name|who\\\\s+am\\\\s+i|tell\\\\s+me\\\\s+my\\\\s+name|my\\\\s+name|mera\\\\s+(?:naam|name)\\\\s+kya|main\\\\s+kaun\\\\s+hu)\\\\b.*")
+            || (rawQ != null && (rawQ.contains("मेरा नाम क्या") || rawQ.contains("मेरा नेम क्या") || rawQ.contains("मेरे नाम क्या") || rawQ.contains("मैं कौन हूँ")))) {
             return isHindi
                 ? "जी सर, आपका पूरा नाम " + savedName + " है (" + familyName + ")।"
                 : "Your name is " + savedName + ", from the " + familyName + ", Sir.";
@@ -1978,10 +2144,10 @@ public class JarvisKnowledgeEngine {
     private static boolean isEntertainmentTitleOrExtract(String title, String text) {
         String t = (title != null ? title : "").toLowerCase(Locale.ROOT);
         String s = (text != null ? text : "").toLowerCase(Locale.ROOT);
-        if (t.matches(".*\\\\((?:.*\\\\bfilm\\\\b.*|.*\\\\bmovie\\\\b.*|.*\\\\bsong\\\\b.*|.*\\\\balbum\\\\b.*|.*\\\\btv series\\\\b.*)\\\\).*")) {
+        if (t.matches(".*\\\\((?:.*\\\\bfilm\\\\b.*|.*\\\\bmovie\\\\b.*|.*\\\\bsong\\\\b.*|.*\\\\balbum\\\\b.*|.*\\\\btv series\\\\b.*|.*\\\\bseries\\\\b.*)\\\\).*")) {
             return true;
         }
-        return s.matches(".*\\\\b(?:is a \\\\d{4} (?:indian )?(?:hindi|english|tamil|telugu|malayalam|kannada)?-?language (?:film|movie|drama|series)|directed by|box office|soundtrack album)\\\\b.*");
+        return s.matches(".*\\\\b(?:is a (?:\\\\d{4} )?(?:south )?(?:indian|korean|american|british|japanese)? ?(?:hindi|english|tamil|telugu|malayalam|kannada|korean)?-?(?:language )?(?:streaming )?(?:television )?(?:film|movie|drama|series|web series|tv series)|netflix|directed by|box office|soundtrack album)\\\\b.*");
     }
 
     private static String queryWikipedia(String q, String lang) throws Exception {
@@ -2419,8 +2585,25 @@ public class JarvisCommandHelper {
         return opened ? "ok:camera_opened" : "open_failed";
     }
 
+    public static boolean isUnsafeSecurityOrPiracyRequest(String rawText) {
+        if (rawText == null || rawText.trim().isEmpty()) return false;
+        String lower = rawText.toLowerCase(Locale.ROOT);
+        boolean wantsModOrCrack = lower.matches(".*\\\\b(?:mod|modded|cracked|crack|hacked|pirated|unlocked|nulled|cheat|bypass)\\\\b.*")
+            && (lower.matches(".*\\\\b(?:apk|app|apps|game|games|software|version|premium|pro|vip|license|subscription|moviebox|freefire|bgmi|pubg|spotify|netflix|instagram|whatsapp)\\\\b.*")
+                || lower.contains("download") || lower.contains("install"));
+        boolean devnagMod = (rawText.contains("मॉड") || rawText.contains("क्रैक") || rawText.contains("हैक"))
+            && (rawText.contains("एपीके") || rawText.contains("ऐप") || rawText.contains("डाउनलोड") || rawText.contains("गेम"));
+        boolean wantsPhoneHack = (lower.matches(".*\\\\b(?:hack|spy|breach|track|hijack|tap|monitor|read)\\\\b.*")
+                && lower.matches(".*\\\\b(?:phone|mobile|device|account|whatsapp|instagram|facebook|gmail|wifi|camera|calls?|someone|friend|girlfriend|boyfriend|kisi|dusre)\\\\b.*"))
+            || (rawText.contains("हैक") && (rawText.contains("फोन") || rawText.contains("मोबाइल") || rawText.contains("व्हाट्सएप") || rawText.contains("अकाउंट") || rawText.contains("दूसरे") || rawText.contains("किसी")));
+        return wantsModOrCrack || devnagMod || wantsPhoneHack;
+    }
+
     public static String openDownloadFlow(Context ctx, String query, String explicitUrl, boolean autoTapDownload) {
         if (ctx == null) return "error";
+        if (isUnsafeSecurityOrPiracyRequest(query)) {
+            return "refused:safety_policy";
+        }
         String cleanQuery = query != null ? query.trim() : "";
         String url = explicitUrl != null ? explicitUrl.trim() : "";
         boolean preferPlayStore = false;
@@ -3239,6 +3422,8 @@ public class JarvisCommandHelper {
         return "";
     }
 
+    private static volatile int preCallMusicVolume = -1;
+
     public static void enableSpeakerForCall(Context ctx) {
         enableSpeakerForCall(ctx, true);
     }
@@ -3287,6 +3472,9 @@ public class JarvisCommandHelper {
             }
             if (enable) {
                 try {
+                    if (preCallMusicVolume < 0) {
+                        preCallMusicVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+                    }
                     int maxMusic = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
                     if (maxMusic > 0) {
                         am.setStreamVolume(AudioManager.STREAM_MUSIC, maxMusic, 0);
@@ -3304,6 +3492,12 @@ public class JarvisCommandHelper {
                 if (!am.isSpeakerphoneOn() && JarvisAccessibilityService.isEnabled(ctx)) {
                     JarvisAccessibilityService.armEnsureSpeakerDuringCall();
                 }
+            } else if (preCallMusicVolume >= 0) {
+                try {
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, preCallMusicVolume, 0);
+                } catch (Throwable ignored) {
+                }
+                preCallMusicVolume = -1;
             }
         } catch (Throwable ignored) {
         }
@@ -3409,10 +3603,14 @@ public class JarvisCommandHelper {
     }
 
     public static String sendWhatsAppDirect(Context ctx, String phoneNumber, String message, String contactName) {
-        return sendWhatsAppDirect(ctx, phoneNumber, message, contactName, false);
+        return sendWhatsAppDirect(ctx, phoneNumber, message, contactName, false, false);
     }
 
     public static String sendWhatsAppDirect(Context ctx, String phoneNumber, String message, String contactName, boolean isAutomatedCallFollowUp) {
+        return sendWhatsAppDirect(ctx, phoneNumber, message, contactName, isAutomatedCallFollowUp, false);
+    }
+
+    public static String sendWhatsAppDirect(Context ctx, String phoneNumber, String message, String contactName, boolean isAutomatedCallFollowUp, boolean autoRelockAfterSend) {
         try {
             final String safeMsg = (message == null || message.trim().isEmpty()) ? "Hello!" : message.trim();
             final String safeContact = contactName != null ? contactName.trim() : "";
@@ -3447,7 +3645,7 @@ public class JarvisCommandHelper {
 
             runAfterUnlockOrNow(ctx, () -> {
                 if (a11yReady) {
-                    JarvisAccessibilityService.armWhatsAppAutoSend(safeMsg, a11yTargetName, isAutomatedCallFollowUp ? 90000L : 28000L);
+                    JarvisAccessibilityService.armWhatsAppAutoSend(safeMsg, a11yTargetName, isAutomatedCallFollowUp ? 90000L : 28000L, autoRelockAfterSend);
                 }
                 if (isOnlineNow && !clean.isEmpty()) {
                     String url = "https://wa.me/" + clean + "?text=" + Uri.encode(safeMsg);
@@ -4126,6 +4324,7 @@ public class JarvisBackgroundService extends Service {
     private volatile String lastIncomingNumber = "";
     private volatile String lastIncomingCallerName = "";
     private volatile boolean wasBusyCallInProgress = false;
+    private volatile boolean wasLockedBeforeBusyCall = false;
     private volatile boolean pendingCallWasAnsweredOffhook = false;
     private volatile boolean activeCallWaDispatched = false;
     private volatile boolean waRetryScheduledForCall = false;
@@ -4530,12 +4729,14 @@ public class JarvisBackgroundService extends Service {
             }
             activeCallWaDispatched = true;
             wasBusyCallInProgress = false;
+            final boolean shouldRelockAfterWa = wasLockedBeforeBusyCall;
+            wasLockedBeforeBusyCall = false;
             waSentForCallKey = key;
             waSentForCallAtMs = now;
             final String targetNum = num;
             final String targetName = name;
             final String waBody = JarvisCommandHelper.getBusyCallWhatsAppMessage(this);
-            mainHandler.postDelayed(() -> JarvisCommandHelper.sendWhatsAppDirect(JarvisBackgroundService.this, targetNum, waBody, targetName, true), 350L);
+            mainHandler.postDelayed(() -> JarvisCommandHelper.sendWhatsAppDirect(JarvisBackgroundService.this, targetNum, waBody, targetName, true, shouldRelockAfterWa), 350L);
         } catch (Throwable ignored) {
         }
     }
@@ -4709,6 +4910,14 @@ public class JarvisBackgroundService extends Service {
                                 }
                                 lastAutoAnsweredCallMs = now;
                                 wasBusyCallInProgress = true;
+                                try {
+                                    android.app.KeyguardManager kmRing = (android.app.KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+                                    PowerManager pmRing = (PowerManager) getSystemService(POWER_SERVICE);
+                                    wasLockedBeforeBusyCall = (kmRing != null && kmRing.isKeyguardLocked())
+                                        || (pmRing != null && !pmRing.isInteractive());
+                                } catch (Throwable ignored) {
+                                    wasLockedBeforeBusyCall = false;
+                                }
                                 callAnnouncementFinishedForCall = false;
                                 activeCallWaDispatched = false;
                                 waRetryScheduledForCall = false;
@@ -5130,9 +5339,7 @@ public class JarvisBackgroundService extends Service {
                             }
                             boolean isHi = recognitionLang != null && recognitionLang.toLowerCase(Locale.ROOT).startsWith("hi");
                             if (isWakeDone) {
-                                String orbDoneLabel = (lastSpokenTextLower != null && lastSpokenTextLower.contains("boss is outside"))
-                                    ? "Hello, boss is outside right now."
-                                    : (isHi ? "सुन रहा हूँ..." : "Hi, how can I help...");
+                                String orbDoneLabel = isHi ? "सुन रहा हूँ..." : "Hi, how can I help...";
                                 showOrbIfChanged(orbDoneLabel, true);
                             } else if (openFollowUp) {
                                 showOrbIfChanged(isHi ? "कोई और सवाल? (5s)..." : "Listening (5s)...", true);
@@ -6020,9 +6227,7 @@ public class JarvisBackgroundService extends Service {
                     if (bgCommandWindowUntil > now) {
                         String orbLbl = isFollowUpWindow
                             ? "Listening (5s)..."
-                            : ((lastSpokenTextLower != null && lastSpokenTextLower.contains("boss is outside") && isWakePromptSpeaking)
-                                ? "Hello, boss is outside right now."
-                                : "Listening...");
+                            : "Listening...";
                         showOrbIfChanged(orbLbl, true);
                     } else {
                         hideOrbIfShown();
@@ -6949,16 +7154,12 @@ public class JarvisBackgroundService extends Service {
                 partialCommitRunnable = null;
             }
             isFollowUpWindow = false;
-            boolean isHelloWake = text.trim().toLowerCase(Locale.ROOT).matches("^(?:hello|halo|helo|hullo)[,\\\\s:-]+.*")
-                || text.trim().matches("^(?:हेलो|हैलो)[,\\\\s:-]+.*");
             boolean isHindiPref = recognitionLang != null && recognitionLang.toLowerCase(Locale.ROOT).startsWith("hi");
-            String promptText = isHelloWake
-                ? "Hello, boss is outside right now."
-                : (isHindiPref ? "जी सर!" : "Yes, sir!");
-            float promptRate = isHelloWake ? 1.02f : 1.15f;
+            String promptText = isHindiPref ? "जी सर!" : "Yes, sir!";
+            float promptRate = 1.15f;
 
-            // Even in balanced mode, opportunistically prime owner match from standby clarity buffer
-            boolean ownerShieldActive = !isHelloWake && JarvisVoiceAuth.isOwnerCommandShieldActive(this);
+            // Opportunistically prime owner match from standby clarity buffer
+            boolean ownerShieldActive = JarvisVoiceAuth.isOwnerCommandShieldActive(this);
             boolean ownerVerified = !ownerShieldActive
                 || JarvisVoiceAuth.hasRecentOwnerVerification()
                 || JarvisVoiceAuth.tryQuickMatchFromStandbyBuffer(this);
@@ -7964,9 +8165,9 @@ public class JarvisBackgroundService extends Service {
         }
 
         // 10e. Screen Understand + Translate + Price Check + Search via Accessibility
-        boolean wantsScreenAssist = lower.matches(".*\\\\b(?:on\\\\s+(?:the\\\\s+|my\\\\s+)?screen|screen\\\\s+(?:ke\\\\s+upar|pe|par|mein|me|translate|read|check)|yeh\\\\s+kya\\\\s+cheez|ye\\\\s+kya\\\\s+cheez|kitne\\\\s+(?:ki|ka)\\\\s+(?:cheez|hai|price)|translate\\\\s+this|search\\\\s+this)\\\\b.*")
-            || (lower.contains("translate") && !lower.matches(".*\\\\b(?:speak|talk|turn|switch)\\\\s+(?:to|in)\\\\s+(?:hindi|english)\\\\b.*"))
-            || cmd.contains("स्क्रीन") || cmd.contains("ट्रांसलेट") || cmd.contains("कितने की") || cmd.contains("कितने का");
+        boolean wantsScreenAssist = lower.matches(".*\\\\b(?:on\\\\s+(?:the\\\\s+|my\\\\s+)?screen|screen\\\\s+(?:ke\\\\s+upar|pe|par|mein|me|translate|read|check)|yeh\\\\s+kya\\\\s+cheez|ye\\\\s+kya\\\\s+cheez|kitne\\\\s+(?:ki|ka)\\\\s+(?:cheez|hai|price)|translate\\\\s+this|search\\\\s+this|this\\\\s+page|is\\\\s+page|page\\\\s+ka\\\\s+translation|translation\\\\s+bolo)\\\\b.*")
+            || ((lower.contains("translate") || lower.contains("translation")) && !lower.matches(".*\\\\b(?:speak|talk|turn|switch)\\\\s+(?:to|in)\\\\s+(?:hindi|english)\\\\b.*"))
+            || cmd.contains("स्क्रीन") || cmd.contains("इस पेज") || cmd.contains("यह पेज") || cmd.contains("ट्रांसलेट") || cmd.contains("ट्रांसलेशन") || cmd.contains("अनुवाद") || cmd.contains("कितने की") || cmd.contains("कितने का");
         if (wantsScreenAssist) {
             final String screenTxt = JarvisCommandHelper.getCurrentScreenText(this);
             bgExecutor.execute(() -> {
@@ -7995,6 +8196,18 @@ public class JarvisBackgroundService extends Service {
                 reopenFollowUpAfterTts = true;
                 speakInBackground(answer, 1.04f);
             });
+            return;
+        }
+
+        // 10e-2. Strict safety boundary: refuse modded/cracked APKs & phone hacking requests
+        if (JarvisCommandHelper.isUnsafeSecurityOrPiracyRequest(cmd)) {
+            bgCommandWindowUntil = 0L;
+            speakInBackground(
+                isHindi
+                    ? "सर, मैं मॉडेड, क्रैक्ड या हैक्ड APK ढूंढने या किसी और का फोन हैक करने में मदद नहीं कर सकता।"
+                    : "Sorry sir, I cannot help find cracked or modded APKs, or assist with unauthorized access to another phone.",
+                1.04f
+            );
             return;
         }
 
@@ -8222,6 +8435,9 @@ public class JarvisBackgroundService extends Service {
     }
 
     private void broadcastState(boolean listening) {
+        if (!listening && isActivityVisible && listeningDesired && hasMicPermission() && !isPhoneCallActive && !isVoiceAuthSampling) {
+            return;
+        }
         hasBroadcastInitialState = true;
         lastBroadcastListening = listening;
         Intent b = new Intent(BROADCAST_SPEECH_EVENT);
@@ -8859,6 +9075,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     private static volatile boolean whatsappSendDispatched = false;
+    private static volatile boolean pendingRelockAfterWhatsAppSend = false;
     private static volatile int spotifyStage = 0;
 
     private static volatile boolean pendingAnswerCall = false;
@@ -8883,6 +9100,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
     public static void cancelPendingActions() {
         pendingWhatsAppSend = false;
         whatsappSendDispatched = true;
+        pendingRelockAfterWhatsAppSend = false;
         pendingMessageText = "";
         pendingContactName = "";
         hasPickedWhatsAppShare = false;
@@ -8919,19 +9137,24 @@ public class JarvisAccessibilityService extends AccessibilityService {
     }
 
     public static void armWhatsAppAutoSend(String message) {
-        armWhatsAppAutoSend(message, "", 28000L);
+        armWhatsAppAutoSend(message, "", 28000L, false);
     }
 
     public static void armWhatsAppAutoSend(String message, String contactName) {
-        armWhatsAppAutoSend(message, contactName, 28000L);
+        armWhatsAppAutoSend(message, contactName, 28000L, false);
     }
 
     public static void armWhatsAppAutoSend(String message, String contactName, long timeoutMs) {
+        armWhatsAppAutoSend(message, contactName, timeoutMs, false);
+    }
+
+    public static void armWhatsAppAutoSend(String message, String contactName, long timeoutMs, boolean autoRelockAfterSend) {
         pendingMessageText = message != null ? message.trim() : "";
         pendingContactName = contactName != null ? contactName.trim() : "";
         pendingDeadlineMs = System.currentTimeMillis() + Math.max(15000L, timeoutMs);
         hasPickedWhatsAppShare = false;
         whatsappSendDispatched = false;
+        pendingRelockAfterWhatsAppSend = autoRelockAfterSend;
         lastSendClickMs = 0L;
         lastTextInjectMs = 0L;
         lastClickMs = 0L;
@@ -10172,12 +10395,23 @@ public class JarvisAccessibilityService extends AccessibilityService {
                     lastSendClickMs = now;
                     whatsappSendDispatched = true;
                     pendingWhatsAppSend = false;
+                    final boolean relockAfterSend = pendingRelockAfterWhatsAppSend;
+                    pendingRelockAfterWhatsAppSend = false;
                     pendingMessageText = "";
                     pendingContactName = "";
                     hasPickedWhatsAppShare = false;
                     boolean clicked = sendBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK);
                     if (!clicked) {
                         tapNodePhysically(sendBtn);
+                    }
+                    if (relockAfterSend) {
+                        handler.postDelayed(() -> {
+                            try {
+                                performGlobalAction(GLOBAL_ACTION_HOME);
+                                handler.postDelayed(JarvisAccessibilityService::lockPhoneScreenNow, 380L);
+                            } catch (Exception ignored) {
+                            }
+                        }, 1500L);
                     }
                 } else if (!currentText.isEmpty()) {
                     handler.postDelayed(() -> tryClickWhatsAppSend(pkg), 300L);
@@ -10668,7 +10902,9 @@ import android.Manifest;
 import android.app.ActivityManager;
 import android.app.NotificationManager;
 import android.app.SearchManager;
+import android.appwidget.AppWidgetManager;
 import android.content.BroadcastReceiver;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -10714,12 +10950,14 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
+    public static final String EXTRA_LAUNCH_MODE = "jarvis_launch_mode";
     private static final int PERMISSION_REQUEST_CODE = 1001;
     private static WeakReference<MainActivity> activeInstance = new WeakReference<>(null);
     private boolean backgroundModeEnabled = true;
     private TextToSpeech tts;
     private boolean ttsReady = false;
     private String pendingWakeCommand = "";
+    private String pendingLaunchActionMode = "";
     private BroadcastReceiver speechBroadcastReceiver;
 
     public static void stopSpeakingFromService() {
@@ -10794,6 +11032,13 @@ public class MainActivity extends BridgeActivity {
             Intent.ACTION_VOICE_COMMAND.equals(action) ||
             "com.jarvis.assistant.WAKE_FROM_BACKGROUND".equals(action);
 
+        if (intent.hasExtra(EXTRA_LAUNCH_MODE)) {
+            String mode = intent.getStringExtra(EXTRA_LAUNCH_MODE);
+            if (mode != null && !mode.trim().isEmpty()) {
+                pendingLaunchActionMode = mode.trim();
+                dispatchJsEvent("jarvis-launch-action", "{\\"mode\\":" + JSONObject.quote(pendingLaunchActionMode) + "}");
+            }
+        }
         if (intent.hasExtra(JarvisBackgroundService.EXTRA_WAKE_COMMAND)) {
             String cmd = intent.getStringExtra(JarvisBackgroundService.EXTRA_WAKE_COMMAND);
             pendingWakeCommand = cmd != null ? cmd : "";
@@ -12406,8 +12651,78 @@ public class MainActivity extends BridgeActivity {
         public boolean deleteScheduledReminder(String reminderId) {
             return JarvisCommandHelper.deleteScheduledReminder(MainActivity.this, reminderId);
         }
+
+        @JavascriptInterface
+        public String consumeLaunchActionMode() {
+            String mode = pendingLaunchActionMode;
+            pendingLaunchActionMode = "";
+            return mode != null ? mode : "";
+        }
+
+        @JavascriptInterface
+        public boolean requestPinJarvisWidget() {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    AppWidgetManager awm = AppWidgetManager.getInstance(MainActivity.this);
+                    if (awm != null && awm.isRequestPinAppWidgetSupported()) {
+                        ComponentName provider = new ComponentName(MainActivity.this, JarvisWidgetProvider.class);
+                        return awm.requestPinAppWidget(provider, null, null);
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            return false;
+        }
     }
 }
 `;
 fs.writeFileSync(mainActivityPath, mainActivityCode);
-console.log('Configured AndroidManifest.xml, JarvisBootReceiver.java, JarvisBackgroundService.java, icons, and MainActivity.java successfully.');
+
+// 6. Generate JarvisWidgetProvider.java for Google-style Home Screen Widget (Ask J.A.R.V.I.S. + Mic + Camera Lens)
+const widgetProviderPath = path.join(javaDir, 'JarvisWidgetProvider.java');
+const widgetProviderCode = `package com.jarvis.assistant;
+
+import android.app.PendingIntent;
+import android.appwidget.AppWidgetManager;
+import android.appwidget.AppWidgetProvider;
+import android.content.Context;
+import android.content.Intent;
+import android.os.Build;
+import android.widget.RemoteViews;
+
+public class JarvisWidgetProvider extends AppWidgetProvider {
+    @Override
+    public void onUpdate(Context context, AppWidgetManager appWidgetManager, int[] appWidgetIds) {
+        if (context == null || appWidgetManager == null || appWidgetIds == null) return;
+        int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+            ? PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+            : PendingIntent.FLAG_UPDATE_CURRENT;
+
+        for (int appWidgetId : appWidgetIds) {
+            RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.jarvis_widget);
+
+            Intent voiceIntent = new Intent(context, MainActivity.class);
+            voiceIntent.setAction("com.jarvis.assistant.WIDGET_VOICE");
+            voiceIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            voiceIntent.putExtra(MainActivity.EXTRA_LAUNCH_MODE, "voice");
+            PendingIntent voicePending = PendingIntent.getActivity(context, 4100 + appWidgetId, voiceIntent, flags);
+
+            Intent lensIntent = new Intent(context, MainActivity.class);
+            lensIntent.setAction("com.jarvis.assistant.WIDGET_LENS");
+            lensIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            lensIntent.putExtra(MainActivity.EXTRA_LAUNCH_MODE, "lens");
+            PendingIntent lensPending = PendingIntent.getActivity(context, 5100 + appWidgetId, lensIntent, flags);
+
+            views.setOnClickPendingIntent(R.id.jarvis_widget_brand_icon, voicePending);
+            views.setOnClickPendingIntent(R.id.jarvis_widget_prompt, voicePending);
+            views.setOnClickPendingIntent(R.id.jarvis_widget_mic_btn, voicePending);
+            views.setOnClickPendingIntent(R.id.jarvis_widget_lens_btn, lensPending);
+
+            appWidgetManager.updateAppWidget(appWidgetId, views);
+        }
+    }
+}
+`;
+fs.writeFileSync(widgetProviderPath, widgetProviderCode);
+
+console.log('Configured AndroidManifest.xml, JarvisBootReceiver.java, JarvisBackgroundService.java, JarvisWidgetProvider.java, icons, and MainActivity.java successfully.');

@@ -44,6 +44,8 @@ export class JarvisSpeechEngine {
   private isWakeAckSpeaking: boolean = false;
   private isPostAnswerFollowUp: boolean = false;
   private activeTtsCallbacks: { onEnd?: () => void } = {};
+  private listeningStateDebounceTimer: any = null;
+  private lastEmittedListeningState: boolean | null = null;
 
   constructor() {
     this.initRecognition();
@@ -117,6 +119,31 @@ export class JarvisSpeechEngine {
     return stripWakeWordPrefixes(text, this.wakeWord);
   }
 
+  private emitListeningState(listening: boolean, immediate: boolean = false) {
+    clearTimeout(this.listeningStateDebounceTimer);
+    if (listening) {
+      if (this.lastEmittedListeningState !== true) {
+        this.lastEmittedListeningState = true;
+        this.onListeningStateChanged?.(true);
+      }
+      return;
+    }
+    if (immediate || !this.isListeningDesired) {
+      if (this.lastEmittedListeningState !== false) {
+        this.lastEmittedListeningState = false;
+        this.onListeningStateChanged?.(false);
+      }
+      return;
+    }
+    // Debounce transient false drops during continuous native/web speech restarts
+    this.listeningStateDebounceTimer = setTimeout(() => {
+      if (!this.isEngineRunning && !this.isListeningDesired && this.lastEmittedListeningState !== false) {
+        this.lastEmittedListeningState = false;
+        this.onListeningStateChanged?.(false);
+      }
+    }, 950);
+  }
+
   private initNativeAndroidListeners() {
     if (typeof window === 'undefined') return;
 
@@ -126,7 +153,7 @@ export class JarvisSpeechEngine {
 
       if (detail.type === 'state') {
         this.isEngineRunning = Boolean(detail.listening);
-        this.onListeningStateChanged?.(this.isListeningDesired || Boolean(detail.listening));
+        this.emitListeningState(this.isListeningDesired || Boolean(detail.listening));
       } else if (detail.type === 'result') {
         const transcript = String(detail.transcript || '').trim();
         const isFinal = Boolean(detail.isFinal);
@@ -538,7 +565,7 @@ export class JarvisSpeechEngine {
 
       this.recognition.onstart = () => {
         this.isEngineRunning = true;
-        this.onListeningStateChanged?.(true);
+        this.emitListeningState(true, true);
       };
 
       this.recognition.onend = () => {
@@ -547,7 +574,7 @@ export class JarvisSpeechEngine {
         if (this.isListeningDesired && this.autoRestart && !this.isSpeaking) {
           this.ensureRecognitionRestart(this.isCommandWindowOpen() ? 120 : 450, 0);
         } else if (!this.isListeningDesired) {
-          this.onListeningStateChanged?.(false);
+          this.emitListeningState(false, true);
         }
       };
 
@@ -557,7 +584,7 @@ export class JarvisSpeechEngine {
           this.autoRestart = false;
           this.isListeningDesired = false;
           clearTimeout(this.restartTimer);
-          this.onListeningStateChanged?.(false);
+          this.emitListeningState(false, true);
           return;
         }
         if (this.isListeningDesired && this.autoRestart && !this.isSpeaking) {
@@ -668,7 +695,7 @@ export class JarvisSpeechEngine {
     if (typeof window !== 'undefined' && window.JarvisAndroid?.startNativeListening && this.useNativeAndroidSpeech) {
       const started = window.JarvisAndroid.startNativeListening();
       if (started) {
-        this.onListeningStateChanged?.(true);
+        this.emitListeningState(true, true);
         return true;
       }
     }
@@ -678,7 +705,7 @@ export class JarvisSpeechEngine {
     }
     if (!this.recognition) return false;
 
-    this.onListeningStateChanged?.(true);
+    this.emitListeningState(true, true);
 
     if (!this.isEngineRunning && !this.isSpeaking) {
       this.ensureRecognitionRestart(50, 0);
@@ -692,6 +719,7 @@ export class JarvisSpeechEngine {
     clearTimeout(this.restartTimer);
     clearInterval(this.watchdogTimer);
     clearTimeout(this.silenceTimer);
+    clearTimeout(this.listeningStateDebounceTimer);
     this.wakeWordActiveUntil = 0;
     this.lastProcessedTranscript = '';
 
@@ -705,7 +733,7 @@ export class JarvisSpeechEngine {
       } catch {}
     }
     this.isEngineRunning = false;
-    this.onListeningStateChanged?.(false);
+    this.emitListeningState(false, true);
   }
 
   public getIsListening(): boolean {
