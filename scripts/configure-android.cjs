@@ -2221,11 +2221,11 @@ public class JarvisCommandHelper {
             if (pm != null && !pm.isInteractive()) {
                 @SuppressWarnings("deprecation")
                 PowerManager.WakeLock wl = pm.newWakeLock(
-                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                    PowerManager.FULL_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP | PowerManager.ON_AFTER_RELEASE,
                     "Jarvis::WakeScreenLock"
                 );
                 wl.setReferenceCounted(false);
-                wl.acquire(Math.max(1500L, Math.min(8000L, ms)));
+                wl.acquire(Math.max(3000L, Math.min(15000L, ms)));
             }
         } catch (Exception ignored) {
         }
@@ -2787,22 +2787,36 @@ public class JarvisCommandHelper {
     public static boolean runAfterUnlockOrNow(Context ctx, Runnable task, boolean skipVoiceAuthForAutomation) {
         if (ctx == null || task == null) return false;
         try {
-            wakeScreenBriefly(ctx, 5000L);
+            wakeScreenBriefly(ctx, 10000L);
             KeyguardManager km = (KeyguardManager) ctx.getSystemService(Context.KEYGUARD_SERVICE);
-            if (km != null && km.isKeyguardLocked() && JarvisAccessibilityService.isEnabled(ctx)) {
+            if (km != null && km.isKeyguardLocked()) {
                 final String pin = getDeviceLockPin(ctx);
-                if (!km.isKeyguardSecure() || (pin != null && pin.length() >= 4)) {
+                boolean a11yReady = JarvisAccessibilityService.isEnabled(ctx);
+                long timeoutMs = skipVoiceAuthForAutomation ? 90000L : 22000L;
+                if (a11yReady && (!km.isKeyguardSecure() || (pin != null && pin.length() >= 4))) {
                     if (!skipVoiceAuthForAutomation && JarvisVoiceAuth.isOwnerLockActive(ctx)) {
                         JarvisVoiceAuth.verifyOwnerVoiceAsync(ctx, (matched, score, reason) -> {
                             if (matched) {
-                                JarvisAccessibilityService.armPhoneUnlockAndRun(pin != null ? pin : "", task);
+                                JarvisBackgroundService.setDeferredPostUnlockTask(task);
+                                JarvisAccessibilityService.armPhoneUnlockAndRun(pin != null ? pin : "", task, timeoutMs);
                                 JarvisAccessibilityService.triggerImmediateUnlock();
                             }
                         });
                         return true;
                     }
-                    JarvisAccessibilityService.armPhoneUnlockAndRun(pin != null ? pin : "", task);
+                    JarvisBackgroundService.setDeferredPostUnlockTask(task);
+                    JarvisAccessibilityService.armPhoneUnlockAndRun(pin != null ? pin : "", task, timeoutMs);
                     JarvisAccessibilityService.triggerImmediateUnlock();
+                    return true;
+                }
+                if (skipVoiceAuthForAutomation) {
+                    // Phone has secure lock without saved PIN: wake & queue task for immediate dispatch when unlocked, and still stage intent
+                    JarvisBackgroundService.setDeferredPostUnlockTask(task);
+                    if (a11yReady) {
+                        JarvisAccessibilityService.armPhoneUnlockAndRun("", task, 90000L);
+                        JarvisAccessibilityService.triggerImmediateUnlock();
+                    }
+                    task.run();
                     return true;
                 }
             }
@@ -3286,6 +3300,9 @@ public class JarvisCommandHelper {
                     }
                 } catch (Throwable ignored) {
                 }
+                if (!am.isSpeakerphoneOn() && JarvisAccessibilityService.isEnabled(ctx)) {
+                    JarvisAccessibilityService.armEnsureSpeakerDuringCall();
+                }
             }
         } catch (Throwable ignored) {
         }
@@ -3297,7 +3314,7 @@ public class JarvisCommandHelper {
 
     public static String answerIncomingCall(Context ctx, boolean enableSpeaker) {
         if (ctx == null) return "error";
-        wakeScreenBriefly(ctx, 6000L);
+        wakeScreenBriefly(ctx, 8000L);
         boolean answered = false;
         boolean hasPerm = Build.VERSION.SDK_INT < Build.VERSION_CODES.O
             || ContextCompat.checkSelfPermission(ctx, Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED;
@@ -3320,7 +3337,7 @@ public class JarvisCommandHelper {
         }
 
         if (enableSpeaker) {
-            new Handler(Looper.getMainLooper()).postDelayed(() -> enableSpeakerForCall(ctx, true), 900L);
+            new Handler(Looper.getMainLooper()).postDelayed(() -> enableSpeakerForCall(ctx, true), 750L);
         }
 
         if (answered) return "ok:answered";
@@ -3330,8 +3347,9 @@ public class JarvisCommandHelper {
 
     public static String endActivePhoneCall(Context ctx) {
         if (ctx == null) return "error";
+        wakeScreenBriefly(ctx, 7000L);
         boolean ended = false;
-        boolean hasPerm = Build.VERSION.SDK_INT < Build.VERSION_CODES.P
+        final boolean hasPerm = Build.VERSION.SDK_INT < Build.VERSION_CODES.P
             || ContextCompat.checkSelfPermission(ctx, Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED;
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && hasPerm) {
@@ -3344,10 +3362,36 @@ public class JarvisCommandHelper {
             }
         }
 
-        boolean a11yReady = JarvisAccessibilityService.isEnabled(ctx);
+        final boolean a11yReady = JarvisAccessibilityService.isEnabled(ctx);
         if (!ended && a11yReady) {
             JarvisAccessibilityService.armEndPhoneCall();
         }
+
+        // Double-verify hangup 550ms later in case Samsung InCallUI ignored the first hangup signal
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            try {
+                boolean stillInCall = false;
+                if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) {
+                    TelephonyManager phoneMgr = (TelephonyManager) ctx.getSystemService(Context.TELEPHONY_SERVICE);
+                    if (phoneMgr != null && phoneMgr.getCallState() != TelephonyManager.CALL_STATE_IDLE) {
+                        stillInCall = true;
+                    }
+                }
+                if (stillInCall) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && hasPerm) {
+                        try {
+                            TelecomManager tm2 = (TelecomManager) ctx.getSystemService(Context.TELECOM_SERVICE);
+                            if (tm2 != null) tm2.endCall();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    if (JarvisAccessibilityService.isEnabled(ctx)) {
+                        JarvisAccessibilityService.armEndPhoneCall();
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }, 550L);
 
         if (ended) return "ok:ended";
         if (a11yReady) return "armed_accessibility";
@@ -3402,7 +3446,7 @@ public class JarvisCommandHelper {
 
             runAfterUnlockOrNow(ctx, () -> {
                 if (a11yReady) {
-                    JarvisAccessibilityService.armWhatsAppAutoSend(safeMsg, a11yTargetName);
+                    JarvisAccessibilityService.armWhatsAppAutoSend(safeMsg, a11yTargetName, isAutomatedCallFollowUp ? 90000L : 28000L);
                 }
                 if (isOnlineNow && !clean.isEmpty()) {
                     String url = "https://wa.me/" + clean + "?text=" + Uri.encode(safeMsg);
@@ -4147,6 +4191,13 @@ public class JarvisBackgroundService extends Service {
     private volatile int nextSuggestionCursor = 0;
     private volatile int callRepeatRemaining = 0;
     private volatile String activeCallBusyScript = "";
+    private volatile boolean callAnnouncementFinishedForCall = false;
+    private volatile Runnable busyCallHardHangupRunnable = null;
+    private static volatile Runnable deferredPostUnlockTask = null;
+
+    public static void setDeferredPostUnlockTask(Runnable task) {
+        deferredPostUnlockTask = task;
+    }
 
     public static void onIncomingCallNotificationInfo(String title, String text) {
         JarvisBackgroundService svc = activeServiceInstance;
@@ -4356,6 +4407,11 @@ public class JarvisBackgroundService extends Service {
                                 standbyGateFailCount = 0;
                                 vadGateCooldownUntilMs = 0L;
                                 speechRecognizerFailFallbackUntilMs = 0L;
+                                Runnable deferred = deferredPostUnlockTask;
+                                if (deferred != null) {
+                                    deferredPostUnlockTask = null;
+                                    mainHandler.postDelayed(deferred, 320L);
+                                }
                                 mainHandler.postDelayed(JarvisBackgroundService.this::checkMorningBriefingOnUnlock, 1100L);
                                 mainHandler.postDelayed(JarvisBackgroundService.this::checkProactiveScreenCoach, 2400L);
                             } else if (!vadMicBlockedBySystem) {
@@ -4441,21 +4497,29 @@ public class JarvisBackgroundService extends Service {
                     }
                 }
             }
-            if (name.isEmpty() && !notifCallerTitle.isEmpty() && (now - notifCallerAtMs) < 30000L) {
-                String cleanNt = notifCallerTitle.trim();
-                if (!cleanNt.toLowerCase(Locale.ROOT).matches("^(incoming call|call|phone|ongoing call|calling)$")) {
+            if (name.isEmpty() && !notifCallerTitle.isEmpty() && (now - notifCallerAtMs) < 35000L) {
+                String cleanNt = notifCallerTitle.trim()
+                    .replaceFirst("(?i)^(?:incoming|missed|ongoing|voice)?\\\\s*call\\\\s*(?:from)?[:\\\\s-]*", "")
+                    .trim();
+                if (!cleanNt.isEmpty() && !cleanNt.toLowerCase(Locale.ROOT).matches("^(incoming call|call|phone|ongoing call|calling|missed call)$")) {
                     name = cleanNt;
                 }
             }
+            if (num.isEmpty()) {
+                String mergedNotifDigits = (notifCallerTitle + " " + notifCallerText).replaceAll("[^0-9+]", "");
+                if (mergedNotifDigits.replaceAll("[^0-9]", "").length() >= 7) {
+                    num = mergedNotifDigits;
+                }
+            }
             if (num.isEmpty() && name.isEmpty()) {
-                // Samsung / Android 14+ sometimes writes the CallLog row 500-800ms after IDLE broadcast
+                // Samsung / Android 14+ sometimes writes the CallLog row 500-900ms after IDLE broadcast
                 if (!waRetryScheduledForCall && mainHandler != null) {
                     waRetryScheduledForCall = true;
                     mainHandler.postDelayed(() -> {
                         if (!activeCallWaDispatched && wasBusyCallInProgress) {
                             maybeDispatchBusyCallWhatsApp();
                         }
-                    }, 850L);
+                    }, 900L);
                 }
                 return;
             }
@@ -4489,12 +4553,48 @@ public class JarvisBackgroundService extends Service {
         return false;
     }
 
+    private void completeCallAnnouncementCycle() {
+        if (callAnnouncementFinishedForCall) return;
+        callAnnouncementFinishedForCall = true;
+        isCallAnnouncementSpeaking = false;
+        callRepeatRemaining = 0;
+        activeCallBusyScript = "";
+        if (busyCallHardHangupRunnable != null && mainHandler != null) {
+            mainHandler.removeCallbacks(busyCallHardHangupRunnable);
+            busyCallHardHangupRunnable = null;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bgTts != null) {
+            try {
+                bgTts.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build());
+            } catch (Throwable ignored) {
+            }
+        }
+        if (isPhoneCallActive && JarvisCommandHelper.isAutoHangupAfterBusyCall(JarvisBackgroundService.this)) {
+            mainHandler.postDelayed(() -> {
+                if (isPhoneCallActive) {
+                    JarvisCommandHelper.endActivePhoneCall(JarvisBackgroundService.this);
+                }
+                mainHandler.postDelayed(() -> {
+                    JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, false);
+                    maybeDispatchBusyCallWhatsApp();
+                }, 420L);
+            }, 380L);
+        } else {
+            JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, false);
+            mainHandler.postDelayed(() -> maybeDispatchBusyCallWhatsApp(), 380L);
+        }
+    }
+
     private void dispatchCallerAnnouncement(String script) {
         if (script == null || script.trim().isEmpty()) return;
         if (!isPhoneCallActive || !isTelephonyCallActuallyAnswered()) {
             // Never speak aloud over the phone while the incoming call is still ringing unanswered
             return;
         }
+        if (callAnnouncementFinishedForCall) return;
         activeCallBusyScript = script.trim();
         callRepeatRemaining = 0;
         isCallAnnouncementSpeaking = true;
@@ -4504,16 +4604,27 @@ public class JarvisBackgroundService extends Service {
         stopStandbyGateSync();
         pauseRecognizerForMedia();
         JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, true);
+        if (busyCallHardHangupRunnable != null) {
+            mainHandler.removeCallbacks(busyCallHardHangupRunnable);
+        }
+        busyCallHardHangupRunnable = () -> {
+            busyCallHardHangupRunnable = null;
+            if (!callAnnouncementFinishedForCall && (wasBusyCallInProgress || isPhoneCallActive)) {
+                isTtsSpeaking = false;
+                completeCallAnnouncementCycle();
+            }
+        };
+        mainHandler.postDelayed(busyCallHardHangupRunnable, 16000L);
         mainHandler.postDelayed(() -> {
             if (isPhoneCallActive && isCallAnnouncementSpeaking) {
                 JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, true);
             }
-        }, 300L);
+        }, 320L);
         mainHandler.postDelayed(() -> {
             if (isPhoneCallActive && isCallAnnouncementSpeaking) {
                 JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, true);
             }
-        }, 720L);
+        }, 780L);
         speakInBackground(activeCallBusyScript, 0.96f, false);
     }
 
@@ -4541,9 +4652,14 @@ public class JarvisBackgroundService extends Service {
                         isPhoneCallActive = false;
                         pendingCallWasAnsweredOffhook = false;
                         isCallAnnouncementSpeaking = false;
+                        callAnnouncementFinishedForCall = true;
                         callRepeatRemaining = 0;
                         activeCallBusyScript = "";
                         pendingBusyCallMessage = "";
+                        if (busyCallHardHangupRunnable != null) {
+                            mainHandler.removeCallbacks(busyCallHardHangupRunnable);
+                            busyCallHardHangupRunnable = null;
+                        }
                         JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, false);
                         if (hadBusy && !activeCallWaDispatched) {
                             mainHandler.postDelayed(() -> maybeDispatchBusyCallWhatsApp(), 350L);
@@ -4558,6 +4674,7 @@ public class JarvisBackgroundService extends Service {
                         lastCallState = state;
                         isPhoneCallActive = true;
                         pendingCallWasAnsweredOffhook = true;
+                        callAnnouncementFinishedForCall = false;
                         stopStandbyGateSync();
                         pauseRecognizerForMedia();
                         promoteForegroundNotification();
@@ -4566,7 +4683,12 @@ public class JarvisBackgroundService extends Service {
                             final String msgToSpeak = pendingBusyCallMessage;
                             pendingBusyCallMessage = "";
                             JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, true);
-                            mainHandler.postDelayed(() -> dispatchCallerAnnouncement(msgToSpeak), 900L);
+                            mainHandler.postDelayed(() -> {
+                                if (isPhoneCallActive) {
+                                    JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, true);
+                                }
+                            }, 450L);
+                            mainHandler.postDelayed(() -> dispatchCallerAnnouncement(msgToSpeak), 1050L);
                         }
                         return;
                     }
@@ -4586,6 +4708,7 @@ public class JarvisBackgroundService extends Service {
                                 }
                                 lastAutoAnsweredCallMs = now;
                                 wasBusyCallInProgress = true;
+                                callAnnouncementFinishedForCall = false;
                                 activeCallWaDispatched = false;
                                 waRetryScheduledForCall = false;
                                 if (lastIncomingNumber.isEmpty() && (now - notifCallerAtMs) < 12000L) {
@@ -4628,7 +4751,7 @@ public class JarvisBackgroundService extends Service {
                                                     }, 1250L);
                                                 }
                                             }
-                                        }, 1350L);
+                                        }, 1450L);
                                     }
                                 }, 250L);
                             }
@@ -4980,30 +5103,7 @@ public class JarvisBackgroundService extends Service {
                                     }, 750L);
                                     return;
                                 }
-                                isCallAnnouncementSpeaking = false;
-                                callRepeatRemaining = 0;
-                                activeCallBusyScript = "";
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bgTts != null) {
-                                    try {
-                                        bgTts.setAudioAttributes(new AudioAttributes.Builder()
-                                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                            .build());
-                                    } catch (Throwable ignored) {
-                                    }
-                                }
-                                if (isPhoneCallActive && JarvisCommandHelper.isAutoHangupAfterBusyCall(JarvisBackgroundService.this)) {
-                                    mainHandler.postDelayed(() -> {
-                                        if (isPhoneCallActive) {
-                                            JarvisCommandHelper.endActivePhoneCall(JarvisBackgroundService.this);
-                                        }
-                                        JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, false);
-                                        mainHandler.postDelayed(() -> maybeDispatchBusyCallWhatsApp(), 400L);
-                                    }, 450L);
-                                } else {
-                                    JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, false);
-                                    mainHandler.postDelayed(() -> maybeDispatchBusyCallWhatsApp(), 400L);
-                                }
+                                completeCallAnnouncementCycle();
                             }
                             lastTtsEndMs = System.currentTimeMillis();
                             allowBargeInStopDuringTts = false;
@@ -5048,19 +5148,7 @@ public class JarvisBackgroundService extends Service {
                             isTtsSpeaking = false;
                             isWakePromptSpeaking = false;
                             if (isCallAnnouncementSpeaking) {
-                                isCallAnnouncementSpeaking = false;
-                                callRepeatRemaining = 0;
-                                activeCallBusyScript = "";
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bgTts != null) {
-                                    try {
-                                        bgTts.setAudioAttributes(new AudioAttributes.Builder()
-                                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                            .build());
-                                    } catch (Throwable ignored) {
-                                    }
-                                }
-                                JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, false);
+                                completeCallAnnouncementCycle();
                             }
                             reopenFollowUpAfterTts = false;
                             isFollowUpWindow = false;
@@ -5181,13 +5269,23 @@ public class JarvisBackgroundService extends Service {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         try {
                             bgTts.setAudioAttributes(new AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
                                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                                 .build());
                         } catch (Throwable ignored) {
                         }
                     }
+                    requestBgAudioFocus();
                 } else {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        try {
+                            bgTts.setAudioAttributes(new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build());
+                        } catch (Throwable ignored) {
+                        }
+                    }
                     requestBgAudioFocus();
                 }
                 Locale targetLoc = detectTtsLocale(cleanText, recognitionLang);
@@ -5212,7 +5310,7 @@ public class JarvisBackgroundService extends Service {
                     pauseRecognizerForTts();
                 }
                 Bundle params = new Bundle();
-                params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, isCallAnnouncementSpeaking ? AudioManager.STREAM_VOICE_CALL : AudioManager.STREAM_MUSIC);
+                params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC);
                 params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f);
                 String uttId = isWakePrompt ? "jarvis-wake-prompt" : ("jarvis-bg-" + System.currentTimeMillis());
                 int speakRes = bgTts.speak(cleanText, TextToSpeech.QUEUE_FLUSH, params, uttId);
@@ -5226,19 +5324,21 @@ public class JarvisBackgroundService extends Service {
                     allowBargeInStopDuringTts = false;
                     serviceAwareOfTts = false;
                     initBackgroundTts();
+                    if (isCallAnnouncementSpeaking) {
+                        completeCallAnnouncementCycle();
+                    }
                     return;
                 }
                 if (!isWakePrompt && allowBargeIn && shouldListenNow()) {
                     scheduleRecognizerRestart(520L);
                 }
-                long safetyMs = Math.max(550L, Math.min(25000L, cleanText.length() * 82L));
+                long safetyMs = Math.max(isCallAnnouncementSpeaking ? 4200L : 1800L, Math.min(26000L, cleanText.length() * 115L + 1800L));
                 mainHandler.postDelayed(() -> {
                     if (myTtsGen == activeTtsGeneration && isTtsSpeaking) {
                         isTtsSpeaking = false;
                         isWakePromptSpeaking = false;
                         if (isCallAnnouncementSpeaking) {
-                            isCallAnnouncementSpeaking = false;
-                            JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, false);
+                            completeCallAnnouncementCycle();
                         }
                         lastTtsEndMs = System.currentTimeMillis();
                         allowBargeInStopDuringTts = false;
@@ -8762,6 +8862,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
     private static volatile boolean pendingAnswerCall = false;
     private static volatile boolean pendingEndCall = false;
+    private static volatile boolean pendingEnsureSpeaker = false;
     private static volatile long pendingCallDeadlineMs = 0L;
     private static volatile long lastCallActionMs = 0L;
 
@@ -8817,13 +8918,17 @@ public class JarvisAccessibilityService extends AccessibilityService {
     }
 
     public static void armWhatsAppAutoSend(String message) {
-        armWhatsAppAutoSend(message, "");
+        armWhatsAppAutoSend(message, "", 28000L);
     }
 
     public static void armWhatsAppAutoSend(String message, String contactName) {
+        armWhatsAppAutoSend(message, contactName, 28000L);
+    }
+
+    public static void armWhatsAppAutoSend(String message, String contactName, long timeoutMs) {
         pendingMessageText = message != null ? message.trim() : "";
         pendingContactName = contactName != null ? contactName.trim() : "";
-        pendingDeadlineMs = System.currentTimeMillis() + 28000L;
+        pendingDeadlineMs = System.currentTimeMillis() + Math.max(15000L, timeoutMs);
         hasPickedWhatsAppShare = false;
         whatsappSendDispatched = false;
         lastSendClickMs = 0L;
@@ -8874,19 +8979,23 @@ public class JarvisAccessibilityService extends AccessibilityService {
     }
 
     public static void armPhoneUnlock(String pin) {
-        armPhoneUnlockAndRun(pin, null);
+        armPhoneUnlockAndRun(pin, null, 18000L);
     }
 
     public static void armPhoneUnlockAndRun(String pin, Runnable postUnlockTask) {
+        armPhoneUnlockAndRun(pin, postUnlockTask, 18000L);
+    }
+
+    public static void armPhoneUnlockAndRun(String pin, Runnable postUnlockTask, long timeoutMs) {
         pendingUnlockPin = pin != null ? pin.trim() : "";
         pendingPostUnlockTask = postUnlockTask;
-        pendingUnlockDeadlineMs = System.currentTimeMillis() + 18000L;
+        pendingUnlockDeadlineMs = System.currentTimeMillis() + Math.max(12000L, timeoutMs);
         unlockDigitsTyped = false;
         lastUnlockActionMs = 0L;
         pendingPhoneUnlock = true;
         JarvisAccessibilityService svc = instance;
         if (svc != null) {
-            svc.handler.postDelayed(svc::tryUnlockKeyguard, 90L);
+            svc.handler.postDelayed(svc::tryUnlockKeyguard, 120L);
         }
     }
 
@@ -8910,15 +9019,28 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
     }
 
+    public static void armEnsureSpeakerDuringCall() {
+        if (pendingEndCall) return;
+        pendingEnsureSpeaker = true;
+        pendingCallDeadlineMs = Math.max(pendingCallDeadlineMs, System.currentTimeMillis() + 6000L);
+        JarvisAccessibilityService svc = instance;
+        if (svc != null) {
+            svc.handler.postDelayed(svc::tryHandleCallScreenButton, 260L);
+            svc.handler.postDelayed(svc::tryHandleCallScreenButton, 750L);
+        }
+    }
+
     public static void armEndPhoneCall() {
         pendingAnswerCall = false;
+        pendingEnsureSpeaker = false;
         pendingEndCall = true;
         pendingCallDeadlineMs = System.currentTimeMillis() + 10000L;
         lastCallActionMs = 0L;
         JarvisAccessibilityService svc = instance;
         if (svc != null) {
-            svc.handler.postDelayed(svc::tryHandleCallScreenButton, 180L);
-            svc.handler.postDelayed(svc::tryHandleCallScreenButton, 750L);
+            svc.handler.postDelayed(svc::tryHandleCallScreenButton, 120L);
+            svc.handler.postDelayed(svc::tryHandleCallScreenButton, 520L);
+            svc.handler.postDelayed(svc::tryHandleCallScreenButton, 1050L);
         }
     }
 
@@ -9172,10 +9294,11 @@ public class JarvisAccessibilityService extends AccessibilityService {
             return;
         }
 
-        if (pendingAnswerCall || pendingEndCall) {
+        if (pendingAnswerCall || pendingEndCall || pendingEnsureSpeaker) {
             if (now > pendingCallDeadlineMs) {
                 pendingAnswerCall = false;
                 pendingEndCall = false;
+                pendingEnsureSpeaker = false;
                 return;
             }
             String pkgLow = pkg.toLowerCase(Locale.ROOT);
@@ -9205,14 +9328,15 @@ public class JarvisAccessibilityService extends AccessibilityService {
     }
 
     private void tryHandleCallScreenButton() {
-        if (!pendingAnswerCall && !pendingEndCall) return;
+        if (!pendingAnswerCall && !pendingEndCall && !pendingEnsureSpeaker) return;
         long now = System.currentTimeMillis();
         if (now > pendingCallDeadlineMs) {
             pendingAnswerCall = false;
             pendingEndCall = false;
+            pendingEnsureSpeaker = false;
             return;
         }
-        if (now - lastCallActionMs < 420L) return;
+        if (now - lastCallActionMs < 360L) return;
 
         // Collect active root plus all interactive windows (essential for Samsung OneUI heads-up incoming call banner)
         java.util.List<AccessibilityNodeInfo> candidateRoots = new java.util.ArrayList<>();
@@ -9291,8 +9415,13 @@ public class JarvisAccessibilityService extends AccessibilityService {
             } else if (pendingEndCall) {
                 String[] knownEndIds = new String[]{
                     "com.samsung.android.incallui:id/end_call_button",
+                    "com.samsung.android.incallui:id/voice_disconnect_button",
+                    "com.samsung.android.incallui:id/disconnect_button",
+                    "com.samsung.android.incallui:id/end_button",
+                    "com.samsung.android.incallui:id/call_end_button",
                     "com.samsung.android.incallui:id/incoming_call_reject_button",
-                    "com.google.android.dialer:id/incall_end_call"
+                    "com.google.android.dialer:id/incall_end_call",
+                    "com.android.incallui:id/endButton"
                 };
                 for (AccessibilityNodeInfo r : candidateRoots) {
                     for (String vid : knownEndIds) {
@@ -9307,7 +9436,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
                         }
                     }
                 }
-                String[] keywords = new String[]{ "end call", "hang up", "disconnect", "decline", "reject", "काट", "कट" };
+                String[] keywords = new String[]{ "end call", "hang up", "disconnect", "decline", "reject", "काट", "कट", "कॉल समाप्त" };
                 for (AccessibilityNodeInfo r : candidateRoots) {
                     for (String kw : keywords) {
                         AccessibilityNodeInfo btn = findClickableByTextOrDescContains(r, kw);
@@ -9318,6 +9447,55 @@ public class JarvisAccessibilityService extends AccessibilityService {
                                 tapNodePhysically(btn);
                             }
                             return;
+                        }
+                    }
+                }
+            } else if (pendingEnsureSpeaker) {
+                AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                if (am != null && am.isSpeakerphoneOn()) {
+                    pendingEnsureSpeaker = false;
+                    return;
+                }
+                String[] speakerIds = new String[]{
+                    "com.samsung.android.incallui:id/speaker_button",
+                    "com.samsung.android.incallui:id/toggle_speaker",
+                    "com.google.android.dialer:id/incall_speaker"
+                };
+                for (AccessibilityNodeInfo r : candidateRoots) {
+                    for (String vid : speakerIds) {
+                        AccessibilityNodeInfo btn = findClickableById(r, vid);
+                        if (btn != null) {
+                            CharSequence descCs = btn.getContentDescription();
+                            CharSequence txtCs = btn.getText();
+                            String label = ((descCs != null ? descCs : "") + " " + (txtCs != null ? txtCs : "")).toLowerCase(Locale.ROOT);
+                            if (!btn.isChecked() && !btn.isSelected() && !label.contains("turn off") && !label.contains("speaker on")) {
+                                lastCallActionMs = now;
+                                pendingEnsureSpeaker = false;
+                                if (!btn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                                    tapNodePhysically(btn);
+                                }
+                                return;
+                            }
+                        }
+                    }
+                    String pkgLow = r.getPackageName() != null ? r.getPackageName().toString().toLowerCase(Locale.ROOT) : "";
+                    if (pkgLow.contains("incallui") || pkgLow.contains("dialer")) {
+                        String[] spKeywords = new String[]{ "speaker", "स्पीकर" };
+                        for (String spKw : spKeywords) {
+                            AccessibilityNodeInfo btn = findClickableByTextOrDescContains(r, spKw);
+                            if (btn != null) {
+                                CharSequence descCs = btn.getContentDescription();
+                                CharSequence txtCs = btn.getText();
+                                String label = ((descCs != null ? descCs : "") + " " + (txtCs != null ? txtCs : "")).toLowerCase(Locale.ROOT);
+                                if (!btn.isChecked() && !btn.isSelected() && !label.contains("turn off") && !label.contains("speaker on") && !label.contains("bluetooth") && !label.contains("earpiece")) {
+                                    lastCallActionMs = now;
+                                    pendingEnsureSpeaker = false;
+                                    if (!btn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                                        tapNodePhysically(btn);
+                                    }
+                                    return;
+                                }
+                            }
                         }
                     }
                 }
@@ -9778,8 +9956,9 @@ public class JarvisAccessibilityService extends AccessibilityService {
         pendingUnlockPin = "";
         Runnable task = pendingPostUnlockTask;
         pendingPostUnlockTask = null;
+        JarvisBackgroundService.setDeferredPostUnlockTask(null);
         if (task != null) {
-            handler.postDelayed(task, 240L);
+            handler.postDelayed(task, 260L);
         }
     }
 
@@ -9798,7 +9977,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 completePhoneUnlockIfUnlocked();
                 return;
             }
-            if (now - lastUnlockActionMs < 220L) return;
+            if (now - lastUnlockActionMs < 180L) return;
 
             if (!pendingUnlockPin.isEmpty()) {
                 AccessibilityNodeInfo root = getRootInActiveWindow();
@@ -9818,7 +9997,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
                                 if (keyNode != null) {
                                     keyNode.performAction(AccessibilityNodeInfo.ACTION_CLICK);
                                 }
-                            }, i * 42L);
+                            }, i * 48L);
                         }
                         handler.postDelayed(() -> {
                             AccessibilityNodeInfo r = getRootInActiveWindow();
@@ -9828,15 +10007,24 @@ public class JarvisAccessibilityService extends AccessibilityService {
                                     enterBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK);
                                 }
                             }
-                        }, pinCopy.length() * 42L + 60L);
-                        handler.postDelayed(() -> {
-                            KeyguardManager kmCheck = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
-                            if (kmCheck == null || !kmCheck.isKeyguardLocked()) {
-                                completePhoneUnlockIfUnlocked();
-                            } else {
-                                unlockDigitsTyped = false;
-                            }
-                        }, pinCopy.length() * 42L + 380L);
+                        }, pinCopy.length() * 48L + 80L);
+                        long[] verifyDelays = new long[]{
+                            pinCopy.length() * 48L + 380L,
+                            pinCopy.length() * 48L + 820L,
+                            pinCopy.length() * 48L + 1350L
+                        };
+                        for (int vIdx = 0; vIdx < verifyDelays.length; vIdx++) {
+                            final boolean finalAttempt = (vIdx == verifyDelays.length - 1);
+                            handler.postDelayed(() -> {
+                                if (!pendingPhoneUnlock) return;
+                                KeyguardManager kmCheck = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
+                                if (kmCheck == null || !kmCheck.isKeyguardLocked()) {
+                                    completePhoneUnlockIfUnlocked();
+                                } else if (finalAttempt) {
+                                    unlockDigitsTyped = false;
+                                }
+                            }, verifyDelays[vIdx]);
+                        }
                         return;
                     }
                 }
@@ -9852,9 +10040,10 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 Path swipePath = new Path();
                 swipePath.moveTo(cx, startY);
                 swipePath.lineTo(cx, endY);
-                GestureDescription.StrokeDescription stroke = new GestureDescription.StrokeDescription(swipePath, 0L, 110L);
+                GestureDescription.StrokeDescription stroke = new GestureDescription.StrokeDescription(swipePath, 0L, 120L);
                 dispatchGesture(new GestureDescription.Builder().addStroke(stroke).build(), null, null);
-                handler.postDelayed(this::tryUnlockKeyguard, 210L);
+                handler.postDelayed(this::tryUnlockKeyguard, 380L);
+                handler.postDelayed(this::tryUnlockKeyguard, 900L);
             }
         } catch (Exception ignored) {
         }
@@ -11979,7 +12168,7 @@ public class MainActivity extends BridgeActivity {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && tts != null) {
                         try {
                             tts.setAudioAttributes(new AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
                                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                                 .build());
                         } catch (Throwable ignored) {
