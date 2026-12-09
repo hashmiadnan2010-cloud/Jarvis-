@@ -316,6 +316,18 @@ fs.writeFileSync(
 );
 
 fs.writeFileSync(
+  path.join(drawableDir, 'jarvis_ic_search.xml'),
+  [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    '<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">',
+    '    <path android:strokeColor="#67E8F9" android:strokeWidth="2.1" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M11,4A7,7 0 1,1 4,11A7,7 0 0,1 11,4Z" />',
+    '    <path android:strokeColor="#67E8F9" android:strokeWidth="2.1" android:strokeLineCap="round" android:pathData="M20,20L16.2,16.2" />',
+    '</vector>',
+    '',
+  ].join('\n')
+);
+
+fs.writeFileSync(
   path.join(drawableDir, 'jarvis_ic_arc.xml'),
   [
     '<?xml version="1.0" encoding="utf-8"?>',
@@ -361,14 +373,14 @@ fs.writeFileSync(
     '    android:background="@drawable/jarvis_widget_bg"',
     '    android:gravity="center_vertical"',
     '    android:orientation="horizontal"',
-    '    android:paddingStart="12dp"',
+    '    android:paddingStart="14dp"',
     '    android:paddingEnd="10dp">',
     '    <ImageView',
     '        android:id="@+id/jarvis_widget_brand_icon"',
-    '        android:layout_width="28dp"',
-    '        android:layout_height="28dp"',
-    '        android:contentDescription="J.A.R.V.I.S."',
-    '        android:src="@drawable/jarvis_ic_arc" />',
+    '        android:layout_width="24dp"',
+    '        android:layout_height="24dp"',
+    '        android:contentDescription="Search"',
+    '        android:src="@drawable/jarvis_ic_search" />',
     '    <TextView',
     '        android:id="@+id/jarvis_widget_prompt"',
     '        android:layout_width="0dp"',
@@ -377,17 +389,17 @@ fs.writeFileSync(
     '        android:layout_weight="1"',
     '        android:ellipsize="end"',
     '        android:maxLines="1"',
-    '        android:text="Ask J.A.R.V.I.S..."',
-    '        android:textColor="#CFFAFE"',
-    '        android:textSize="14sp"',
-    '        android:textStyle="bold" />',
+    '        android:text="Search..."',
+    '        android:textColor="#E2E8F0"',
+    '        android:textSize="15sp"',
+    '        android:textStyle="normal" />',
     '    <ImageButton',
     '        android:id="@+id/jarvis_widget_mic_btn"',
     '        android:layout_width="40dp"',
     '        android:layout_height="40dp"',
     '        android:layout_marginEnd="6dp"',
     '        android:background="@drawable/jarvis_widget_chip_bg"',
-    '        android:contentDescription="Voice Assistant"',
+    '        android:contentDescription="Voice Search"',
     '        android:padding="9dp"',
     '        android:scaleType="fitCenter"',
     '        android:src="@drawable/jarvis_ic_mic" />',
@@ -396,7 +408,7 @@ fs.writeFileSync(
     '        android:layout_width="40dp"',
     '        android:layout_height="40dp"',
     '        android:background="@drawable/jarvis_widget_chip_bg"',
-    '        android:contentDescription="Camera Lens"',
+    '        android:contentDescription="J.A.R.V.I.S. Lens"',
     '        android:padding="9dp"',
     '        android:scaleType="fitCenter"',
     '        android:src="@drawable/jarvis_ic_lens" />',
@@ -2965,10 +2977,14 @@ public class JarvisCommandHelper {
     }
 
     public static boolean runAfterUnlockOrNow(Context ctx, Runnable task) {
-        return runAfterUnlockOrNow(ctx, task, false);
+        return runAfterUnlockOrNow(ctx, task, false, false);
     }
 
     public static boolean runAfterUnlockOrNow(Context ctx, Runnable task, boolean skipVoiceAuthForAutomation) {
+        return runAfterUnlockOrNow(ctx, task, skipVoiceAuthForAutomation, false);
+    }
+
+    public static boolean runAfterUnlockOrNow(Context ctx, Runnable task, boolean skipVoiceAuthForAutomation, boolean activateTouchShield) {
         if (ctx == null || task == null) return false;
         try {
             wakeScreenBriefly(ctx, 10000L);
@@ -2994,7 +3010,6 @@ public class JarvisCommandHelper {
                     return true;
                 }
                 if (skipVoiceAuthForAutomation) {
-                    // Phone has secure lock without saved PIN: wake & queue task for immediate dispatch when unlocked, and still stage intent
                     JarvisBackgroundService.setDeferredPostUnlockTask(task);
                     if (a11yReady) {
                         JarvisAccessibilityService.armPhoneUnlockAndRun("", task, 90000L);
@@ -3003,6 +3018,10 @@ public class JarvisCommandHelper {
                     task.run();
                     return true;
                 }
+            }
+            if (activateTouchShield) {
+                JarvisFloatingOrb.showSecureTouchShield(ctx, "Sending busy message — Screen touch locked");
+                JarvisAccessibilityService.armHardSecurityRelockTimeout(11500L);
             }
         } catch (Exception ignored) {
         }
@@ -3643,9 +3662,17 @@ public class JarvisCommandHelper {
                 : isPackageInstalled(ctx, "com.whatsapp.w4b") ? "com.whatsapp.w4b" : null;
             final String a11yTargetName = !safeContact.isEmpty() ? safeContact : clean;
 
+            if (autoRelockAfterSend && a11yReady) {
+                JarvisAccessibilityService.armWhatsAppAutoSend(safeMsg, a11yTargetName, 90000L, true);
+                JarvisAccessibilityService.armHardSecurityRelockTimeout(14000L);
+            }
             runAfterUnlockOrNow(ctx, () -> {
                 if (a11yReady) {
                     JarvisAccessibilityService.armWhatsAppAutoSend(safeMsg, a11yTargetName, isAutomatedCallFollowUp ? 90000L : 28000L, autoRelockAfterSend);
+                    if (autoRelockAfterSend) {
+                        JarvisFloatingOrb.showSecureTouchShield(ctx, "Sending busy message — Screen touch locked");
+                        JarvisAccessibilityService.armHardSecurityRelockTimeout(11500L);
+                    }
                 }
                 if (isOnlineNow && !clean.isEmpty()) {
                     String url = "https://wa.me/" + clean + "?text=" + Uri.encode(safeMsg);
@@ -3668,7 +3695,7 @@ public class JarvisCommandHelper {
                     Intent webIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/?text=" + Uri.encode(safeMsg)));
                     launchIntentSafely(ctx, webIntent);
                 }
-            }, isAutomatedCallFollowUp);
+            }, isAutomatedCallFollowUp, autoRelockAfterSend);
             return a11yReady ? "sent_auto" : "opened_needs_accessibility";
         } catch (Exception e) {
             return "error:" + e.getMessage();
@@ -4729,14 +4756,14 @@ public class JarvisBackgroundService extends Service {
             }
             activeCallWaDispatched = true;
             wasBusyCallInProgress = false;
-            final boolean shouldRelockAfterWa = wasLockedBeforeBusyCall;
             wasLockedBeforeBusyCall = false;
+            final boolean shouldRelockAfterWa = true;
             waSentForCallKey = key;
             waSentForCallAtMs = now;
             final String targetNum = num;
             final String targetName = name;
             final String waBody = JarvisCommandHelper.getBusyCallWhatsAppMessage(this);
-            mainHandler.postDelayed(() -> JarvisCommandHelper.sendWhatsAppDirect(JarvisBackgroundService.this, targetNum, waBody, targetName, true, shouldRelockAfterWa), 350L);
+            mainHandler.postDelayed(() -> JarvisCommandHelper.sendWhatsAppDirect(JarvisBackgroundService.this, targetNum, waBody, targetName, true, shouldRelockAfterWa), 320L);
         } catch (Throwable ignored) {
         }
     }
@@ -4774,6 +4801,7 @@ public class JarvisBackgroundService extends Service {
             } catch (Throwable ignored) {
             }
         }
+        final boolean waAutoEnabled = JarvisCommandHelper.isAutoWhatsAppAfterBusyCall(JarvisBackgroundService.this);
         if (isPhoneCallActive && JarvisCommandHelper.isAutoHangupAfterBusyCall(JarvisBackgroundService.this)) {
             mainHandler.postDelayed(() -> {
                 if (isPhoneCallActive) {
@@ -4781,12 +4809,24 @@ public class JarvisBackgroundService extends Service {
                 }
                 mainHandler.postDelayed(() -> {
                     JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, false);
-                    maybeDispatchBusyCallWhatsApp();
-                }, 420L);
-            }, 380L);
+                    if (waAutoEnabled) {
+                        maybeDispatchBusyCallWhatsApp();
+                    } else if (wasLockedBeforeBusyCall) {
+                        wasLockedBeforeBusyCall = false;
+                        JarvisAccessibilityService.lockPhoneScreenNow();
+                    }
+                }, 400L);
+            }, 240L);
         } else {
             JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, false);
-            mainHandler.postDelayed(() -> maybeDispatchBusyCallWhatsApp(), 380L);
+            mainHandler.postDelayed(() -> {
+                if (waAutoEnabled) {
+                    maybeDispatchBusyCallWhatsApp();
+                } else if (wasLockedBeforeBusyCall) {
+                    wasLockedBeforeBusyCall = false;
+                    JarvisAccessibilityService.lockPhoneScreenNow();
+                }
+            }, 340L);
         }
     }
 
@@ -4816,18 +4856,18 @@ public class JarvisBackgroundService extends Service {
                 completeCallAnnouncementCycle();
             }
         };
-        mainHandler.postDelayed(busyCallHardHangupRunnable, 16000L);
+        mainHandler.postDelayed(busyCallHardHangupRunnable, 15000L);
         mainHandler.postDelayed(() -> {
             if (isPhoneCallActive && isCallAnnouncementSpeaking) {
                 JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, true);
             }
-        }, 320L);
+        }, 250L);
         mainHandler.postDelayed(() -> {
             if (isPhoneCallActive && isCallAnnouncementSpeaking) {
                 JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, true);
             }
-        }, 780L);
-        speakInBackground(activeCallBusyScript, 0.96f, false);
+        }, 680L);
+        speakInBackground(activeCallBusyScript, 0.90f, false);
     }
 
     private void registerPhoneStateReceiver() {
@@ -4864,7 +4904,12 @@ public class JarvisBackgroundService extends Service {
                         }
                         JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, false);
                         if (hadBusy && !activeCallWaDispatched) {
-                            mainHandler.postDelayed(() -> maybeDispatchBusyCallWhatsApp(), 350L);
+                            if (JarvisCommandHelper.isAutoWhatsAppAfterBusyCall(JarvisBackgroundService.this)) {
+                                mainHandler.postDelayed(() -> maybeDispatchBusyCallWhatsApp(), 320L);
+                            } else if (wasLockedBeforeBusyCall) {
+                                wasLockedBeforeBusyCall = false;
+                                mainHandler.postDelayed(JarvisAccessibilityService::lockPhoneScreenNow, 380L);
+                            }
                         }
                         mainHandler.postDelayed(() -> {
                             syncListeningPipeline();
@@ -4889,8 +4934,13 @@ public class JarvisBackgroundService extends Service {
                                 if (isPhoneCallActive) {
                                     JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, true);
                                 }
-                            }, 450L);
-                            mainHandler.postDelayed(() -> dispatchCallerAnnouncement(msgToSpeak), 1050L);
+                            }, 380L);
+                            mainHandler.postDelayed(() -> {
+                                if (isPhoneCallActive) {
+                                    JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, true);
+                                }
+                            }, 760L);
+                            mainHandler.postDelayed(() -> dispatchCallerAnnouncement(msgToSpeak), 1150L);
                         }
                         return;
                     }
@@ -8546,6 +8596,7 @@ import android.text.TextPaint;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.animation.LinearInterpolator;
@@ -8556,6 +8607,9 @@ public class JarvisFloatingOrb {
     private static OrbCanvasView orbView = null;
     private static ValueAnimator spinAnimator = null;
     private static Runnable pendingHideRunnable = null;
+    private static WindowManager shieldWm = null;
+    private static SecureShieldView shieldView = null;
+    private static WindowManager.LayoutParams shieldLp = null;
 
     private static int dp(Context ctx, int val) {
         return Math.round(TypedValue.applyDimension(
@@ -8565,6 +8619,178 @@ public class JarvisFloatingOrb {
 
     public static boolean isShown() {
         return orbView != null;
+    }
+
+    public static boolean isSecureTouchShieldActive() {
+        return shieldView != null;
+    }
+
+    public static void showSecureTouchShield(Context ctx, String statusMsg) {
+        if (ctx == null) return;
+        final Context appCtx = ctx.getApplicationContext();
+        mainHandler.post(() -> {
+            if (shieldView != null) {
+                shieldView.setShieldMessage(statusMsg);
+                setSecureTouchShieldTouchableInternal(true);
+                return;
+            }
+            attachSecureShieldInternal(appCtx, statusMsg);
+        });
+    }
+
+    public static void setSecureTouchShieldTouchable(boolean blockTouches) {
+        mainHandler.post(() -> setSecureTouchShieldTouchableInternal(blockTouches));
+    }
+
+    private static void setSecureTouchShieldTouchableInternal(boolean blockTouches) {
+        if (shieldWm == null || shieldView == null || shieldLp == null) return;
+        try {
+            if (blockTouches) {
+                shieldLp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            } else {
+                shieldLp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            }
+            shieldWm.updateViewLayout(shieldView, shieldLp);
+        } catch (Exception ignored) {
+        }
+    }
+
+    public static void hideSecureTouchShield() {
+        mainHandler.post(JarvisFloatingOrb::removeSecureShieldInternal);
+    }
+
+    private static void attachSecureShieldInternal(Context ctx, String statusMsg) {
+        try {
+            SecureShieldView view = new SecureShieldView(ctx);
+            view.setShieldMessage(statusMsg);
+            int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+
+            boolean canSystemOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(ctx);
+            boolean attached = false;
+            if (canSystemOverlay) {
+                WindowManager wm = (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
+                int windowType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                    : WindowManager.LayoutParams.TYPE_PHONE;
+                if (wm != null) {
+                    WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                        windowType,
+                        flags,
+                        PixelFormat.TRANSLUCENT
+                    );
+                    try {
+                        wm.addView(view, lp);
+                        shieldWm = wm;
+                        shieldView = view;
+                        shieldLp = lp;
+                        attached = true;
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+            if (!attached && JarvisAccessibilityService.instance != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+                WindowManager wmA11y = (WindowManager) JarvisAccessibilityService.instance.getSystemService(Context.WINDOW_SERVICE);
+                if (wmA11y != null) {
+                    WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                        flags,
+                        PixelFormat.TRANSLUCENT
+                    );
+                    try {
+                        wmA11y.addView(view, lp);
+                        shieldWm = wmA11y;
+                        shieldView = view;
+                        shieldLp = lp;
+                        attached = true;
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            removeSecureShieldInternal();
+        }
+    }
+
+    private static void removeSecureShieldInternal() {
+        if (shieldWm != null && shieldView != null) {
+            try {
+                shieldWm.removeViewImmediate(shieldView);
+            } catch (Exception ignored) {
+            }
+        }
+        shieldWm = null;
+        shieldView = null;
+        shieldLp = null;
+    }
+
+    private static class SecureShieldView extends View {
+        private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint badgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint titlePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint subPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF cardRect = new RectF();
+        private String msg = "Sending busy message — Touch Locked";
+
+        SecureShieldView(Context ctx) {
+            super(ctx);
+            bgPaint.setStyle(Paint.Style.FILL);
+            bgPaint.setColor(Color.parseColor("#F2030712"));
+            badgePaint.setStyle(Paint.Style.FILL);
+            badgePaint.setColor(Color.parseColor("#FA071324"));
+            borderPaint.setStyle(Paint.Style.STROKE);
+            borderPaint.setStrokeWidth(dp(ctx, 1));
+            borderPaint.setColor(Color.parseColor("#8022D3EE"));
+            titlePaint.setColor(Color.parseColor("#67E8F9"));
+            titlePaint.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 15, ctx.getResources().getDisplayMetrics()));
+            titlePaint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+            titlePaint.setTextAlign(Paint.Align.CENTER);
+            subPaint.setColor(Color.parseColor("#CBD5E1"));
+            subPaint.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 13, ctx.getResources().getDisplayMetrics()));
+            subPaint.setTextAlign(Paint.Align.CENTER);
+        }
+
+        void setShieldMessage(String s) {
+            if (s != null && !s.trim().isEmpty()) {
+                this.msg = s.trim();
+                postInvalidate();
+            }
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            // Absorb ALL physical human screen touches while automated busy-call WhatsApp dispatch executes
+            return true;
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float w = getWidth();
+            float h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            Context ctx = getContext();
+            canvas.drawRect(0f, 0f, w, h, bgPaint);
+            float cardW = Math.min(w - dp(ctx, 36), dp(ctx, 330));
+            float cardH = dp(ctx, 118);
+            float cx = w * 0.5f;
+            float cy = h * 0.5f;
+            cardRect.set(cx - cardW * 0.5f, cy - cardH * 0.5f, cx + cardW * 0.5f, cy + cardH * 0.5f);
+            float rad = dp(ctx, 20);
+            canvas.drawRoundRect(cardRect, rad, rad, badgePaint);
+            canvas.drawRoundRect(cardRect, rad, rad, borderPaint);
+            canvas.drawText("J.A.R.V.I.S. SECURE SHIELD", cx, cy - dp(ctx, 14), titlePaint);
+            canvas.drawText(msg, cx, cy + dp(ctx, 12), subPaint);
+            canvas.drawText("Screen will auto-lock immediately.", cx, cy + dp(ctx, 34), subPaint);
+        }
     }
 
     public static boolean canAttachOverlay(Context ctx) {
@@ -9076,7 +9302,9 @@ public class JarvisAccessibilityService extends AccessibilityService {
 
     private static volatile boolean whatsappSendDispatched = false;
     private static volatile boolean pendingRelockAfterWhatsAppSend = false;
+    private static volatile long secureDispatchArmedAtMs = 0L;
     private static volatile int spotifyStage = 0;
+    private static final Runnable hardSecurityRelockRunnable = JarvisAccessibilityService::forceAbortAndRelockPhone;
 
     private static volatile boolean pendingAnswerCall = false;
     private static volatile boolean pendingEndCall = false;
@@ -9097,7 +9325,42 @@ public class JarvisAccessibilityService extends AccessibilityService {
     private static volatile long pendingCameraDeadlineMs = 0L;
     private static volatile long lastCameraActionMs = 0L;
 
+    public static void armHardSecurityRelockTimeout(long delayMs) {
+        JarvisAccessibilityService svc = instance;
+        if (svc == null) return;
+        svc.handler.removeCallbacks(hardSecurityRelockRunnable);
+        svc.handler.postDelayed(hardSecurityRelockRunnable, Math.max(3000L, Math.min(25000L, delayMs)));
+    }
+
+    public static void forceAbortAndRelockPhone() {
+        JarvisAccessibilityService svc = instance;
+        boolean needRelock = pendingRelockAfterWhatsAppSend || JarvisFloatingOrb.isSecureTouchShieldActive();
+        pendingWhatsAppSend = false;
+        whatsappSendDispatched = true;
+        pendingRelockAfterWhatsAppSend = false;
+        pendingMessageText = "";
+        pendingContactName = "";
+        hasPickedWhatsAppShare = false;
+        pendingPhoneUnlock = false;
+        pendingUnlockPin = "";
+        pendingPostUnlockTask = null;
+        JarvisFloatingOrb.hideSecureTouchShield();
+        JarvisFloatingOrb.hideNow();
+        if (svc != null) {
+            svc.handler.removeCallbacks(hardSecurityRelockRunnable);
+            if (needRelock) {
+                try {
+                    svc.performGlobalAction(GLOBAL_ACTION_HOME);
+                } catch (Exception ignored) {
+                }
+                svc.handler.postDelayed(JarvisAccessibilityService::lockPhoneScreenNow, 200L);
+                lockPhoneScreenNow();
+            }
+        }
+    }
+
     public static void cancelPendingActions() {
+        boolean wasSecurePending = pendingRelockAfterWhatsAppSend;
         pendingWhatsAppSend = false;
         whatsappSendDispatched = true;
         pendingRelockAfterWhatsAppSend = false;
@@ -9122,6 +9385,14 @@ public class JarvisAccessibilityService extends AccessibilityService {
         pendingCameraCapture = false;
         pendingDownloadQuery = "";
         downloadTapsCount = 0;
+        JarvisFloatingOrb.hideSecureTouchShield();
+        JarvisAccessibilityService svc = instance;
+        if (svc != null) {
+            svc.handler.removeCallbacks(hardSecurityRelockRunnable);
+            if (wasSecurePending) {
+                svc.handler.postDelayed(JarvisAccessibilityService::lockPhoneScreenNow, 150L);
+            }
+        }
     }
 
     public static boolean launchActivityFromService(Intent intent) {
@@ -9155,6 +9426,9 @@ public class JarvisAccessibilityService extends AccessibilityService {
         hasPickedWhatsAppShare = false;
         whatsappSendDispatched = false;
         pendingRelockAfterWhatsAppSend = autoRelockAfterSend;
+        if (autoRelockAfterSend) {
+            secureDispatchArmedAtMs = System.currentTimeMillis();
+        }
         lastSendClickMs = 0L;
         lastTextInjectMs = 0L;
         lastClickMs = 0L;
@@ -9447,6 +9721,24 @@ public class JarvisAccessibilityService extends AccessibilityService {
                         }
                     }
                 } catch (Exception ignored) {
+                }
+            }
+            if (pendingRelockAfterWhatsAppSend && !pendingPhoneUnlock) {
+                boolean isAllowedDuringSecureDispatch =
+                    "com.whatsapp".equals(pkgLower)
+                    || "com.whatsapp.w4b".equals(pkgLower)
+                    || "com.android.systemui".equals(pkgLower)
+                    || "com.samsung.android.systemui".equals(pkgLower)
+                    || "android".equals(pkgLower)
+                    || getPackageName().equals(pkgLower)
+                    || pkgLower.contains("inputmethod")
+                    || pkgLower.contains("keyboard")
+                    || pkgLower.contains("honeyboard")
+                    || pkgLower.contains("gboard")
+                    || ((now - secureDispatchArmedAtMs) < 1600L && (pkgLower.contains("incallui") || pkgLower.contains("dialer") || pkgLower.contains("telecom")));
+                if (!isAllowedDuringSecureDispatch && evtType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                    forceAbortAndRelockPhone();
+                    return;
                 }
             }
         }
@@ -10181,8 +10473,13 @@ public class JarvisAccessibilityService extends AccessibilityService {
         Runnable task = pendingPostUnlockTask;
         pendingPostUnlockTask = null;
         JarvisBackgroundService.setDeferredPostUnlockTask(null);
+        if (pendingRelockAfterWhatsAppSend) {
+            secureDispatchArmedAtMs = System.currentTimeMillis();
+            JarvisFloatingOrb.showSecureTouchShield(this, "Sending busy message — Screen touch locked");
+            armHardSecurityRelockTimeout(10500L);
+        }
         if (task != null) {
-            handler.postDelayed(task, 260L);
+            handler.postDelayed(task, 240L);
         }
     }
 
@@ -10402,16 +10699,25 @@ public class JarvisAccessibilityService extends AccessibilityService {
                     hasPickedWhatsAppShare = false;
                     boolean clicked = sendBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK);
                     if (!clicked) {
-                        tapNodePhysically(sendBtn);
+                        if (JarvisFloatingOrb.isSecureTouchShieldActive()) {
+                            JarvisFloatingOrb.setSecureTouchShieldTouchable(false);
+                            tapNodePhysically(sendBtn);
+                            handler.postDelayed(() -> JarvisFloatingOrb.setSecureTouchShieldTouchable(true), 200L);
+                        } else {
+                            tapNodePhysically(sendBtn);
+                        }
                     }
                     if (relockAfterSend) {
+                        handler.removeCallbacks(hardSecurityRelockRunnable);
                         handler.postDelayed(() -> {
                             try {
+                                JarvisFloatingOrb.hideSecureTouchShield();
+                                JarvisFloatingOrb.hideNow();
                                 performGlobalAction(GLOBAL_ACTION_HOME);
-                                handler.postDelayed(JarvisAccessibilityService::lockPhoneScreenNow, 380L);
+                                handler.postDelayed(JarvisAccessibilityService::lockPhoneScreenNow, 280L);
                             } catch (Exception ignored) {
                             }
-                        }, 1500L);
+                        }, 1050L);
                     }
                 } else if (!currentText.isEmpty()) {
                     handler.postDelayed(() -> tryClickWhatsAppSend(pkg), 300L);
@@ -12701,6 +13007,12 @@ public class JarvisWidgetProvider extends AppWidgetProvider {
         for (int appWidgetId : appWidgetIds) {
             RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.jarvis_widget);
 
+            Intent searchIntent = new Intent(context, MainActivity.class);
+            searchIntent.setAction("com.jarvis.assistant.WIDGET_SEARCH");
+            searchIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            searchIntent.putExtra(MainActivity.EXTRA_LAUNCH_MODE, "search");
+            PendingIntent searchPending = PendingIntent.getActivity(context, 3100 + appWidgetId, searchIntent, flags);
+
             Intent voiceIntent = new Intent(context, MainActivity.class);
             voiceIntent.setAction("com.jarvis.assistant.WIDGET_VOICE");
             voiceIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
@@ -12713,8 +13025,9 @@ public class JarvisWidgetProvider extends AppWidgetProvider {
             lensIntent.putExtra(MainActivity.EXTRA_LAUNCH_MODE, "lens");
             PendingIntent lensPending = PendingIntent.getActivity(context, 5100 + appWidgetId, lensIntent, flags);
 
-            views.setOnClickPendingIntent(R.id.jarvis_widget_brand_icon, voicePending);
-            views.setOnClickPendingIntent(R.id.jarvis_widget_prompt, voicePending);
+            views.setOnClickPendingIntent(R.id.jarvis_widget_root, searchPending);
+            views.setOnClickPendingIntent(R.id.jarvis_widget_brand_icon, searchPending);
+            views.setOnClickPendingIntent(R.id.jarvis_widget_prompt, searchPending);
             views.setOnClickPendingIntent(R.id.jarvis_widget_mic_btn, voicePending);
             views.setOnClickPendingIntent(R.id.jarvis_widget_lens_btn, lensPending);
 

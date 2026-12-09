@@ -27,6 +27,7 @@ import {
 import { ArcReactorHUD, ProactiveHudTip } from './components/ArcReactorHUD';
 import { BossControlPanel } from './components/BossControlPanel';
 import { CameraLensModal } from './components/CameraLensModal';
+import { SearchModal } from './components/SearchModal';
 import { PCControlsPanel } from './components/PCControlsPanel';
 import { TerminalConsole } from './components/TerminalConsole';
 import { VoiceSettingsModal } from './components/VoiceSettingsModal';
@@ -517,6 +518,7 @@ export default function App() {
   const [isBridgeOpen, setIsBridgeOpen] = useState<boolean>(false);
   const [isDownloadOpen, setIsDownloadOpen] = useState<boolean>(false);
   const [isCameraLensOpen, setIsCameraLensOpen] = useState<boolean>(false);
+  const [isSearchPageOpen, setIsSearchPageOpen] = useState<boolean>(false);
 
   // Mini App Modals (Camera, Calculator)
   const [activeOverlayApp, setActiveOverlayApp] = useState<'camera' | 'calculator' | null>(null);
@@ -1908,10 +1910,16 @@ export default function App() {
     const handleWidgetLaunchMode = (modeRaw: string) => {
       const m = String(modeRaw || '').trim().toLowerCase();
       if (!m) return;
-      if (m === 'lens' || m === 'camera') {
+      if (m === 'search') {
         jarvisAudio.playTerminalTick();
+        setIsCameraLensOpen(false);
+        setIsSearchPageOpen(true);
+      } else if (m === 'lens' || m === 'camera') {
+        jarvisAudio.playTerminalTick();
+        setIsSearchPageOpen(false);
         setIsCameraLensOpen(true);
       } else if (m === 'voice') {
+        setIsSearchPageOpen(false);
         jarvisSpeech.startListening(true);
         jarvisSpeech.openCommandWindow(12000);
         setWakeWordDetected(true);
@@ -2355,6 +2363,20 @@ export default function App() {
             <span className="hidden sm:inline">{isListening ? 'LISTENING' : 'MIC MUTED'}</span>
           </button>
 
+          {/* Dedicated Google-style Multilingual Search Page Launcher (>=44px touch target) */}
+          <button
+            type="button"
+            onClick={() => {
+              jarvisAudio.playTerminalTick();
+              setIsSearchPageOpen(true);
+            }}
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border border-slate-700 bg-slate-900/90 hover:border-cyan-400 text-slate-200 hover:text-cyan-200 text-xs font-mono font-bold transition-all cursor-pointer"
+            title="Search in Any Language"
+          >
+            <Search className="w-4 h-4 text-cyan-300" />
+            <span className="hidden lg:inline">SEARCH</span>
+          </button>
+
           {/* Camera Lens Corner / Header Quick Launcher (>=44px touch target) */}
           <button
             type="button"
@@ -2745,6 +2767,19 @@ export default function App() {
             </button>
           </div>
 
+          {/* Corner Quick Blank Search Page Button */}
+          <button
+            type="button"
+            onClick={() => {
+              jarvisAudio.playTerminalTick();
+              setIsSearchPageOpen(true);
+            }}
+            className="min-w-[44px] min-h-[44px] p-3 rounded-xl border border-slate-700 bg-slate-900/90 hover:border-cyan-400 text-cyan-300 flex items-center justify-center transition-all cursor-pointer"
+            title="Open Clean Search Page (Any Language + Mic + Lens)"
+          >
+            <Search className="w-5 h-5" />
+          </button>
+
           {/* Corner Ergonomic Camera Lens Button */}
           <button
             type="button"
@@ -2785,6 +2820,19 @@ export default function App() {
           </button>
         </form>
       </footer>
+
+      {/* Dedicated Google-Style Multilingual Search Page */}
+      <SearchModal
+        isOpen={isSearchPageOpen}
+        onClose={() => setIsSearchPageOpen(false)}
+        onOpenLens={() => {
+          setIsSearchPageOpen(false);
+          setIsCameraLensOpen(true);
+        }}
+        onSpeakReply={(reply, overrideLangCode) => speakHindiVoice(reply, overrideLangCode)}
+        activeLanguage={voiceSettings.language || 'English'}
+        activeLanguageCode={voiceSettings.languageCode || 'en-US'}
+      />
 
       {/* J.A.R.V.I.S. Optical Camera Lens Modal */}
       <CameraLensModal
