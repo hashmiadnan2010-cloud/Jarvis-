@@ -1078,13 +1078,35 @@ export default function App() {
         );
 
         let data: any = null;
+        const isOfflineNow =
+          (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+          liveDeviceContext.networkConnected === false;
         const instantFact = resolveInstantKnowledgeAnswer(
           commandText,
           activeLangCode,
           liveDeviceContext.userName,
           latestOwnerProfile
         );
-        if (isHighConfidenceFastAction(commandText, localCandidate)) {
+        const needsOnlineGoogleOrDownload =
+          (localCandidate.intent === 'SEARCH_WEB' &&
+            (localCandidate.actionPayload?.appId === 'google' ||
+              localCandidate.actionPayload?.appId === 'playstore')) ||
+          localCandidate.intent === 'WEB_LINK_DOWNLOAD';
+
+        if (isOfflineNow && needsOnlineGoogleOrDownload) {
+          const offlineOnlineReply =
+            activeLang === 'Hindi'
+              ? 'सर, अभी नेट और वाई-फाई बंद है। गूगल सर्च या ऑनलाइन डाउनलोड के लिए कृपया मोबाइल डेटा या वाई-फाई चालू करें। बाकी ऑफलाइन फीचर्स (ऐप्स, कॉल, अलार्म, रूटीन, व्हाट्सएप और अनलॉक) चालू हैं।'
+              : 'Sir, Mobile Data and Wi-Fi are currently off. Please turn on internet for Google details or downloads; offline features (apps, calls, alarms, routines, WhatsApp queuing, and phone unlock) remain active.';
+          data = {
+            intent: 'GENERAL_CONVERSATION',
+            englishActionSummary: offlineOnlineReply,
+            hindiVoiceReply: offlineOnlineReply,
+            wakeWordDetected: wakeTriggered,
+            actionPayload: {},
+            quickFollowUps: ['Unlock my phone', 'Set alarm 7 AM', 'Open WhatsApp'],
+          };
+        } else if (isHighConfidenceFastAction(commandText, localCandidate)) {
           // Execute clear phone/device/clock/language/timer/camera actions instantaneously (0ms network wait)
           data = localCandidate;
         } else if (instantFact?.answer && localCandidate.intent !== 'SCREEN_ASSIST') {
@@ -1096,6 +1118,9 @@ export default function App() {
             actionPayload: {},
             quickFollowUps: ['What time is it?', 'Play song', 'Call Mom'],
           };
+        } else if (isOfflineNow) {
+          // Pure offline fast path: 0ms network wait for commands/routines/WhatsApp/calls/unlock
+          data = localCandidate;
         } else {
           // Give Gemini full room to respond with human-like Hinglish/English intelligence & screen reading
           const candidateBases = getJarvisApiBaseUrls();
@@ -1891,72 +1916,6 @@ export default function App() {
       jarvisSpeech.stopListening();
     };
   }, [voiceSettings.wakeWord, voiceSettings.language]);
-
-  // Web/non-native proactive screen-time coach & scheduled reminders ticker
-  useEffect(() => {
-    const speakCoachPrompt = () => {
-      const latestBg = getAndroidBackgroundStatus();
-      let customList: string[] = [];
-      try {
-        const parsed = JSON.parse(latestBg.customSuggestionsJson || '[]');
-        if (Array.isArray(parsed)) customList = parsed.map(String).filter(Boolean);
-      } catch {}
-      const pool = [latestBg.screenBreakMessage, ...customList].filter(Boolean);
-      const chosen = pool.length > 0 ? pool[Math.floor(Math.random() * pool.length)] : 'Sir, please take a short break and drink some water.';
-      jarvisAudio.playWakeWordDetected();
-      setHudStatus('Proactive Coach Alert');
-      setLatestEnglishAction(chosen);
-      setLatestHindiVoice(chosen);
-      speakHindiVoiceRef.current(chosen);
-    };
-
-    const handleCoachConfigRefresh = () => {
-      setBgStatus(getAndroidBackgroundStatus());
-    };
-    const handleWebCoachTest = () => {
-      speakCoachPrompt();
-    };
-    window.addEventListener('jarvis-coach-config-updated', handleCoachConfigRefresh);
-    window.addEventListener('jarvis-proactive-coach-test', handleWebCoachTest);
-
-    let lastWebCoachFiredMs = 0;
-    const intervalId = window.setInterval(() => {
-      if (isAndroidNativeApp()) return;
-      const now = Date.now();
-      const reminders = getNativeScheduledReminders();
-      for (const rem of reminders) {
-        if (rem.triggerAtMs <= now) {
-          const line = `Sir, yaad dila raha hoon: ${rem.text}`;
-          jarvisAudio.playTaskSuccess();
-          setHudStatus(`Reminder: ${rem.text}`);
-          setLatestEnglishAction(`Reminder triggered: ${rem.text}`);
-          setLatestHindiVoice(line);
-          speakHindiVoiceRef.current(line);
-          deleteNativeReminder(rem.id);
-          if (rem.daily) {
-            scheduleNativeReminder(rem.text, rem.triggerAtMs + 24 * 60 * 60 * 1000, true);
-          }
-          break;
-        }
-      }
-
-      const latestBg = getAndroidBackgroundStatus();
-      if (latestBg.proactiveCoachEnabled) {
-        const elapsedMin = Math.floor((now - sessionStartMsRef.current) / 60000);
-        const intervalMin = Math.max(1, latestBg.screenBreakMinutes || 25);
-        if (elapsedMin >= intervalMin && now - lastWebCoachFiredMs >= intervalMin * 60000) {
-          lastWebCoachFiredMs = now;
-          speakCoachPrompt();
-        }
-      }
-    }, 15000);
-
-    return () => {
-      window.clearInterval(intervalId);
-      window.removeEventListener('jarvis-coach-config-updated', handleCoachConfigRefresh);
-      window.removeEventListener('jarvis-proactive-coach-test', handleWebCoachTest);
-    };
-  }, []);
 
   // Web/non-native proactive screen-time coach & scheduled reminders ticker
   useEffect(() => {

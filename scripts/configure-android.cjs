@@ -1468,6 +1468,15 @@ public class JarvisKnowledgeEngine {
             if (!curated.isEmpty()) return curated;
         }
 
+        if (ctx != null && !JarvisCommandHelper.isNetworkAvailable(ctx)) {
+            if (hasScreen) {
+                return "";
+            }
+            return isHindi
+                ? "सर, अभी इंटरनेट और वाई-फाई बंद है। गूगल या ऑनलाइन जानकारी के लिए कृपया नेट चालू करें। ऐप्स, कॉल, अलार्म, रूटीन, व्हाट्सएप और अनलॉक ऑफलाइन चालू हैं।"
+                : "Sir, mobile data and Wi-Fi are currently off. Please turn on internet for Google details; apps, calls, alarms, routines, WhatsApp queuing, and unlock work offline.";
+        }
+
         // First ask our live Gemini / Human Companion backend so Hinglish, streaming/movie, and screen-translate/price questions get warm human replies
         String geminiReply = queryGeminiBackend(ctx, question, screenContext, langCode);
         if (geminiReply != null && !geminiReply.trim().isEmpty()) {
@@ -2118,6 +2127,10 @@ import android.database.Cursor;
 import android.hardware.camera2.CameraManager;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkInfo;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.BatteryManager;
@@ -2139,6 +2152,31 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class JarvisCommandHelper {
+    public static boolean isNetworkAvailable(Context ctx) {
+        if (ctx == null) return true;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Network net = cm.getActiveNetwork();
+                if (net == null) return false;
+                NetworkCapabilities caps = cm.getNetworkCapabilities(net);
+                if (caps == null) return false;
+                return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    || caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                    || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                    || caps.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH);
+            }
+            @SuppressWarnings("deprecation")
+            NetworkInfo ni = cm.getActiveNetworkInfo();
+            @SuppressWarnings("deprecation")
+            boolean connected = ni != null && ni.isConnected();
+            return connected;
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
     public static boolean launchIntentSafely(Context ctx, Intent intent) {
         if (ctx == null || intent == null) return false;
         intent.addFlags(
@@ -3347,16 +3385,18 @@ public class JarvisCommandHelper {
             }
 
             final String clean = rawNum;
+            final boolean isOnlineNow = isNetworkAvailable(ctx);
             final boolean a11yReady = JarvisAccessibilityService.isEnabled(ctx);
             final String waPkg = isPackageInstalled(ctx, "com.whatsapp")
                 ? "com.whatsapp"
                 : isPackageInstalled(ctx, "com.whatsapp.w4b") ? "com.whatsapp.w4b" : null;
+            final String a11yTargetName = !safeContact.isEmpty() ? safeContact : clean;
 
             runAfterUnlockOrNow(ctx, () -> {
                 if (a11yReady) {
-                    JarvisAccessibilityService.armWhatsAppAutoSend(safeMsg, safeContact);
+                    JarvisAccessibilityService.armWhatsAppAutoSend(safeMsg, a11yTargetName);
                 }
-                if (!clean.isEmpty()) {
+                if (isOnlineNow && !clean.isEmpty()) {
                     String url = "https://wa.me/" + clean + "?text=" + Uri.encode(safeMsg);
                     Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
                     if (waPkg != null) {
@@ -3364,6 +3404,7 @@ public class JarvisCommandHelper {
                     }
                     launchIntentSafely(ctx, intent);
                 } else if (waPkg != null) {
+                    // Offline or name-only path: use local WhatsApp Contact Picker / Chats list so Accessibility picks contact & queues message offline
                     Intent shareIntent = new Intent(Intent.ACTION_SEND);
                     shareIntent.setType("text/plain");
                     shareIntent.putExtra(Intent.EXTRA_TEXT, safeMsg);
@@ -3372,7 +3413,7 @@ public class JarvisCommandHelper {
                         Intent launchWa = ctx.getPackageManager().getLaunchIntentForPackage(waPkg);
                         launchIntentSafely(ctx, launchWa);
                     }
-                } else {
+                } else if (isOnlineNow) {
                     Intent webIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/?text=" + Uri.encode(safeMsg)));
                     launchIntentSafely(ctx, webIntent);
                 }
@@ -4020,6 +4061,7 @@ public class JarvisBackgroundService extends Service {
     private volatile boolean preferMicSourceInVad = false;
     private volatile long speechRecognizerFailFallbackUntilMs = 0L;
     private volatile boolean useSystemDefaultRecognizer = true;
+    private volatile boolean preferOfflineSpeech = false;
     private int bgSpeechFailStreak = 0;
     private Runnable mediaCheckDebounceRunnable = null;
     private volatile long lastMediaActiveMs = 0L;
@@ -6240,6 +6282,21 @@ public class JarvisBackgroundService extends Service {
     }
 
     private SpeechRecognizer createBestSpeechRecognizer() {
+        boolean wantsOffline = preferOfflineSpeech || !JarvisCommandHelper.isNetworkAvailable(this);
+        if (wantsOffline && Build.VERSION.SDK_INT >= 31) {
+            try {
+                java.lang.reflect.Method availMethod = SpeechRecognizer.class.getMethod("isOnDeviceRecognitionAvailable", Context.class);
+                Object avail = availMethod.invoke(null, this);
+                if (Boolean.TRUE.equals(avail)) {
+                    java.lang.reflect.Method createMethod = SpeechRecognizer.class.getMethod("createOnDeviceSpeechRecognizer", Context.class);
+                    Object onDevice = createMethod.invoke(null, this);
+                    if (onDevice instanceof SpeechRecognizer) {
+                        return (SpeechRecognizer) onDevice;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
         if (useSystemDefaultRecognizer) {
             return SpeechRecognizer.createSpeechRecognizer(this);
         }
@@ -6284,6 +6341,11 @@ public class JarvisBackgroundService extends Service {
         recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1750L);
         recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1250L);
         recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 6500L);
+        if (preferOfflineSpeech || !JarvisCommandHelper.isNetworkAvailable(this)) {
+            recognizerIntent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
+        } else {
+            recognizerIntent.removeExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE);
+        }
 
         speechRecognizer.setRecognitionListener(new RecognitionListener() {
             @Override
@@ -6292,6 +6354,9 @@ public class JarvisBackgroundService extends Service {
                 recognizerActive = true;
                 consecutiveErrors = 0;
                 bgSpeechFailStreak = 0;
+                if (JarvisCommandHelper.isNetworkAvailable(JarvisBackgroundService.this)) {
+                    preferOfflineSpeech = false;
+                }
                 lastPartialTranscript = "";
                 if (restoreBeepVolRunnable != null) {
                     mainHandler.removeCallbacks(restoreBeepVolRunnable);
@@ -6371,16 +6436,26 @@ public class JarvisBackgroundService extends Service {
                     boolean isTimeoutOrNoMatch =
                         error == SpeechRecognizer.ERROR_NO_MATCH ||
                         error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT;
+                    boolean isNetworkSpeechErr =
+                        error == SpeechRecognizer.ERROR_NETWORK ||
+                        error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ||
+                        error == SpeechRecognizer.ERROR_SERVER;
+                    if (isNetworkSpeechErr) {
+                        preferOfflineSpeech = true;
+                    }
                     boolean needsReset =
+                        isNetworkSpeechErr ||
                         error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
                         error == SpeechRecognizer.ERROR_CLIENT ||
                         error == SpeechRecognizer.ERROR_AUDIO ||
                         error == 12 ||
                         error == 11;
                     if (needsReset) {
-                        useSystemDefaultRecognizer = !useSystemDefaultRecognizer;
+                        if (!isNetworkSpeechErr) {
+                            useSystemDefaultRecognizer = !useSystemDefaultRecognizer;
+                        }
                         resetRecognizerInstance();
-                        if (!isActivityVisible) {
+                        if (!isActivityVisible && !isNetworkSpeechErr) {
                             bgSpeechFailStreak++;
                             if (bgSpeechFailStreak >= 3) {
                                 speechRecognizerFailFallbackUntilMs = System.currentTimeMillis() + 6000L;
@@ -7038,8 +7113,10 @@ public class JarvisBackgroundService extends Service {
             }
             return;
         }
-        if (lower.matches(".*\\\\b(?:unlock\\\\s+(?:the\\\\s+)?(?:phone|screen|device|mobile)?|open\\\\s+(?:the\\\\s+)?(?:phone\\\\s+)?lock|lock\\\\s+khol(?:o|do|\\\\s+do)?|phone\\\\s+khol(?:o|do|\\\\s+do)?)\\\\b.*")
-            || cmd.contains("लॉक खोल") || cmd.contains("फोन खोल") || cmd.contains("अनलॉक")) {
+        boolean isUnlockPhoneCmd = !lower.matches(".*\\\\b(setting|settings|what|why|how\\\\s+to)\\\\b.*")
+            && (lower.matches(".*\\\\b(?:unlock(?:\\\\s+(?:the|my|this))?(?:\\\\s+(?:phone|screen|device|mobile))?(?:\\\\s+lock)?|phone\\\\s+unlock(?:\\\\s+karo|\\\\s+kar\\\\s*do)?|open\\\\s+(?:(?:the|my)\\\\s+)?(?:phone\\\\s+)?lock|lock\\\\s+khol(?:o|do|\\\\s+do)?|phone\\\\s+(?:ka\\\\s+lock\\\\s+)?khol(?:o|do|\\\\s+do)?)\\\\b.*")
+                || cmd.contains("लॉक खोल") || cmd.contains("फोन खोल") || cmd.contains("अनलॉक"));
+        if (isUnlockPhoneCmd) {
             bgCommandWindowUntil = 0L;
             String quickRes = JarvisCommandHelper.unlockPhoneScreen(this);
             if ("no_pin_set".equals(quickRes)) {
@@ -7446,6 +7523,15 @@ public class JarvisBackgroundService extends Service {
             String query = JarvisCommandHelper.extractSearchQuery(cmd);
             if (!query.isEmpty()) {
                 bgCommandWindowUntil = 0L;
+                if ("google".equals(appTarget) && !JarvisCommandHelper.isNetworkAvailable(this)) {
+                    speakInBackground(
+                        isHindi
+                            ? "सर, गूगल सर्च के लिए इंटरनेट या वाई-फाई चालू करें। ऐप्स, कॉल, अलार्म, रूटीन, व्हाट्सएप और अनलॉक ऑफलाइन काम करते हैं।"
+                            : "Sir, please turn on mobile data or Wi-Fi for Google search. Apps, calls, alarms, routines, WhatsApp, and unlock work offline.",
+                        1.06f
+                    );
+                    return;
+                }
                 String fbUrl = "youtube".equals(appTarget)
                     ? "https://www.youtube.com/results?search_query=" + Uri.encode(query)
                     : "instagram".equals(appTarget)
@@ -7743,6 +7829,15 @@ public class JarvisBackgroundService extends Service {
             || cmd.contains("डाउनलोड") || cmd.contains("इंस्टॉल") || cmd.contains("सब्सक्रिप्शन") || cmd.contains("मूवी बॉक्स") || cmd.contains("प्ले स्टोर");
         if (wantsDownloadOrLink && !lower.contains("whatsapp")) {
             bgCommandWindowUntil = 0L;
+            if (!JarvisCommandHelper.isNetworkAvailable(this)) {
+                speakInBackground(
+                    isHindi
+                        ? "सर, डाउनलोड और प्ले स्टोर के लिए कृपया इंटरनेट या वाई-फाई चालू करें।"
+                        : "Sir, please turn on internet or Wi-Fi for Play Store and downloads.",
+                    1.06f
+                );
+                return;
+            }
             String dlQuery = cmd.replaceAll("(?i)\\\\b(?:hey|jarvis|ok|okay|please|find|give\\\\s+me|send\\\\s+me|karo|kar\\\\s*do|kar\\\\s*lena|chupchap|se)\\\\b", " ").replaceAll("\\\\s+", " ").trim();
             JarvisCommandHelper.openDownloadFlow(this, dlQuery, "", true);
             speakInBackground(
@@ -7770,10 +7865,16 @@ public class JarvisBackgroundService extends Service {
             String answer = JarvisKnowledgeEngine.answerQuestion(this, cmd, recognitionLang, screenTxt);
             if (cmdGen != activeCommandGeneration) return;
             if (answer == null || answer.trim().isEmpty()) {
-                JarvisCommandHelper.searchInApp(this, "google", cmd, "https://www.google.com/search?q=" + Uri.encode(cmd));
-                answer = isHindi
-                    ? "मैं आपके लिए इसका जवाब गूगल पर खोल रहा हूँ यार।"
-                    : "Let me pull that up on Google for you right away!";
+                if (!JarvisCommandHelper.isNetworkAvailable(this)) {
+                    answer = isHindi
+                        ? "सर, गूगल सर्च के लिए कृपया इंटरनेट या वाई-फाई चालू करें। ऐप्स, कॉल, अलार्म, रूटीन, व्हाट्सएप और अनलॉक ऑफलाइन चालू हैं।"
+                        : "Sir, please turn on mobile data or Wi-Fi for Google details. Apps, calls, alarms, routines, WhatsApp queuing, and unlock work offline.";
+                } else {
+                    JarvisCommandHelper.searchInApp(this, "google", cmd, "https://www.google.com/search?q=" + Uri.encode(cmd));
+                    answer = isHindi
+                        ? "मैं आपके लिए इसका जवाब गूगल पर खोल रहा हूँ यार।"
+                        : "Let me pull that up on Google for you right away!";
+                }
             }
             reopenFollowUpAfterTts = true;
             speakInBackground(answer, 1.02f);
@@ -7847,6 +7948,11 @@ public class JarvisBackgroundService extends Service {
                 String recLocale = resolveRecognizerLocale();
                 recognizerIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, recLocale);
                 recognizerIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, recLocale);
+                if (preferOfflineSpeech || !JarvisCommandHelper.isNetworkAvailable(this)) {
+                    recognizerIntent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
+                } else {
+                    recognizerIntent.removeExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE);
+                }
                 boolean inActiveCmd = isActivityVisible || System.currentTimeMillis() < bgCommandWindowUntil;
                 recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, inActiveCmd ? 3200L : 2000L);
                 recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, inActiveCmd ? 2400L : 1400L);
