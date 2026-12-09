@@ -24,6 +24,7 @@ interface JarvisAndroidInterface {
   getBackgroundStatus?: () => string;
   requestOverlayPermission?: () => boolean;
   requestBatteryOptimization?: () => boolean;
+  openAppBatteryUnrestrictedSettings?: () => boolean;
   requestAccessibilityPermission?: () => boolean;
   requestDndPermission?: () => boolean;
   requestWriteSettingsPermission?: () => boolean;
@@ -286,6 +287,8 @@ export interface AndroidBackgroundStatus {
   isNativeAndroid: boolean;
   canDrawOverlays: boolean;
   ignoringBatteryOptimizations: boolean;
+  isBackgroundRestricted?: boolean;
+  batteryWhitelistGranted?: boolean;
   hasMicPermission: boolean;
   alwaysOnServiceRunning: boolean;
   accessibilityEnabled: boolean;
@@ -396,6 +399,8 @@ export function getAndroidBackgroundStatus(): AndroidBackgroundStatus {
       isNativeAndroid: true,
       canDrawOverlays: Boolean(parsed.canDrawOverlays),
       ignoringBatteryOptimizations: Boolean(parsed.ignoringBatteryOptimizations),
+      isBackgroundRestricted: Boolean(parsed.isBackgroundRestricted),
+      batteryWhitelistGranted: parsed.batteryWhitelistGranted !== undefined ? Boolean(parsed.batteryWhitelistGranted) : Boolean(parsed.ignoringBatteryOptimizations),
       hasMicPermission: Boolean(parsed.hasMicPermission),
       alwaysOnServiceRunning: Boolean(parsed.alwaysOnServiceRunning),
       accessibilityEnabled: Boolean(parsed.accessibilityEnabled),
@@ -463,6 +468,18 @@ export function requestUnrestrictedBatteryPermission(): boolean {
   if (typeof window === 'undefined' || !window.JarvisAndroid?.requestBatteryOptimization) return false;
   try {
     return window.JarvisAndroid.requestBatteryOptimization();
+  } catch {
+    return false;
+  }
+}
+
+export function openAppBatteryUnrestrictedSettings(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (window.JarvisAndroid?.openAppBatteryUnrestrictedSettings) {
+      return window.JarvisAndroid.openAppBatteryUnrestrictedSettings();
+    }
+    return Boolean(window.JarvisAndroid?.requestBatteryOptimization?.());
   } catch {
     return false;
   }

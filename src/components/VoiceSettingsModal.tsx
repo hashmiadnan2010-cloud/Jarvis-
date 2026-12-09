@@ -10,6 +10,7 @@ import {
   getAndroidBackgroundStatus,
   getStoredOwnerProfile,
   openAndroidDefaultAssistantSettings,
+  openAppBatteryUnrestrictedSettings,
   requestAccessibilityAutoSendPermission,
   requestCoreRuntimePermissions,
   requestDndAccessPermission,
@@ -21,7 +22,9 @@ import {
   saveStoredOwnerProfile,
   setAutoHangupBusyCall,
   setAutoReadNotifications,
+  setAutoWhatsAppBusyCall,
   setBusyCallAutoMode,
+  setBusyCallWhatsAppMessage,
   setOwnerCommandShieldEnabled,
   setOwnerVoiceLockEnabled,
 } from '../utils/androidBridge';
@@ -73,6 +76,8 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
   const [lockPinInput, setLockPinInput] = useState('');
   const [pinSavedMsg, setPinSavedMsg] = useState('');
   const [busyReasonInput, setBusyReasonInput] = useState('Hello, boss is busy right now. Boss is outside the home.');
+  const [busyWaMsgInput, setBusyWaMsgInput] = useState('Boss abhi busy hain, 5 minute ke baad phone lagao.');
+  const [callSectionMsg, setCallSectionMsg] = useState('');
   const [ownerProfile, setOwnerProfile] = useState<OwnerProfile>(() => getStoredOwnerProfile());
   const [vaultSavedMsg, setVaultSavedMsg] = useState('');
   const [photoLabelInput, setPhotoLabelInput] = useState('');
@@ -98,6 +103,8 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
       const nextStatus = getAndroidBackgroundStatus();
       setBgStatus(nextStatus);
       setBusyReasonInput(nextStatus.busyCallReason || 'Hello, boss is busy right now. Boss is outside the home.');
+      setBusyWaMsgInput(nextStatus.busyCallWhatsAppMessage || 'Boss abhi busy hain, 5 minute ke baad phone lagao.');
+      setCallSectionMsg('');
       setOwnerProfile(getStoredOwnerProfile());
       setVaultSavedMsg('');
       setVoiceAuthState({ status: 'idle', message: '' });
@@ -462,31 +469,51 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
                 </div>
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  jarvisAudio.playTerminalTick();
-                  requestUnrestrictedBatteryPermission();
-                }}
-                className={`p-2.5 rounded-lg border text-left transition-all cursor-pointer ${
-                  bgStatus.ignoringBatteryOptimizations
+              <div
+                className={`p-2.5 rounded-lg border text-left transition-all ${
+                  bgStatus.ignoringBatteryOptimizations && !bgStatus.isBackgroundRestricted
                     ? 'border-emerald-500/50 bg-emerald-950/40 text-emerald-200'
-                    : 'border-amber-500/40 bg-slate-900/80 text-amber-200 hover:border-amber-400'
+                    : 'border-amber-500/40 bg-slate-900/80 text-amber-200'
                 }`}
               >
-                <div className="flex items-center justify-between text-[11px] font-bold font-mono">
-                  <span className="flex items-center gap-1">
-                    <BatteryCharging className="w-3.5 h-3.5" />
-                    Unrestricted BG
-                  </span>
-                  <span className="text-[9px] px-1.5 py-0.5 rounded bg-black/50">
-                    {bgStatus.isNativeAndroid ? (bgStatus.ignoringBatteryOptimizations ? 'ACTIVE' : 'ALLOW') : 'APK'}
-                  </span>
-                </div>
-                <div className="text-[10px] text-slate-400 mt-1 leading-tight">
-                  Prevents Android from sleeping background voice listener
-                </div>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    jarvisAudio.playTerminalTick();
+                    requestUnrestrictedBatteryPermission();
+                  }}
+                  className="w-full text-left cursor-pointer"
+                >
+                  <div className="flex items-center justify-between text-[11px] font-bold font-mono">
+                    <span className="flex items-center gap-1">
+                      <BatteryCharging className="w-3.5 h-3.5" />
+                      Unrestricted BG
+                    </span>
+                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-black/50">
+                      {bgStatus.isNativeAndroid
+                        ? bgStatus.isBackgroundRestricted
+                          ? 'RESTRICTED'
+                          : bgStatus.ignoringBatteryOptimizations
+                          ? 'ACTIVE'
+                          : 'ALLOW'
+                        : 'APK'}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-1 leading-tight">
+                    Prevents Samsung/Android from sleeping calls &amp; background voice
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    jarvisAudio.playTerminalTick();
+                    openAppBatteryUnrestrictedSettings();
+                  }}
+                  className="mt-1.5 w-full px-2 py-1 rounded bg-black/50 hover:bg-black/70 border border-amber-500/30 text-[10px] font-mono text-cyan-300 text-center cursor-pointer"
+                >
+                  Open App Info &rarr; Battery &rarr; Unrestricted
+                </button>
+              </div>
 
               <button
                 type="button"
@@ -840,12 +867,12 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
               )}
             </div>
 
-            {/* Automated Bath / Busy Call Handler */}
+            {/* Automated Call Answer + Caller Speech + Direct WhatsApp Handler */}
             <div className="p-3 rounded-lg border border-amber-500/35 bg-amber-950/10 space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-bold font-mono text-amber-300 flex items-center gap-1.5">
                   <PhoneCall className="w-3.5 h-3.5 text-amber-400" />
-                  AUTO CALL HANDLER (BATH / OUTSIDE / BUSY)
+                  AUTO CALL ANSWER + CALLER SPEECH + WHATSAPP
                 </span>
                 <input
                   type="checkbox"
@@ -853,14 +880,16 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
                   onChange={(e) => {
                     const checked = e.target.checked;
                     setBusyCallAutoMode(checked, busyReasonInput);
+                    setBusyCallWhatsAppMessage(busyWaMsgInput);
                     setBgStatus(getAndroidBackgroundStatus());
+                    setCallSectionMsg(checked ? 'Auto Call Handler ARMED!' : 'Auto Call Handler OFF.');
                     if (checked) jarvisAudio.playTaskSuccess();
                   }}
                   className="w-4 h-4 accent-amber-400 cursor-pointer"
                 />
               </div>
               <p className="text-[10px] text-slate-400 leading-tight">
-                Type the exact message JARVIS should speak ONCE to the caller when an incoming call arrives (background mic stays off during calls to prevent noise).
+                Call aane par JARVIS call answer karega, caller ko speaker par aapka exact message bolega, call cut hote hi turant WhatsApp direct message bhejega.
               </p>
               <div className="flex flex-wrap gap-1.5">
                 {[
@@ -875,6 +904,7 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
                       setBusyReasonInput(preset.full);
                       setBusyCallAutoMode(true, preset.full);
                       setBgStatus(getAndroidBackgroundStatus());
+                      setCallSectionMsg(`Saved spoken message: "${preset.label}"`);
                       jarvisAudio.playTaskSuccess();
                     }}
                     className="px-2 py-1 rounded bg-amber-900/30 hover:bg-amber-800/40 border border-amber-700/40 text-[10px] font-mono text-amber-200 cursor-pointer"
@@ -883,30 +913,87 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
                   </button>
                 ))}
               </div>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={busyReasonInput}
-                  onChange={(e) => setBusyReasonInput(e.target.value)}
-                  placeholder="Type message JARVIS will speak to the caller..."
-                  className="flex-1 bg-slate-900 border border-amber-900/60 text-xs text-amber-100 px-2.5 py-1.5 rounded-lg font-mono focus:outline-none focus:border-amber-400"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setBusyCallAutoMode(Boolean(bgStatus.busyCallAutoEnabled), busyReasonInput);
-                    setBgStatus(getAndroidBackgroundStatus());
-                    jarvisAudio.playTaskSuccess();
-                  }}
-                  className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-black text-xs font-mono font-bold transition-colors cursor-pointer"
-                >
-                  SAVE
-                </button>
+              <div className="space-y-1">
+                <label className="text-[10px] font-mono text-amber-200/80 block">
+                  1. Call Answer Hone Par Caller Ko Kya Bolna Hai (Spoken Message):
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={busyReasonInput}
+                    onChange={(e) => {
+                      setBusyReasonInput(e.target.value);
+                      setCallSectionMsg('');
+                    }}
+                    placeholder="Type exact message to speak to the caller..."
+                    className="flex-1 bg-slate-900 border border-amber-900/60 text-xs text-amber-100 px-2.5 py-1.5 rounded-lg font-mono focus:outline-none focus:border-amber-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBusyCallAutoMode(Boolean(bgStatus.busyCallAutoEnabled), busyReasonInput);
+                      setBgStatus(getAndroidBackgroundStatus());
+                      setCallSectionMsg('Caller spoken message saved!');
+                      jarvisAudio.playTaskSuccess();
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-black text-xs font-mono font-bold transition-colors cursor-pointer"
+                  >
+                    SAVE
+                  </button>
+                </div>
               </div>
+
+              <div className="space-y-1.5 pt-1 border-t border-amber-900/30">
+                <label className="flex items-center justify-between cursor-pointer">
+                  <span className="text-[10px] font-mono text-emerald-200">
+                    2. Call Hote Hi Direct WhatsApp Message Bhejein
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(bgStatus.autoWhatsAppAfterBusyCall)}
+                    onChange={(e) => {
+                      setAutoWhatsAppBusyCall(e.target.checked);
+                      setBgStatus(getAndroidBackgroundStatus());
+                      if (e.target.checked) jarvisAudio.playTaskSuccess();
+                    }}
+                    className="w-3.5 h-3.5 accent-emerald-400 cursor-pointer"
+                  />
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={busyWaMsgInput}
+                    onChange={(e) => {
+                      setBusyWaMsgInput(e.target.value);
+                      setCallSectionMsg('');
+                    }}
+                    placeholder="Direct WhatsApp message to send to caller..."
+                    className="flex-1 bg-slate-900 border border-emerald-900/60 text-xs text-emerald-100 px-2.5 py-1.5 rounded-lg font-mono focus:outline-none focus:border-emerald-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBusyCallWhatsAppMessage(busyWaMsgInput);
+                      setAutoWhatsAppBusyCall(true);
+                      setBgStatus(getAndroidBackgroundStatus());
+                      setCallSectionMsg('WhatsApp direct message saved!');
+                      jarvisAudio.playTaskSuccess();
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-mono font-bold transition-colors cursor-pointer"
+                  >
+                    SAVE WA
+                  </button>
+                </div>
+              </div>
+
+              {callSectionMsg && (
+                <div className="text-[10px] font-mono text-emerald-300">{callSectionMsg}</div>
+              )}
+
               <div className="pt-1 space-y-1.5 border-t border-amber-900/30">
                 <label className="flex items-center justify-between cursor-pointer">
                   <span className="text-[10px] font-mono text-slate-300">
-                    Auto Hang-Up After Speaking Busy Message
+                    Auto Hang-Up After Speaking Message
                   </span>
                   <input
                     type="checkbox"
