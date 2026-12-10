@@ -1,34 +1,91 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeft,
+  ArrowUp,
   Calculator,
   Camera,
   Check,
   Copy,
+  Crop,
   ExternalLink,
   Globe,
+  Image,
   ImagePlus,
   Languages,
   Loader2,
+  MessageSquarePlus,
+  PlayCircle,
   QrCode,
   RefreshCw,
   RotateCcw,
   Search,
   Sparkles,
+  Square,
   Volume2,
   X,
+  Zap,
+  ZapOff,
 } from 'lucide-react';
 import { getJarvisApiBaseUrls } from '../utils/localCommandParser';
 import { jarvisAudio } from '../utils/audioFx';
 import { openExternalWebOrApp } from '../utils/androidBridge';
 
 export type LensMode = 'ask' | 'math' | 'translate' | 'qr';
+type LensResultTab = 'all' | 'homework' | 'translate' | 'matches';
+
+interface CropBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+const DEFAULT_CROP_BOX: CropBox = { x: 0.1, y: 0.14, w: 0.8, h: 0.6 };
+
+async function cropDataUrlToSelection(dataUrl: string, box: CropBox): Promise<string> {
+  if (
+    !dataUrl ||
+    (box.x <= 0.02 && box.y <= 0.02 && box.w >= 0.96 && box.h >= 0.96)
+  ) {
+    return dataUrl;
+  }
+  return new Promise((resolve) => {
+    const img = new window.Image();
+    img.onload = () => {
+      try {
+        const sx = Math.max(0, Math.round(box.x * img.naturalWidth));
+        const sy = Math.max(0, Math.round(box.y * img.naturalHeight));
+        const sw = Math.max(24, Math.min(img.naturalWidth - sx, Math.round(box.w * img.naturalWidth)));
+        const sh = Math.max(24, Math.min(img.naturalHeight - sy, Math.round(box.h * img.naturalHeight)));
+        const maxDim = 1400;
+        const scale = Math.min(1, maxDim / Math.max(sw, sh));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(sw * scale));
+        canvas.height = Math.max(1, Math.round(sh * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(dataUrl);
+          return;
+        }
+        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', 0.93));
+      } catch {
+        resolve(dataUrl);
+      }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
 
 interface CameraLensModalProps {
   isOpen: boolean;
   onClose: () => void;
   activeLanguage: string;
   activeLanguageCode: string;
-  onSpeakReply: (text: string) => void;
+  onSpeakReply: (text: string, overrideLangCode?: string) => void;
+  isSpeaking?: boolean;
+  onStopSpeaking?: () => void;
 }
 
 const MODE_OPTIONS: Array<{
@@ -36,10 +93,10 @@ const MODE_OPTIONS: Array<{
   label: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { id: 'translate', label: 'Translate', icon: Languages },
   { id: 'ask', label: 'Search', icon: Search },
+  { id: 'translate', label: 'Translate', icon: Languages },
   { id: 'math', label: 'Homework', icon: Calculator },
-  { id: 'qr', label: 'QR / Code', icon: QrCode },
+  { id: 'qr', label: 'QR', icon: QrCode },
 ];
 
 export const CameraLensModal: React.FC<CameraLensModalProps> = ({
@@ -48,20 +105,34 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
   activeLanguage,
   activeLanguageCode,
   onSpeakReply,
+  isSpeaking = false,
+  onStopSpeaking,
 }) => {
   const [mode, setMode] = useState<LensMode>('ask');
+  const [resultTab, setResultTab] = useState<LensResultTab>('all');
   const [targetLanguage, setTargetLanguage] = useState<string>(
     activeLanguage === 'English' ? 'Hindi' : activeLanguage || 'Hindi'
   );
   const [promptInput, setPromptInput] = useState<string>('');
+  const [followUpInput, setFollowUpInput] = useState<string>('');
+  const [showNoteBar, setShowNoteBar] = useState<boolean>(false);
   const [capturedDataUrl, setCapturedDataUrl] = useState<string>('');
+  const [cropBox, setCropBox] = useState<CropBox>(DEFAULT_CROP_BOX);
+  const [cropDirty, setCropDirty] = useState<boolean>(false);
   const [cameraActive, setCameraActive] = useState<boolean>(false);
   const [cameraError, setCameraError] = useState<string>('');
+  const [torchOn, setTorchOn] = useState<boolean>(false);
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
   const [copiedText, setCopiedText] = useState<boolean>(false);
   const [result, setResult] = useState<{
     extractedText: string;
+    finalAnswer?: string;
+    steps?: string[];
+    suggestedVideoQuery?: string;
+    quickFollowUps?: string[];
+    detectedType?: string;
+    detectedLangCode?: string;
     englishSummary: string;
     spokenReply: string;
     detectedQrValue?: string;
@@ -69,6 +140,14 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const activeAbortRef = useRef<AbortController | null>(null);
+  const imageStageRef = useRef<HTMLDivElement | null>(null);
+  const dragStateRef = useRef<{
+    kind: 'move' | 'tl' | 'tr' | 'bl' | 'br';
+    startX: number;
+    startY: number;
+    startBox: CropBox;
+  } | null>(null);
 
   const stopCameraStream = useCallback(() => {
     if (streamRef.current) {
@@ -80,6 +159,7 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
       streamRef.current = null;
     }
     setCameraActive(false);
+    setTorchOn(false);
   }, []);
 
   const startCameraStream = useCallback(
@@ -87,7 +167,7 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
       stopCameraStream();
       setCameraError('');
       if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-        setCameraError('Camera stream unavailable here — pick a photo from Gallery below to scan.');
+        setCameraError('Camera stream unavailable here — tap Gallery button below to scan.');
         return;
       }
       try {
@@ -102,26 +182,121 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
         }
         setCameraActive(true);
       } catch {
-        setCameraError('Camera access blocked or unavailable. Tap Gallery photo button below to scan.');
+        setCameraError('Camera access blocked or unavailable. Tap Gallery button below to scan.');
       }
     },
     [stopCameraStream]
   );
 
+  const stopEverything = useCallback(() => {
+    try {
+      activeAbortRef.current?.abort();
+    } catch {}
+    activeAbortRef.current = null;
+    setIsAnalyzing(false);
+    onStopSpeaking?.();
+  }, [onStopSpeaking]);
+
   useEffect(() => {
     if (isOpen && !capturedDataUrl) {
       startCameraStream(facingMode);
     } else if (!isOpen) {
+      stopEverything();
       stopCameraStream();
       setCapturedDataUrl('');
+      setCropBox(DEFAULT_CROP_BOX);
+      setCropDirty(false);
       setResult(null);
+      setResultTab('all');
       setPromptInput('');
+      setFollowUpInput('');
+      setShowNoteBar(false);
       setCopiedText(false);
     }
     return () => {
       stopCameraStream();
     };
-  }, [isOpen, capturedDataUrl, facingMode, startCameraStream, stopCameraStream]);
+  }, [isOpen, capturedDataUrl, facingMode, startCameraStream, stopCameraStream, stopEverything]);
+
+  const startCropDrag = (
+    e: React.PointerEvent,
+    kind: 'move' | 'tl' | 'tr' | 'bl' | 'br'
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragStateRef.current = {
+      kind,
+      startX: e.clientX,
+      startY: e.clientY,
+      startBox: { ...cropBox },
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      const ds = dragStateRef.current;
+      const stage = imageStageRef.current;
+      if (!ds || !stage) return;
+      const rect = stage.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const dx = (ev.clientX - ds.startX) / rect.width;
+      const dy = (ev.clientY - ds.startY) / rect.height;
+      const minSize = 0.15;
+      const b = ds.startBox;
+      let next: CropBox = { ...b };
+
+      if (ds.kind === 'move') {
+        next.x = Math.max(0, Math.min(1 - b.w, b.x + dx));
+        next.y = Math.max(0, Math.min(1 - b.h, b.y + dy));
+      } else if (ds.kind === 'tl') {
+        const right = b.x + b.w;
+        const bottom = b.y + b.h;
+        const nx = Math.max(0, Math.min(right - minSize, b.x + dx));
+        const ny = Math.max(0, Math.min(bottom - minSize, b.y + dy));
+        next = { x: nx, y: ny, w: right - nx, h: bottom - ny };
+      } else if (ds.kind === 'tr') {
+        const bottom = b.y + b.h;
+        const nw = Math.max(minSize, Math.min(1 - b.x, b.w + dx));
+        const ny = Math.max(0, Math.min(bottom - minSize, b.y + dy));
+        next = { x: b.x, y: ny, w: nw, h: bottom - ny };
+      } else if (ds.kind === 'bl') {
+        const right = b.x + b.w;
+        const nx = Math.max(0, Math.min(right - minSize, b.x + dx));
+        const nh = Math.max(minSize, Math.min(1 - b.y, b.h + dy));
+        next = { x: nx, y: b.y, w: right - nx, h: nh };
+      } else if (ds.kind === 'br') {
+        const nw = Math.max(minSize, Math.min(1 - b.x, b.w + dx));
+        const nh = Math.max(minSize, Math.min(1 - b.y, b.h + dy));
+        next = { x: b.x, y: b.y, w: nw, h: nh };
+      }
+
+      setCropBox(next);
+      setCropDirty(true);
+    };
+
+    const onUp = () => {
+      dragStateRef.current = null;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const toggleTorch = async () => {
+    const track = streamRef.current?.getVideoTracks()?.[0];
+    if (!track) return;
+    const next = !torchOn;
+    try {
+      await track.applyConstraints({
+        advanced: [{ torch: next } as any],
+      });
+      setTorchOn(next);
+    } catch {
+      setTorchOn(false);
+    }
+  };
 
   const tryDetectQrLocally = async (dataUrl: string): Promise<string> => {
     try {
@@ -130,7 +305,7 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
       const detector = new WinAny.BarcodeDetector({
         formats: ['qr_code', 'ean_13', 'ean_8', 'upc_a', 'code_128', 'data_matrix'],
       });
-      const img = new Image();
+      const img = new window.Image();
       img.src = dataUrl;
       await new Promise((resolve, reject) => {
         img.onload = resolve;
@@ -144,15 +319,30 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
     return '';
   };
 
-  const analyzeImage = async (dataUrl: string, chosenMode: LensMode = mode) => {
+  const analyzeImage = async (
+    dataUrl: string,
+    chosenMode: LensMode = mode,
+    overridePrompt?: string,
+    useCropBox: boolean = true
+  ) => {
+    onStopSpeaking?.();
+    try {
+      activeAbortRef.current?.abort();
+    } catch {}
     setIsAnalyzing(true);
     setResult(null);
+    setResultTab(chosenMode === 'math' ? 'homework' : chosenMode === 'translate' ? 'translate' : 'all');
     setCopiedText(false);
     jarvisAudio.playTerminalTick();
 
     try {
+      const effectiveDataUrl =
+        useCropBox && cropDirty
+          ? await cropDataUrlToSelection(dataUrl, cropBox)
+          : dataUrl;
+
       if (chosenMode === 'qr') {
-        const qrRaw = await tryDetectQrLocally(dataUrl);
+        const qrRaw = await tryDetectQrLocally(effectiveDataUrl);
         if (qrRaw) {
           const isHttpUrl = /^https?:\/\//i.test(qrRaw);
           const reply = isHttpUrl
@@ -160,11 +350,15 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
             : `Scanned code detected: ${qrRaw}`;
           setResult({
             extractedText: qrRaw,
+            finalAnswer: qrRaw,
+            steps: [reply],
+            detectedType: 'qr',
+            detectedLangCode: 'en-IN',
             englishSummary: reply,
             spokenReply: reply,
             detectedQrValue: qrRaw,
           });
-          onSpeakReply(reply);
+          onSpeakReply(reply, 'en-IN');
           setIsAnalyzing(false);
           return;
         }
@@ -177,6 +371,8 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
             : 'Camera image captured, but AI visual analysis needs Wi-Fi or Mobile Data.';
         setResult({
           extractedText: '',
+          finalAnswer: offlineMsg,
+          steps: [],
           englishSummary: offlineMsg,
           spokenReply: offlineMsg,
         });
@@ -184,53 +380,94 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
         return;
       }
 
+      const activePrompt = (overridePrompt !== undefined ? overridePrompt : promptInput).trim();
       const candidateBases = getJarvisApiBaseUrls();
       let payload: any = null;
+      let serverBusyMsg = '';
+      let wasAborted = false;
       for (const apiBase of candidateBases) {
+        const controller = new AbortController();
+        activeAbortRef.current = controller;
+        const tid = window.setTimeout(() => controller.abort(), 24000);
         try {
           const res = await fetch(`${apiBase}/api/jarvis/vision`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
             body: JSON.stringify({
-              imageBase64: dataUrl,
+              imageBase64: effectiveDataUrl,
               mimeType: 'image/jpeg',
               mode: chosenMode,
-              prompt: promptInput.trim(),
+              prompt: activePrompt,
               targetLanguage,
               activeLanguage,
               activeLanguageCode,
             }),
           });
-          if (res.ok) {
-            payload = await res.json();
+          window.clearTimeout(tid);
+          const data = await res.json().catch(() => null);
+          if (res.ok && data) {
+            payload = data;
             break;
           }
-        } catch {}
+          if (data && (data.spokenReply || data.englishSummary || data.error)) {
+            serverBusyMsg = String(data.spokenReply || data.englishSummary || data.error).trim();
+          }
+        } catch (err: any) {
+          window.clearTimeout(tid);
+          if (err?.name === 'AbortError') {
+            wasAborted = true;
+            break;
+          }
+        }
+      }
+
+      if (wasAborted && !payload) {
+        return;
       }
 
       if (payload) {
-        const spoken = String(payload.spokenReply || payload.answer || payload.englishSummary || '').trim();
+        const spoken = String(payload.spokenReply || payload.answer || payload.finalAnswer || payload.englishSummary || '').trim();
+        const finalAns = String(payload.finalAnswer || spoken || payload.englishSummary || '').trim();
         const english = String(payload.englishSummary || payload.answer || spoken).trim();
         const extracted = String(payload.extractedText || '').trim();
+        const stepsList: string[] = Array.isArray(payload.steps)
+          ? payload.steps.map((s: any) => String(s || '').trim()).filter(Boolean)
+          : [];
+        const followUps: string[] = Array.isArray(payload.quickFollowUps)
+          ? payload.quickFollowUps.map((s: any) => String(s || '').trim()).filter(Boolean)
+          : [];
+        const langHint = String(payload.detectedLangCode || '').trim() || undefined;
         setResult({
           extractedText: extracted,
+          finalAnswer: finalAns,
+          steps: stepsList,
+          suggestedVideoQuery: payload.suggestedVideoQuery ? String(payload.suggestedVideoQuery).trim() : undefined,
+          quickFollowUps: followUps.length > 0 ? followUps : undefined,
+          detectedType: String(payload.detectedType || chosenMode),
+          detectedLangCode: langHint,
           englishSummary: english,
           spokenReply: spoken,
           detectedQrValue: chosenMode === 'qr' && /^https?:\/\//i.test(extracted) ? extracted : undefined,
         });
         if (spoken) {
-          onSpeakReply(spoken);
+          onSpeakReply(spoken, langHint);
         }
         jarvisAudio.playTaskSuccess();
       } else {
-        const errReply = 'Could not reach visual cortex server right now. Check connection and try again.';
+        const errReply =
+          serverBusyMsg ||
+          'Visual server could not respond right now. Please tap Search again in a moment.';
         setResult({
           extractedText: '',
+          finalAnswer: errReply,
+          steps: [],
           englishSummary: errReply,
           spokenReply: errReply,
         });
       }
     } finally {
+      activeAbortRef.current = null;
       setIsAnalyzing(false);
     }
   };
@@ -238,7 +475,7 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
   const captureFromVideo = async () => {
     const video = videoRef.current;
     if (!video || !video.videoWidth || !video.videoHeight) return;
-    const maxDim = 1024;
+    const maxDim = 1600;
     const scale = Math.min(1, maxDim / Math.max(video.videoWidth, video.videoHeight));
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
@@ -246,10 +483,12 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.93);
     stopCameraStream();
+    setCropBox(DEFAULT_CROP_BOX);
+    setCropDirty(false);
     setCapturedDataUrl(dataUrl);
-    await analyzeImage(dataUrl, mode);
+    await analyzeImage(dataUrl, mode, undefined, false);
   };
 
   const handleImageFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -257,9 +496,9 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
-      const img = new Image();
+      const img = new window.Image();
       img.onload = async () => {
-        const maxDim = 1024;
+        const maxDim = 1600;
         const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
         const canvas = document.createElement('canvas');
         canvas.width = Math.max(1, Math.round(img.width * scale));
@@ -267,10 +506,12 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.93);
         stopCameraStream();
+        setCropBox(DEFAULT_CROP_BOX);
+        setCropDirty(false);
         setCapturedDataUrl(dataUrl);
-        await analyzeImage(dataUrl, mode);
+        await analyzeImage(dataUrl, mode, undefined, false);
       };
       if (typeof reader.result === 'string') img.src = reader.result;
     };
@@ -297,124 +538,233 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black text-white flex flex-col">
-      {/* Full-Bleed Google-Lens-Style Camera Viewfinder */}
-      <div className="relative flex-1 overflow-hidden bg-black flex items-center justify-center">
+    <div className="fixed inset-0 z-50 w-full max-w-full overflow-hidden bg-black text-white flex flex-col">
+      {/* Full-Bleed Google-Lens Camera Viewfinder */}
+      <div className="relative flex-1 overflow-hidden bg-black flex items-center justify-center rounded-b-3xl">
         {capturedDataUrl ? (
-          <img
-            src={capturedDataUrl}
-            alt="Captured scene in J.A.R.V.I.S. Lens"
-            className="w-full h-full object-contain bg-black"
-          />
+          <div className="relative w-full h-full flex items-center justify-center p-2">
+            <div
+              ref={imageStageRef}
+              className="relative inline-flex items-center justify-center max-w-full max-h-full select-none"
+            >
+              <img
+                src={capturedDataUrl}
+                alt="Captured scene in J.A.R.V.I.S. Lens"
+                draggable={false}
+                className="max-w-full max-h-[68vh] object-contain bg-black rounded-xl select-none block"
+              />
+              {/* Interactive Draggable White Corner-Bracket Crop Frame */}
+              <div
+                onPointerDown={(e) => startCropDrag(e, 'move')}
+                style={{
+                  left: `${cropBox.x * 100}%`,
+                  top: `${cropBox.y * 100}%`,
+                  width: `${cropBox.w * 100}%`,
+                  height: `${cropBox.h * 100}%`,
+                }}
+                className="absolute border border-white/45 bg-cyan-400/5 rounded-2xl cursor-move touch-none shadow-[0_0_0_9999px_rgba(0,0,0,0.45)]"
+              >
+                <button
+                  type="button"
+                  aria-label="Resize top left"
+                  onPointerDown={(e) => startCropDrag(e, 'tl')}
+                  className="absolute -top-2 -left-2 w-8 h-8 flex items-start justify-start cursor-nwse-resize touch-none"
+                >
+                  <span className="w-6 h-6 rounded-tl-xl border-t-[3.5px] border-l-[3.5px] border-white block" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Resize top right"
+                  onPointerDown={(e) => startCropDrag(e, 'tr')}
+                  className="absolute -top-2 -right-2 w-8 h-8 flex items-start justify-end cursor-nesw-resize touch-none"
+                >
+                  <span className="w-6 h-6 rounded-tr-xl border-t-[3.5px] border-r-[3.5px] border-white block" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Resize bottom left"
+                  onPointerDown={(e) => startCropDrag(e, 'bl')}
+                  className="absolute -bottom-2 -left-2 w-8 h-8 flex items-end justify-start cursor-nesw-resize touch-none"
+                >
+                  <span className="w-6 h-6 rounded-bl-xl border-b-[3.5px] border-l-[3.5px] border-white block" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Resize bottom right"
+                  onPointerDown={(e) => startCropDrag(e, 'br')}
+                  className="absolute -bottom-2 -right-2 w-8 h-8 flex items-end justify-end cursor-nwse-resize touch-none"
+                >
+                  <span className="w-6 h-6 rounded-br-xl border-b-[3.5px] border-r-[3.5px] border-white block" />
+                </button>
+              </div>
+            </div>
+
+            {!isAnalyzing && !result && (
+              <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-2 z-10">
+                <button
+                  type="button"
+                  onClick={() => analyzeImage(capturedDataUrl, mode, undefined, true)}
+                  className="min-h-[42px] px-4 rounded-full bg-[#8AB4F8] hover:bg-[#AECBFA] text-[#1A1B1E] font-semibold text-xs flex items-center gap-1.5 shadow-lg cursor-pointer"
+                >
+                  <Crop className="w-3.5 h-3.5" />
+                  <span>{cropDirty ? 'Search Selected Area' : 'Analyze Area'}</span>
+                </button>
+                {cropDirty && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCropBox(DEFAULT_CROP_BOX);
+                      setCropDirty(false);
+                    }}
+                    className="min-h-[42px] px-3 rounded-full bg-black/75 border border-white/20 text-white text-xs cursor-pointer"
+                  >
+                    Reset Crop
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         ) : (
           <>
             <video ref={videoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
             {cameraError && (
               <div className="absolute inset-0 flex items-center justify-center p-6 bg-black/80 text-center">
-                <p className="text-sm text-slate-300 max-w-sm leading-relaxed">{cameraError}</p>
+                <p className="text-sm text-[#BDC1C6] max-w-sm leading-relaxed">{cameraError}</p>
               </div>
             )}
           </>
         )}
 
-        {/* Top Floating Controls: Close | J.A.R.V.I.S. Lens | Flip Camera */}
-        <div className="absolute top-0 inset-x-0 px-4 pt-4 pb-6 bg-gradient-to-b from-black/75 via-black/30 to-transparent flex items-center justify-between z-10">
-          <button
-            type="button"
-            onClick={onClose}
-            className="min-w-[44px] min-h-[44px] rounded-full bg-black/55 backdrop-blur-md border border-white/15 flex items-center justify-center text-white hover:bg-black/80 cursor-pointer"
-            title="Close Lens"
-            aria-label="Close Lens"
-          >
-            <X className="w-5 h-5" />
-          </button>
-
-          <span className="text-base font-semibold tracking-tight text-white drop-shadow">
-            J.A.R.V.I.S. Lens
-          </span>
-
-          {!capturedDataUrl ? (
-            <button
-              type="button"
-              onClick={() => setFacingMode((f) => (f === 'environment' ? 'user' : 'environment'))}
-              className="min-w-[44px] min-h-[44px] rounded-full bg-black/55 backdrop-blur-md border border-white/15 flex items-center justify-center text-white hover:bg-black/80 cursor-pointer"
-              title="Switch Camera"
-              aria-label="Switch Camera"
-            >
-              <RefreshCw className="w-4 h-4" />
-            </button>
-          ) : (
+        {/* Top Bar: Back + Flash | J.A.R.V.I.S. Lens | Stop Speaking + Flip / Retake */}
+        <div className="absolute top-0 inset-x-0 px-3 pt-3 pb-6 bg-gradient-to-b from-black/70 via-black/25 to-transparent flex items-center justify-between z-10 pointer-events-none">
+          <div className="flex items-center gap-1 pointer-events-auto">
             <button
               type="button"
               onClick={() => {
-                setCapturedDataUrl('');
-                setResult(null);
+                stopEverything();
+                onClose();
               }}
-              className="min-w-[44px] min-h-[44px] rounded-full bg-black/55 backdrop-blur-md border border-white/15 flex items-center justify-center text-white hover:bg-black/80 cursor-pointer"
-              title="Retake Photo"
-              aria-label="Retake Photo"
+              className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-white hover:bg-black/45 cursor-pointer"
+              title="Back"
+              aria-label="Close Lens"
             >
-              <RotateCcw className="w-4 h-4" />
+              <ArrowLeft className="w-5 h-5" />
             </button>
-          )}
+            {!capturedDataUrl && facingMode === 'environment' && (
+              <button
+                type="button"
+                onClick={toggleTorch}
+                className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-white hover:bg-black/45 cursor-pointer"
+                title="Flash"
+                aria-label="Toggle flash"
+              >
+                {torchOn ? <Zap className="w-5 h-5 text-amber-300" /> : <ZapOff className="w-5 h-5" />}
+              </button>
+            )}
+          </div>
+
+          <span className="text-base font-medium tracking-tight text-white drop-shadow">
+            J.A.R.V.I.S. Lens
+          </span>
+
+          <div className="flex items-center gap-1.5 pointer-events-auto">
+            {(isSpeaking || isAnalyzing) && (
+              <button
+                type="button"
+                onClick={stopEverything}
+                className="min-h-[40px] px-3 rounded-full bg-red-600/90 hover:bg-red-500 text-white text-xs font-semibold flex items-center gap-1.5 shadow-lg cursor-pointer"
+                title="Stop speaking or scanning"
+                aria-label="Stop"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+                <span>Stop</span>
+              </button>
+            )}
+            {!capturedDataUrl ? (
+              <button
+                type="button"
+                onClick={() => setFacingMode((f) => (f === 'environment' ? 'user' : 'environment'))}
+                className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-white hover:bg-black/45 cursor-pointer"
+                title="Flip camera"
+                aria-label="Switch Camera"
+              >
+                <RefreshCw className="w-5 h-5" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  stopEverything();
+                  setCapturedDataUrl('');
+                  setCropBox(DEFAULT_CROP_BOX);
+                  setCropDirty(false);
+                  setResult(null);
+                }}
+                className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-white hover:bg-black/45 cursor-pointer"
+                title="Retake photo"
+                aria-label="Retake Photo"
+              >
+                <RotateCcw className="w-5 h-5" />
+              </button>
+            )}
+          </div>
         </div>
 
-        {/* Classic Google Lens Rounded 4-Corner Viewfinder Brackets */}
-        {!result && (
-          <div className="absolute inset-0 pointer-events-none flex items-center justify-center px-8">
-            <div className="relative w-64 h-64 sm:w-72 sm:h-72">
-              <span className="absolute top-0 left-0 w-9 h-9 rounded-tl-3xl border-t-[3px] border-l-[3px] border-white/95 drop-shadow-[0_0_8px_rgba(34,211,238,0.6)]" />
-              <span className="absolute top-0 right-0 w-9 h-9 rounded-tr-3xl border-t-[3px] border-r-[3px] border-white/95 drop-shadow-[0_0_8px_rgba(34,211,238,0.6)]" />
-              <span className="absolute bottom-0 left-0 w-9 h-9 rounded-bl-3xl border-b-[3px] border-l-[3px] border-white/95 drop-shadow-[0_0_8px_rgba(34,211,238,0.6)]" />
-              <span className="absolute bottom-0 right-0 w-9 h-9 rounded-br-3xl border-b-[3px] border-r-[3px] border-white/95 drop-shadow-[0_0_8px_rgba(34,211,238,0.6)]" />
-
-              {isAnalyzing && (
-                <>
-                  <span className="absolute top-1/4 left-1/3 w-2.5 h-2.5 rounded-full bg-cyan-300 animate-ping" />
-                  <span className="absolute top-1/2 right-1/4 w-2 h-2 rounded-full bg-white animate-ping" />
-                  <span className="absolute bottom-1/3 left-1/2 w-2.5 h-2.5 rounded-full bg-sky-300 animate-ping" />
-                </>
-              )}
+        {/* Pure Google-Lens 4 White Rounded Corner Arcs (Live Viewfinder Only) */}
+        {!capturedDataUrl && !result && (
+          <div className="absolute inset-0 pointer-events-none flex items-center justify-center px-10">
+            <div className="relative w-60 h-60 sm:w-72 sm:h-72">
+              <span className="absolute top-0 left-0 w-9 h-9 rounded-tl-3xl border-t-[3px] border-l-[3px] border-white/95" />
+              <span className="absolute top-0 right-0 w-9 h-9 rounded-tr-3xl border-t-[3px] border-r-[3px] border-white/95" />
+              <span className="absolute bottom-0 left-0 w-9 h-9 rounded-bl-3xl border-b-[3px] border-l-[3px] border-white/95" />
+              <span className="absolute bottom-0 right-0 w-9 h-9 rounded-br-3xl border-b-[3px] border-r-[3px] border-white/95" />
             </div>
           </div>
         )}
 
-        {/* Analyzing Overlay */}
+        {/* Analyzing Badge with Cancel */}
         {isAnalyzing && (
-          <div className="absolute bottom-24 left-1/2 -translate-x-1/2 px-4 py-2 rounded-full bg-black/75 backdrop-blur-md border border-white/20 flex items-center gap-2.5 z-10">
+          <div className="absolute bottom-4 left-1/2 -translate-x-1/2 pl-4 pr-2 py-1.5 rounded-full bg-black/80 backdrop-blur-md border border-white/15 flex items-center gap-2.5 z-10">
             <Loader2 className="w-4 h-4 text-cyan-300 animate-spin" />
-            <span className="text-xs font-medium text-white">Searching with Lens...</span>
+            <span className="text-xs font-medium text-white whitespace-nowrap">Solving with Lens...</span>
+            <button
+              type="button"
+              onClick={stopEverything}
+              className="min-h-[32px] px-2.5 rounded-full bg-red-600/85 hover:bg-red-500 text-white text-[11px] font-semibold cursor-pointer"
+            >
+              Stop
+            </button>
           </div>
         )}
 
-        {/* Floating Question / Translate Target Bar inside bottom of viewfinder */}
-        {!result && (
-          <div className="absolute bottom-3 inset-x-3 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:w-full sm:max-w-lg flex items-center gap-2 z-10">
-            <input
-              type="text"
-              value={promptInput}
-              onChange={(e) => setPromptInput(e.target.value)}
-              placeholder={
-                mode === 'math'
-                  ? 'Add note for homework solver...'
-                  : mode === 'translate'
-                  ? 'Optional note for translation...'
-                  : mode === 'qr'
-                  ? 'Point at any QR or barcode...'
-                  : 'Ask about what you point at...'
-              }
-              className="flex-1 min-h-[44px] rounded-full bg-black/65 backdrop-blur-md border border-white/20 px-4 text-xs sm:text-sm text-white placeholder:text-slate-300 focus:outline-none focus:border-cyan-400"
-            />
+        {/* Optional Note / Translate Language Bar (Only shown when Translate selected or user opens Ask note) */}
+        {!result && (showNoteBar || mode === 'translate') && (
+          <div className="absolute bottom-3 inset-x-3 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:w-full sm:max-w-md flex items-center gap-2 z-10">
+            {showNoteBar && (
+              <input
+                type="text"
+                value={promptInput}
+                onChange={(e) => setPromptInput(e.target.value)}
+                placeholder={
+                  mode === 'math'
+                    ? 'Add homework note (e.g. Marathi / Hindi)...'
+                    : mode === 'translate'
+                    ? 'Optional note...'
+                    : 'Ask about this scene (Marathi / Hindi / English)...'
+                }
+                className="flex-1 min-h-[42px] rounded-full bg-black/75 backdrop-blur-md border border-white/20 px-4 text-xs sm:text-sm text-white placeholder:text-slate-300 focus:outline-none focus:border-cyan-400"
+              />
+            )}
             {mode === 'translate' && (
               <select
                 value={targetLanguage}
                 onChange={(e) => setTargetLanguage(e.target.value)}
-                className="min-h-[44px] rounded-full bg-black/75 backdrop-blur-md border border-white/25 px-3 text-xs font-medium text-white focus:outline-none focus:border-cyan-400 cursor-pointer"
+                className="min-h-[42px] mx-auto rounded-full bg-black/80 backdrop-blur-md border border-white/25 px-4 text-xs font-medium text-white focus:outline-none focus:border-cyan-400 cursor-pointer"
               >
                 <option value="Hindi">To Hindi</option>
+                <option value="Marathi">To Marathi (मराठी)</option>
                 <option value="English">To English</option>
                 <option value="Hinglish">To Hinglish</option>
-                <option value="Marathi">To Marathi</option>
                 <option value="Urdu">To Urdu</option>
                 <option value="Arabic">To Arabic</option>
                 <option value="Spanish">To Spanish</option>
@@ -423,21 +773,27 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
           </div>
         )}
 
-        {/* Expandable Google Lens Bottom Results Sheet */}
+        {/* Google-Lens-Style Bottom Results Sheet with Result Tabs & Inline Follow-Up */}
         {result && (
-          <div className="absolute inset-x-0 bottom-0 max-h-[62vh] overflow-y-auto rounded-t-3xl bg-[#0b1220]/98 backdrop-blur-xl border-t border-slate-700/80 p-4 sm:p-5 space-y-3.5 z-20 shadow-[0_-12px_40px_rgba(0,0,0,0.75)]">
-            <div className="w-10 h-1 rounded-full bg-slate-600 mx-auto" />
+          <div className="absolute inset-x-0 bottom-0 max-h-[70vh] overflow-y-auto rounded-t-3xl bg-[#18191D]/98 backdrop-blur-xl border-t border-white/15 p-4 sm:p-5 space-y-3.5 z-20 shadow-[0_-12px_40px_rgba(0,0,0,0.85)]">
+            <div className="w-10 h-1 rounded-full bg-white/25 mx-auto" />
 
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-cyan-300 text-xs font-semibold">
-                <Sparkles className="w-4 h-4" />
-                <span>Lens Results</span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-[#8AB4F8] text-xs font-semibold">
+                <Sparkles className="w-4 h-4 shrink-0" />
+                <span>
+                  {result.detectedType === 'math'
+                    ? 'Homework Solution'
+                    : result.detectedType === 'translate'
+                    ? 'Translation'
+                    : 'J.A.R.V.I.S. Lens'}
+                </span>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <button
                   type="button"
                   onClick={handleCopyResult}
-                  className="min-h-[36px] px-3 py-1 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[40px] px-3 py-1.5 rounded-full bg-[#28292D] hover:bg-[#33353A] text-[#E8EAED] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
                 >
                   {copiedText ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                   <span>{copiedText ? 'Copied' : 'Copy'}</span>
@@ -445,8 +801,8 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
                 {result.spokenReply && (
                   <button
                     type="button"
-                    onClick={() => onSpeakReply(result.spokenReply)}
-                    className="min-h-[36px] px-3 py-1 rounded-full bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 text-xs flex items-center gap-1.5 cursor-pointer"
+                    onClick={() => onSpeakReply(result.spokenReply, result.detectedLangCode)}
+                    className="min-h-[40px] px-3 py-1.5 rounded-full bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
                   >
                     <Volume2 className="w-3.5 h-3.5" />
                     <span>Listen</span>
@@ -454,8 +810,25 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
                 )}
                 <button
                   type="button"
-                  onClick={() => setResult(null)}
-                  className="min-w-[36px] min-h-[36px] rounded-full bg-slate-800 hover:bg-slate-700 flex items-center justify-center text-slate-300 cursor-pointer"
+                  onClick={stopEverything}
+                  className={`min-h-[40px] px-3 py-1.5 rounded-full border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    isSpeaking
+                      ? 'bg-red-600 hover:bg-red-500 border-red-400 text-white shadow-[0_0_16px_rgba(239,68,68,0.45)]'
+                      : 'bg-[#28292D] hover:bg-red-600/30 border-red-400/40 text-red-300'
+                  }`}
+                  title="Stop voice reading"
+                  aria-label="Stop voice"
+                >
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                  <span>Stop</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopEverything();
+                    setResult(null);
+                  }}
+                  className="min-w-[40px] min-h-[40px] rounded-full bg-[#28292D] hover:bg-[#33353A] flex items-center justify-center text-[#C4C7C5] cursor-pointer"
                   aria-label="Hide results"
                 >
                   <X className="w-4 h-4" />
@@ -463,20 +836,167 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
               </div>
             </div>
 
-            {result.extractedText && (
-              <div className="p-3 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200 break-words leading-relaxed">
-                {result.extractedText}
+            {/* Google-Lens Tab Strip (All | Homework | Translate | Matches) */}
+            <div className="flex items-center gap-5 border-b border-white/10 overflow-x-auto text-xs font-medium px-1">
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'homework', label: 'Homework' },
+                  { id: 'translate', label: 'Translate' },
+                  { id: 'matches', label: 'Matches' },
+                ] as Array<{ id: LensResultTab; label: string }>
+              ).map((tab) => {
+                const active = resultTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setResultTab(tab.id);
+                      if (tab.id === 'homework' && mode !== 'math' && capturedDataUrl) {
+                        setMode('math');
+                        analyzeImage(capturedDataUrl, 'math');
+                      } else if (tab.id === 'translate' && mode !== 'translate' && capturedDataUrl) {
+                        setMode('translate');
+                        analyzeImage(capturedDataUrl, 'translate');
+                      }
+                    }}
+                    className={`min-h-[38px] pb-2 border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                      active
+                        ? 'border-[#8AB4F8] text-[#8AB4F8]'
+                        : 'border-transparent text-[#9AA0A6] hover:text-white'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {resultTab === 'translate' && (
+              <div className="flex items-center gap-2">
+                <select
+                  value={targetLanguage}
+                  onChange={(e) => {
+                    const nextLang = e.target.value;
+                    setTargetLanguage(nextLang);
+                    setMode('translate');
+                  }}
+                  className="min-h-[40px] rounded-xl bg-[#242529] border border-white/15 px-3 text-xs text-white focus:outline-none focus:border-[#8AB4F8]"
+                >
+                  <option value="Hindi">To Hindi</option>
+                  <option value="Marathi">To Marathi (मराठी)</option>
+                  <option value="English">To English</option>
+                  <option value="Hinglish">To Hinglish</option>
+                  <option value="Urdu">To Urdu</option>
+                  <option value="Arabic">To Arabic</option>
+                  <option value="Spanish">To Spanish</option>
+                </select>
+                {capturedDataUrl && (
+                  <button
+                    type="button"
+                    onClick={() => analyzeImage(capturedDataUrl, 'translate')}
+                    className="min-h-[40px] px-3.5 rounded-xl bg-[#8AB4F8] text-[#1A1B1E] text-xs font-semibold cursor-pointer"
+                  >
+                    Re-translate
+                  </button>
+                )}
               </div>
             )}
 
-            <p className="text-sm sm:text-base text-white leading-relaxed whitespace-pre-wrap">
-              {result.spokenReply || result.englishSummary}
-            </p>
+            {resultTab !== 'matches' ? (
+              <>
+                {result.extractedText && (
+                  <div className="p-3.5 rounded-2xl bg-[#222328] border border-white/10 space-y-1">
+                    <div className="text-[11px] font-medium text-[#9AA0A6]">Scanned Question / Text</div>
+                    <div className="text-sm text-[#E8EAED] break-words leading-relaxed whitespace-pre-wrap">
+                      {result.extractedText}
+                    </div>
+                  </div>
+                )}
 
-            {result.englishSummary && result.spokenReply && result.englishSummary !== result.spokenReply && (
-              <p className="text-xs text-slate-400 border-t border-slate-800 pt-2 leading-relaxed">
-                {result.englishSummary}
-              </p>
+                {result.finalAnswer && (
+                  <div className="p-4 rounded-2xl bg-[#1E2A38] border border-[#8AB4F8]/35 space-y-1">
+                    <div className="text-[11px] font-semibold text-[#8AB4F8]">Answer</div>
+                    <div className="text-base sm:text-lg font-semibold text-white leading-relaxed whitespace-pre-wrap">
+                      {result.finalAnswer}
+                    </div>
+                  </div>
+                )}
+
+                {result.steps && result.steps.length > 0 && (
+                  <div className="p-3.5 rounded-2xl bg-[#222328] border border-white/10 space-y-2">
+                    <div className="text-[11px] font-medium text-[#9AA0A6]">Step-by-Step Explanation</div>
+                    <ol className="space-y-1.5 text-sm text-[#E8EAED] leading-relaxed">
+                      {result.steps.map((step, idx) => (
+                        <li key={idx} className="flex items-start gap-2.5">
+                          <span className="text-xs font-semibold text-[#8AB4F8] tabular-nums mt-0.5 shrink-0">
+                            {idx + 1}.
+                          </span>
+                          <span className="whitespace-pre-wrap">{step}</span>
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                )}
+
+                {result.spokenReply && result.spokenReply !== result.finalAnswer && (
+                  <p className="text-sm text-[#D2D5DB] leading-relaxed whitespace-pre-wrap">
+                    {result.spokenReply}
+                  </p>
+                )}
+              </>
+            ) : (
+              <div className="space-y-2.5">
+                <p className="text-xs text-[#9AA0A6]">
+                  Explore web, image, or video matches for this scanned item:
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={searchQueryOnGoogle}
+                    className="min-h-[46px] p-3 rounded-2xl bg-[#222328] hover:bg-[#2C2E35] border border-white/10 flex items-center justify-between text-left text-xs text-white cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Globe className="w-4 h-4 text-[#8AB4F8]" />
+                      <span>Google Web Matches</span>
+                    </span>
+                    <ExternalLink className="w-3.5 h-3.5 text-[#9AA0A6]" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const q = (result.extractedText || result.finalAnswer || result.englishSummary || '').trim();
+                      if (!q) return;
+                      openExternalWebOrApp(`https://www.google.com/search?tbm=isch&q=${encodeURIComponent(q.slice(0, 120))}`);
+                    }}
+                    className="min-h-[46px] p-3 rounded-2xl bg-[#222328] hover:bg-[#2C2E35] border border-white/10 flex items-center justify-between text-left text-xs text-white cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Image className="w-4 h-4 text-emerald-400" />
+                      <span>Google Image Matches</span>
+                    </span>
+                    <ExternalLink className="w-3.5 h-3.5 text-[#9AA0A6]" />
+                  </button>
+                  {(result.suggestedVideoQuery || result.extractedText) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const q = (result.suggestedVideoQuery || result.extractedText || result.finalAnswer || '').trim();
+                        if (!q) return;
+                        openExternalWebOrApp(`https://www.youtube.com/results?search_query=${encodeURIComponent(q.slice(0, 120))}`);
+                      }}
+                      className="min-h-[46px] p-3 rounded-2xl bg-[#222328] hover:bg-[#2C2E35] border border-white/10 flex items-center justify-between text-left text-xs text-white cursor-pointer sm:col-span-2"
+                    >
+                      <span className="flex items-center gap-2">
+                        <PlayCircle className="w-4 h-4 text-red-400" />
+                        <span>Watch Explanation on YouTube</span>
+                      </span>
+                      <ExternalLink className="w-3.5 h-3.5 text-[#9AA0A6]" />
+                    </button>
+                  )}
+                </div>
+              </div>
             )}
 
             <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -484,7 +1004,7 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
                 <button
                   type="button"
                   onClick={() => openExternalWebOrApp(result.detectedQrValue!)}
-                  className="min-h-[42px] px-4 py-2 rounded-full bg-emerald-500 hover:bg-emerald-400 text-black font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[44px] px-4 py-2 rounded-full bg-emerald-500 hover:bg-emerald-400 text-black font-medium text-xs inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <ExternalLink className="w-4 h-4" />
                   <span>Open Scanned Link</span>
@@ -494,40 +1014,71 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
                 <button
                   type="button"
                   onClick={searchQueryOnGoogle}
-                  className="min-h-[42px] px-4 py-2 rounded-full bg-slate-800 hover:bg-slate-700 text-white font-medium text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[44px] px-4 py-2 rounded-full bg-[#28292D] hover:bg-[#33353A] text-white font-medium text-xs inline-flex items-center gap-1.5 cursor-pointer"
                 >
-                  <Globe className="w-4 h-4 text-cyan-300" />
+                  <Globe className="w-4 h-4 text-[#8AB4F8]" />
                   <span>Search on Google</span>
                 </button>
               )}
             </div>
+
+            {/* Inline "Ask anything" follow-up bar over the cropped scan */}
+            {capturedDataUrl && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const q = followUpInput.trim();
+                  if (!q || isAnalyzing) return;
+                  setPromptInput(q);
+                  setFollowUpInput('');
+                  analyzeImage(capturedDataUrl, mode, q, true);
+                }}
+                className="flex items-center gap-2 pt-1"
+              >
+                <input
+                  type="text"
+                  value={followUpInput}
+                  onChange={(e) => setFollowUpInput(e.target.value)}
+                  placeholder="Ask anything about this photo (Hindi / Marathi / English)..."
+                  className="flex-1 min-w-0 min-h-[44px] rounded-full bg-[#28292D] border border-white/15 px-4 text-xs sm:text-sm text-white placeholder:text-[#9AA0A6] focus:outline-none focus:border-[#8AB4F8]"
+                />
+                <button
+                  type="submit"
+                  disabled={!followUpInput.trim() || isAnalyzing}
+                  className="min-w-[44px] min-h-[44px] rounded-full bg-[#8AB4F8] hover:bg-[#AECBFA] disabled:opacity-40 text-[#1A1B1E] flex items-center justify-center cursor-pointer shrink-0"
+                  aria-label="Ask follow-up"
+                >
+                  <ArrowUp className="w-4 h-4" />
+                </button>
+              </form>
+            )}
           </div>
         )}
       </div>
 
-      {/* Bottom Google-Lens Camera Dock: Gallery (Left) | Magnifying Shutter (Center) | Retake/Scan (Right) + Mode Strip */}
-      <div className="bg-[#090d16] border-t border-slate-800/80 px-4 pt-3 pb-4 space-y-3">
-        <div className="max-w-md mx-auto flex items-center justify-between">
-          {/* Gallery Picker Button (Bottom-Left like Google Lens) */}
+      {/* Exact Google-Lens Bottom Camera Dock */}
+      <div className="bg-black px-4 pt-3 pb-4 space-y-3 shrink-0">
+        <div className="max-w-sm mx-auto flex items-center justify-between">
+          {/* Bottom-Left Gallery Picker Circle */}
           <label
-            className="min-w-[48px] min-h-[48px] rounded-full bg-slate-900 border border-slate-700 hover:border-cyan-400 flex items-center justify-center text-slate-200 cursor-pointer"
+            className="w-12 h-12 rounded-full bg-[#242529] border border-white/15 hover:border-white/40 flex items-center justify-center text-[#E8EAED] cursor-pointer"
             title="Pick photo from gallery"
           >
             <ImagePlus className="w-5 h-5" />
             <input type="file" accept="image/*" onChange={handleImageFileUpload} className="hidden" />
           </label>
 
-          {/* Iconic Google Lens Center Search Shutter Button */}
+          {/* Center Large White Circular Search Shutter */}
           {!capturedDataUrl ? (
             <button
               type="button"
               onClick={captureFromVideo}
               disabled={!cameraActive || isAnalyzing}
-              className="w-16 h-16 rounded-full border-[3px] border-white p-1 flex items-center justify-center disabled:opacity-40 active:scale-95 transition-transform cursor-pointer"
-              title="Tap to scan with Lens"
+              className="w-[68px] h-[68px] rounded-full border-[3px] border-white p-1 flex items-center justify-center disabled:opacity-40 active:scale-95 transition-transform cursor-pointer"
+              title="Tap to search with Lens"
               aria-label="Scan with Lens"
             >
-              <span className="w-full h-full rounded-full bg-white flex items-center justify-center text-slate-950 shadow-[0_0_20px_rgba(255,255,255,0.4)]">
+              <span className="w-full h-full rounded-full bg-white flex items-center justify-center text-[#1A1B1E] shadow-[0_0_20px_rgba(255,255,255,0.35)]">
                 <Search className="w-6 h-6" />
               </span>
             </button>
@@ -536,39 +1087,49 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
               type="button"
               onClick={() => analyzeImage(capturedDataUrl, mode)}
               disabled={isAnalyzing}
-              className="w-16 h-16 rounded-full border-[3px] border-cyan-400 p-1 flex items-center justify-center disabled:opacity-40 active:scale-95 transition-transform cursor-pointer"
+              className="w-[68px] h-[68px] rounded-full border-[3px] border-[#8AB4F8] p-1 flex items-center justify-center disabled:opacity-40 active:scale-95 transition-transform cursor-pointer"
               title="Re-scan photo"
               aria-label="Re-scan photo"
             >
-              <span className="w-full h-full rounded-full bg-cyan-400 flex items-center justify-center text-black">
+              <span className="w-full h-full rounded-full bg-[#8AB4F8] flex items-center justify-center text-[#1A1B1E]">
                 <Search className="w-6 h-6" />
               </span>
             </button>
           )}
 
-          {/* New Photo / Live Camera Switch (Bottom-Right) */}
-          <div className="min-w-[48px] min-h-[48px] flex items-center justify-end">
-            {capturedDataUrl ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setCapturedDataUrl('');
-                  setResult(null);
-                }}
-                className="min-w-[48px] min-h-[48px] rounded-full bg-slate-900 border border-slate-700 hover:border-cyan-400 flex items-center justify-center text-slate-200 cursor-pointer"
-                title="Live camera"
-                aria-label="Back to live camera"
-              >
-                <Camera className="w-5 h-5" />
-              </button>
-            ) : (
-              <div className="w-12 h-12" aria-hidden="true" />
-            )}
-          </div>
+          {/* Bottom-Right Note Toggle or Live Camera Reset */}
+          {capturedDataUrl ? (
+            <button
+              type="button"
+              onClick={() => {
+                setCapturedDataUrl('');
+                setResult(null);
+              }}
+              className="w-12 h-12 rounded-full bg-[#242529] border border-white/15 hover:border-white/40 flex items-center justify-center text-[#E8EAED] cursor-pointer"
+              title="Back to live camera"
+              aria-label="Back to live camera"
+            >
+              <Camera className="w-5 h-5" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setShowNoteBar((v) => !v)}
+              className={`w-12 h-12 rounded-full border flex items-center justify-center cursor-pointer transition-colors ${
+                showNoteBar || promptInput
+                  ? 'bg-[#3C4043] border-[#8AB4F8]/70 text-[#8AB4F8]'
+                  : 'bg-[#242529] border-white/15 text-[#E8EAED] hover:border-white/40'
+              }`}
+              title="Ask question about image"
+              aria-label="Ask question"
+            >
+              <MessageSquarePlus className="w-5 h-5" />
+            </button>
+          )}
         </div>
 
-        {/* Google Lens Horizontal Mode Selector Strip */}
-        <div className="max-w-lg mx-auto flex items-center justify-center gap-2 overflow-x-auto pb-0.5">
+        {/* Single Dark Rounded Pill Mode Tabs (Search | Translate | Homework | QR) matching Screenshot */}
+        <div className="max-w-sm mx-auto rounded-full bg-[#1F2024] p-1 grid grid-cols-4 gap-0.5">
           {MODE_OPTIONS.map((m) => {
             const Icon = m.icon;
             const active = mode === m.id;
@@ -582,13 +1143,13 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
                     analyzeImage(capturedDataUrl, m.id);
                   }
                 }}
-                className={`min-h-[40px] shrink-0 px-3.5 py-1.5 rounded-full text-xs font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
+                className={`min-h-[46px] rounded-full flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
                   active
-                    ? 'bg-cyan-500 text-black font-semibold shadow-[0_0_14px_rgba(34,211,238,0.35)]'
-                    : 'bg-slate-900 text-slate-300 hover:text-white border border-slate-800'
+                    ? 'bg-[#2D2F36] text-[#8AB4F8]'
+                    : 'text-[#C4C7C5] hover:text-white'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" />
+                <Icon className="w-4 h-4" />
                 <span>{m.label}</span>
               </button>
             );

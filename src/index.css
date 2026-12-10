@@ -9,10 +9,25 @@
     --hud-bg: #030712;
   }
 
+  html,
+  body,
+  #root {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: hidden;
+    overscroll-behavior-x: none;
+  }
+
   body {
     background-color: #030712;
     color: #e2e8f0;
     font-family: 'Chakra Petch', system-ui, sans-serif;
+    touch-action: pan-y;
+  }
+
+  .overflow-x-auto {
+    touch-action: pan-x;
+    overscroll-behavior-x: contain;
   }
 
   h1, h2, h3, .font-orbitron {

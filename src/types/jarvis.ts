@@ -137,6 +137,8 @@ export interface CommandLog {
     terminalCommand?: string;
     mediaAction?: string;
     searchQuery?: string;
+    autoPlayVideo?: boolean;
+    expectFollowUp?: boolean;
     noteContent?: string;
     targetLanguage?: string;
     targetLanguageCode?: string;

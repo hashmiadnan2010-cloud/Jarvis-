@@ -174,9 +174,23 @@ export function isHighConfidenceFastAction(command: string, parsedLocal: { inten
     return true;
   }
   if (intent === 'LAUNCH_APP') {
+    const wordCount = lower.split(/\s+/).filter(Boolean).length;
+    const isComplexQuestion =
+      wordCount > 6 ||
+      /[?？]/.test(command) ||
+      /\b(what|why|how|who|when|which|kaise|kaisa|kaisi|kya|kaun|kahan|batao|bataiye|samjhao|explain|answer)\b/i.test(lower) ||
+      /क्या|क्यों|कैसे|कैसा|कैसी|कौन|कहाँ|कहां|बताओ|बताइए|समझाओ/.test(command);
+    if (isComplexQuestion) return false;
     return /\b(open|launch|start|kholo|chalu|play)\b|खोलो|चलाओ|चालू/i.test(lower);
   }
   if (intent === 'SEARCH_WEB') {
+    const wordCount = lower.split(/\s+/).filter(Boolean).length;
+    const isComplexProblemOrQuestion =
+      wordCount > 7 ||
+      /[?？]/.test(command) ||
+      /\b(kaise|kaisa|kaisi|how|why|what|which|kaun|kya|kahan|batao|bataiye|samjhao|explain|answer|editing|problem)\b/i.test(lower) ||
+      /क्या|क्यों|कैसे|कैसा|कैसी|कौन|कहाँ|कहां|बताओ|बताइए|समझाओ|एडिटिंग/.test(command);
+    if (isComplexProblemOrQuestion) return false;
     return Boolean(parsedLocal?.actionPayload?.searchQuery);
   }
   if (intent === 'CALL_CONTACT') {
@@ -393,11 +407,15 @@ function extractSpokenPersonNameClient(command: string): string {
   return '';
 }
 
-function extractAppSearchClient(command: string): { appId: string; appLabel: string; searchQuery: string } | null {
+function extractAppSearchClient(
+  command: string
+): { appId: string; appLabel: string; searchQuery: string; autoPlayVideo?: boolean } | null {
   const trimmed = command.trim();
   const lower = trimmed.toLowerCase();
 
   const hasYouTube = /\b(youtube|yt)\b/i.test(lower) || /यूट्यूब/.test(trimmed);
+  const hasVideoCue =
+    /\b(video|videos|tutorial|vlog|shorts|episode|gameplay)\b/i.test(lower) || /वीडियो|ट्यूटोरियल/.test(trimmed);
   const hasSpotify = /\b(spotify)\b/i.test(lower) || /स्पॉटिफाई/.test(trimmed);
   const hasInstagram = /\b(instagram|insta|ig)\b/i.test(lower) || /इंस्टाग्राम|इंस्टा/.test(trimmed);
   const hasGoogle = /\b(google)\b/i.test(lower) || /गूगल/.test(trimmed);
@@ -405,10 +423,14 @@ function extractAppSearchClient(command: string): { appId: string; appLabel: str
   const hasMaps = /\b(google\s*maps?|maps?)\b/i.test(lower) || /मैप्स/.test(trimmed);
   const hasPlayStore = /\b(play\s*store)\b/i.test(lower) || /प्ले\s*स्टोर/.test(trimmed);
 
+  const wantsAutoPlay =
+    /\b(play|chalao|chala\s*do|lagao|laga\s*do|start)\b/i.test(lower) ||
+    /प्ले|चलाओ|चला\s*दो|लगाओ|लगा\s*दो/.test(trimmed);
+
   const hasSearchOrPlayCue =
-    /\b(search|find|look\s*up|watch|sarch)\b/i.test(lower) ||
+    /\b(search|find|look\s*up|watch|sarch|dikhao|dikha\s*do|lagao|laga\s*do|chalao|chala\s*do)\b/i.test(lower) ||
     (!hasSpotify && !hasInstagram && /\bplay\b/i.test(lower)) ||
-    /सर्च|खोजो|ढूंढो|दिखाओ/.test(trimmed);
+    /सर्च|खोजो|ढूंढो|दिखाओ|लगाओ|लगा\s*दो|चलाओ|चला\s*दो|प्ले/.test(trimmed);
 
   if (
     !hasSearchOrPlayCue &&
@@ -420,7 +442,7 @@ function extractAppSearchClient(command: string): { appId: string; appLabel: str
 
   let appId = 'google';
   let appLabel = 'Google';
-  if (hasYouTube) {
+  if (hasYouTube || (hasVideoCue && !hasSpotify && !hasInstagram && !hasGoogle && !hasChrome && !hasPlayStore)) {
     appId = 'youtube';
     appLabel = 'YouTube';
   } else if (hasSpotify) {
@@ -452,17 +474,33 @@ function extractAppSearchClient(command: string): { appId: string; appLabel: str
     .replace(/\b(?:youtube|yt|google|chrome|browser|spotify|instagram|insta|ig|google\s*maps?|play\s*store)\b/gi, ' ')
     .replace(/यूट्यूब|गूगल|स्पॉटिफाई|इंस्टाग्राम|इंस्टा|मैप्स|प्ले\s*स्टोर/g, ' ')
     .replace(/^(?:please|kindly|search|find|look\s*up|watch|play|open|show|karo|sarch)\b[\s,:-]*/i, '')
-    .replace(/^(?:सर्च\s*करो|सर्च\s*कर\s*दो|सर्च|खोजो|ढूंढो|चलाओ|दिखाओ|खोलो|करो)(?=\s|$|[,.:-])[\s,:-]*/g, '')
-    .replace(/\b(?:search|karo|kar\s*do|chalao|dikhao|please|for\s+me)\b[\s.!?,]*$/i, '')
-    .replace(/(?:सर्च\s*करो|सर्च\s*कर\s*दो|सर्च|खोजो|ढूंढो|चलाओ|दिखाओ|करो|कर\s*दो)[\s।.!?,]*$/g, '')
+    .replace(/^(?:सर्च\s*करो|सर्च\s*कर\s*दो|सर्च|खोजो|ढूंढो|चलाओ|दिखाओ|खोलो|लगाओ|करो)(?=\s|$|[,.:-])[\s,:-]*/g, '')
+    .replace(/\b(?:search|karo|kar\s*do|chalao|chala\s*do|lagao|laga\s*do|dikhao|dikha\s*do|play|play\s*karo|play\s*kar\s*do|please|for\s+me|aur|and)\b[\s.!?,]*$/gi, '')
+    .replace(/(?:सर्च\s*करो|सर्च\s*कर\s*दो|सर्च|खोजो|ढूंढो|चलाओ|चला\s*दो|लगाओ|लगा\s*दो|प्ले\s*करो|प्ले\s*कर\s*दो|दिखाओ|करो|कर\s*दो|और)[\s।.!?,]*$/g, '')
     .replace(/^(?:for|about|video|song|on|in|the\s+app)\s+/i, '')
     .replace(/^(?:ऑन|पर|में|पे)\s+/g, '')
     .replace(/^[,.\s:-]+|[,.\s:-]+$/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 
-  if (!query || query.length < 2) return null;
-  return { appId, appLabel, searchQuery: query };
+  const strippedConfirm = query
+    .replace(/^(?:haan|ha|han|yes|ok|okay|ji|theek\s*hai|thik\s*hai|accha|acha|alright|sure|please|yaar|bhai|sir|boss|हाँ|जी|ठीक\s*है|अच्छा|ओके)[,\s]+/i, '')
+    .trim();
+  if (strippedConfirm) query = strippedConfirm;
+
+  const isFillerOnly =
+    /^(?:haan|ha|han|yes|no|nahi|ok|okay|ji|kar|karo|do|de|dena|bhai|sir|yaar|boss|please|video|videos|tutorial|ye|wo|woh|is|uska|uski|use|usko|it|this|that|one|waisi|vaisi|aisa|aisi|wahi|vahi|हाँ|जी|कर|दो|करो|वीडियो|ये|वो|उसका|उसकी|उसे|वही|वैसी|ऐसी|लगा|चला|प्ले)(?:\s+(?:haan|ha|han|yes|no|nahi|ok|okay|ji|kar|karo|do|de|dena|bhai|sir|yaar|boss|please|video|videos|tutorial|ye|wo|woh|is|uska|uski|use|usko|it|this|that|one|waisi|vaisi|aisa|aisi|wahi|vahi|हाँ|जी|कर|दो|करो|वीडियो|ये|वो|उसका|उसकी|उसे|वही|वैसी|ऐसी|लगा|चला|प्ले))*$/i.test(
+      query
+    );
+
+  if (!query || query.length < 3 || isFillerOnly) return null;
+  if (
+    query.split(/\s+/).length > 9 &&
+    (/\b(kaise|kaisa|kaisi|how|why|what|which|kaun|kya|kahan|batao)\b/i.test(lower) || /[?？]|कैस|क्या|कौन/.test(trimmed))
+  ) {
+    return null;
+  }
+  return { appId, appLabel, searchQuery: query, autoPlayVideo: appId === 'youtube' && wantsAutoPlay };
 }
 
 function extractWhatsAppMessageClient(command: string, contactNameHint: string): string {
@@ -673,7 +711,13 @@ function extractMusicCommandClient(command: string): { mediaAction: 'play' | 'pa
       (/\b(play|connect|song|songs|music|gaana|gana|chalao|bajao)\b|चलाओ|बजाओ|सॉन्ग|गाना/i.test(command))) &&
     !/\b(search|find)\b|सर्च/i.test(command);
 
-  const isNonMusicPlay = /\b(play\s*store|playstore|game|games|video|youtube|yt|instagram|whatsapp|pubg|bgmi|free\s*fire)\b/i.test(lower);
+  const isNonMusicPlay = /\b(play\s*store|playstore|game|games|video|videos|tutorial|editing|edit|youtube|yt|instagram|whatsapp|pubg|bgmi|free\s*fire)\b/i.test(lower);
+  const isBareConfirmPlay = /^(?:(?:hey|ok|okay|haan|ha|han|yes|ji|हाँ|जी)[,\s]+)*(?:play|chalao|chala\s*do|lagao|laga\s*do)(?:\s+(?:kar\s*do|karo|do|de|dena|it|this|that|ye|wo|woh|na|please|plz))*\s*$/i.test(
+    lower
+  );
+  if (isBareConfirmPlay) return null;
+
+  const hasExplicitSongWord = /\b(spotify|song|songs|music|track|gaana|gana)\b|स्पॉटिफाई|सॉन्ग|गाना|म्यूजिक/i.test(command);
   const hasPlaySong =
     hasSpotifyPlay ||
     (!isNonMusicPlay && /\b(?:play|bajao|chalao)\s+[\p{L}\p{M}0-9'&-]+/u.test(lower)) ||
@@ -684,11 +728,13 @@ function extractMusicCommandClient(command: string): { mediaAction: 'play' | 'pa
   if (!hasPlaySong) return null;
 
   const songQuery = command
-    .replace(/^(?:hey|hay|hi|ok|please|हे)[,\s]+(?:jarvis|जार्विस)[,\s:-]*/i, '')
-    .replace(/\b(?:play|resume|start|connect|spotify|lock\s*screen|lockscreen|lock|screen|direct|directly|koi\s*bhi|kaun\s*se\s*bhi|kuch|bhi|on|in|pe|par|se|ke\s*upar|karke|kar\s*ke|and|to|with|a|the|some|any|song|songs|music|track|gaana|gana|bajao|chalao|karo|kar\s*do|please)\b/gi, ' ')
-    .replace(/प्ले|सॉन्ग|गाना|म्यूजिक|चलाओ|बजाओ|करो|कर\s*दो|स्पॉटिफाई|से|कनेक्ट|करके|लॉक\s*स्क्रीन|लॉक|स्क्रीन|के\s*ऊपर|पर|में|पे|डायरेक्ट|कुछ|कोई\s*भी/g, ' ')
+    .replace(/^(?:hey|hay|hi|ok|okay|yes|ha|haan|ji|please|हे|हाँ|जी)[,\s]+(?:jarvis|जार्विस)?[,\s:-]*/i, '')
+    .replace(/\b(?:play|resume|start|connect|spotify|lock\s*screen|lockscreen|lock|screen|direct|directly|koi\s*bhi|kaun\s*se\s*bhi|kuch|bhi|on|in|pe|par|se|ke\s*upar|karke|kar\s*ke|and|to|with|a|the|some|any|song|songs|music|track|gaana|gana|bajao|chalao|karo|kar\s*do|please|haan|ha|han|yes|ok|okay|ji|it|this|that)\b/gi, ' ')
+    .replace(/प्ले|सॉन्ग|गाना|म्यूजिक|चलाओ|बजाओ|करो|कर\s*दो|स्पॉटिफाई|से|कनेक्ट|करके|लॉक\s*स्क्रीन|लॉक|स्क्रीन|के\s*ऊपर|पर|में|पे|डायरेक्ट|कुछ|कोई\s*भी|हाँ|जी/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+
+  if (!hasExplicitSongWord && songQuery.length < 2) return null;
 
   return { mediaAction: 'play', songQuery };
 }
@@ -1576,11 +1622,9 @@ export function parseCommandLocallyClient(
     uiTarget = uiControlCmd.uiTarget;
     uiText = uiControlCmd.uiText;
   } else if (
-    lower.includes('volume') ||
-    lower.includes('sound') ||
-    lower.includes('aawaz') ||
-    lower.includes('mute') ||
-    lower.includes('audio')
+    (lower.includes('volume') || lower.includes('aawaz') || lower.includes('mute') ||
+      ((lower.includes('sound') || lower.includes('audio')) && /\b(up|down|high|low|max|full|half|increase|decrease|set|kam|zyada|badhao|\d+)\b/i.test(lower))) &&
+    !/\b(editing|edit|tutorial|video|app|kaise)\b/i.test(lower)
   ) {
     intent = 'SYSTEM_VOLUME';
     if (lower.includes('mute')) vol = 0;
@@ -1591,11 +1635,10 @@ export function parseCommandLocallyClient(
       vol = m ? Math.min(100, Math.max(0, parseInt(m[0], 10))) : 75;
     }
   } else if (
-    lower.includes('bright') ||
-    lower.includes('roshni') ||
-    lower.includes('screen') ||
-    lower.includes('display') ||
-    lower.includes('dim')
+    (lower.includes('bright') || lower.includes('roshni') ||
+      ((lower.includes('screen') || lower.includes('display') || lower.includes('dim')) &&
+        /\b(bright|brightness|dim|dark|light|full|max|kam|zyada|badhao|ghatao|\d+%?)\b/i.test(lower))) &&
+    !/\bgreen\s*screen\b|\b(editing|edit|tutorial|photo|image|app|kaise|kaunsa)\b/i.test(lower)
   ) {
     intent = 'SYSTEM_BRIGHTNESS';
     if (lower.includes('dim') || lower.includes('night')) br = 30;
@@ -2072,6 +2115,7 @@ export function parseCommandLocallyClient(
       recipientPhone: phone,
       message: msg,
       searchQuery: searchQuery || undefined,
+      autoPlayVideo: appSearch?.autoPlayVideo,
       mediaAction,
       volumeLevel: vol,
       brightnessLevel: br,

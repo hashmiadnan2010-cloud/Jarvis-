@@ -144,8 +144,8 @@ export function solveAdvancedCalculation(command: string, isHindi: boolean): str
   const raw = String(command || '').trim();
   const lower = raw.toLowerCase();
 
-  // 1. Percentage queries: "15% of 2400", "2400 ka 18 percent"
-  const pctEn = lower.match(/(\d+(?:\.\d+)?)\s*(?:%|percent)\s+of\s+(\d+(?:\.\d+)?)/);
+  // 1. Percentage queries (standalone only): "15% of 2400", "2400 ka 18 percent"
+  const pctEn = lower.match(/^(?:what\s+is\s+)?(\d+(?:\.\d+)?)\s*(?:%|percent)\s+of\s+(\d+(?:\.\d+)?)\s*\??$/);
   if (pctEn) {
     const p = parseFloat(pctEn[1]);
     const base = parseFloat(pctEn[2]);
@@ -154,7 +154,7 @@ export function solveAdvancedCalculation(command: string, isHindi: boolean): str
       ? `जी सर, ${base} का ${p}% = ${val} होता है।`
       : `Yes sir, ${p}% of ${base} is ${val}.`;
   }
-  const pctHi = lower.match(/(\d+(?:\.\d+)?)\s*(?:ka|के|की)\s+(\d+(?:\.\d+)?)\s*(?:%|percent|pratishat|प्रतिशत)/);
+  const pctHi = lower.match(/^(\d+(?:\.\d+)?)\s*(?:ka|के|की)\s+(\d+(?:\.\d+)?)\s*(?:%|percent|pratishat|प्रतिशत)(?:\s+kitna.*)?\??$/);
   if (pctHi) {
     const base = parseFloat(pctHi[1]);
     const p = parseFloat(pctHi[2]);

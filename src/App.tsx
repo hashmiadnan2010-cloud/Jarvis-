@@ -22,11 +22,13 @@ import {
   Battery,
   BatteryWarning,
   Download,
+  Monitor,
   Scan,
 } from 'lucide-react';
 import { ArcReactorHUD, ProactiveHudTip } from './components/ArcReactorHUD';
 import { BossControlPanel } from './components/BossControlPanel';
 import { CameraLensModal } from './components/CameraLensModal';
+import { LiveAssistInitialMode, LiveAssistModal } from './components/LiveAssistModal';
 import { SearchModal } from './components/SearchModal';
 import { PCControlsPanel } from './components/PCControlsPanel';
 import { TerminalConsole } from './components/TerminalConsole';
@@ -90,6 +92,7 @@ import {
   setNativeAlarm,
   setNativeTimer,
   setPhoneRingerMode,
+  stopNativeLiveScreenShare,
   syncAssistantNativeConfig,
   syncOwnerProfileToNative,
   toggleBackgroundKeepAlive,
@@ -519,6 +522,7 @@ export default function App() {
   const [isDownloadOpen, setIsDownloadOpen] = useState<boolean>(false);
   const [isCameraLensOpen, setIsCameraLensOpen] = useState<boolean>(false);
   const [isSearchPageOpen, setIsSearchPageOpen] = useState<boolean>(false);
+  const [liveAssistMode, setLiveAssistMode] = useState<LiveAssistInitialMode | null>(null);
 
   // Mini App Modals (Camera, Calculator)
   const [activeOverlayApp, setActiveOverlayApp] = useState<'camera' | 'calculator' | null>(null);
@@ -1044,6 +1048,25 @@ export default function App() {
         setLatestEnglishAction('Stopped speaking and cancelled active tasks.');
         return;
       }
+      if (
+        /\b(?:share\s+(?:my\s+)?screen|screen\s+share|live\s+screen|circle\s+(?:to\s+search|and\s+ask|screen)|share\s+screen\s+with\s+live)\b/i.test(clean) ||
+        /(?:स्क्रीन\s*शेयर|लाइव\s*स्क्रीन|सर्कल\s*(?:टू\s*सर्च|एंड\s*आस्क))/.test(clean)
+      ) {
+        const wantCircle = /\bcircle\b|सर्कल/i.test(clean);
+        jarvisAudio.playTaskSuccess();
+        setIsCameraLensOpen(false);
+        setIsSearchPageOpen(false);
+        setLiveAssistMode(wantCircle ? 'circle_screen' : 'live_screen');
+        const ack =
+          (voiceSettings.language || 'English') === 'Hindi'
+            ? 'जी सर, लाइव स्क्रीन शेयर चालू कर दिया है।'
+            : 'Yes sir, Live Screen Share is open.';
+        setHudStatus('Live Screen Share Active');
+        setLatestEnglishAction('Opened J.A.R.V.I.S. Live Screen Share & Circle-to-Search.');
+        setLatestHindiVoice(ack);
+        speakHindiVoice(ack);
+        return;
+      }
       if (isProcessingRef.current) return;
 
       const myGen = ++commandGenRef.current;
@@ -1130,9 +1153,17 @@ export default function App() {
         } else {
           // Give Gemini full room to respond with human-like Hinglish/English intelligence & screen reading
           const candidateBases = getJarvisApiBaseUrls();
-          const fetchTimeoutMs = isAndroidNativeApp() ? 5500 : 5000;
+          const fetchTimeoutMs = isAndroidNativeApp() ? 6500 : 6200;
+          const isActionOrHowToProblem =
+            /\b(youtube|video|videos|tutorial|play|lagao|laga\s*do|chalao|chala\s*do|dikhao|app|kaise|kaisa|kaisi|editing|edit|kahan|kaunsa|kaun\s*sa|movie|anime|haan|yes|open|install|download)\b/i.test(
+              commandText
+            ) ||
+            /यूट्यूब|वीडियो|ट्यूटोरियल|प्ले|लगाओ|चलाओ|दिखाओ|ऐप|कैसे|कैसा|कैसी|एडिटिंग|कहाँ|कहां|कौन\s*सा|मूवी|एनिमे|हाँ|खोलो/.test(
+              commandText
+            ) ||
+            commandText.trim().split(/\s+/).length > 7;
           const livePromise =
-            localCandidate.intent === 'SCREEN_ASSIST'
+            localCandidate.intent === 'SCREEN_ASSIST' || isActionOrHowToProblem
               ? Promise.resolve(null)
               : resolveLiveKnowledgeAnswer(
                   commandText,
@@ -1388,6 +1419,14 @@ export default function App() {
         jarvisAudio.playTaskSuccess();
         speakHindiVoice(finalVoiceReply, targetLangCodeForSpeech);
 
+        const hasQuestionFollowUp =
+          Boolean(actionPayload?.expectFollowUp) ||
+          ((intent === 'GENERAL_CONVERSATION' || !intent) &&
+            (/[?？]/.test(finalVoiceReply) || /(?:कर\s*दूँ|चला\s*दूँ|खोल\s*दूँ|चाहते\s*हैं)/.test(finalVoiceReply)));
+        if (hasQuestionFollowUp) {
+          jarvisSpeech.openCommandWindow(14000);
+        }
+
         const newLog: CommandLog = {
           id: `cmd-${Date.now()}`,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
@@ -1547,8 +1586,9 @@ export default function App() {
         } else if (intent === 'SEARCH_WEB') {
           const searchAppId = String(actionPayload.appId || 'youtube').toLowerCase();
           const searchQuery = String(actionPayload.searchQuery || clean).trim();
+          const shouldAutoPlay = Boolean(actionPayload.autoPlayVideo);
           jarvisSpeech.closeCommandWindow();
-          searchInsidePhoneApp(searchAppId, searchQuery);
+          searchInsidePhoneApp(searchAppId, searchQuery, shouldAutoPlay);
           setTerminalLogs((prev) => [
             {
               id: `t-${Date.now()}`,
@@ -1913,13 +1953,35 @@ export default function App() {
       if (m === 'search') {
         jarvisAudio.playTerminalTick();
         setIsCameraLensOpen(false);
+        setLiveAssistMode(null);
         setIsSearchPageOpen(true);
       } else if (m === 'lens' || m === 'camera') {
         jarvisAudio.playTerminalTick();
         setIsSearchPageOpen(false);
+        setLiveAssistMode(null);
         setIsCameraLensOpen(true);
+      } else if (m === 'assist') {
+        jarvisAudio.playTerminalTick();
+        setIsSearchPageOpen(false);
+        setIsCameraLensOpen(false);
+        setLiveAssistMode('assist');
+      } else if (m === 'live_screen_ask') {
+        jarvisAudio.playTerminalTick();
+        setIsSearchPageOpen(false);
+        setIsCameraLensOpen(false);
+        setLiveAssistMode('live_screen');
+      } else if (m === 'circle_screen') {
+        jarvisAudio.playTerminalTick();
+        setIsSearchPageOpen(false);
+        setIsCameraLensOpen(false);
+        setLiveAssistMode('circle_screen');
+      } else if (m === 'stop_live_screen') {
+        stopNativeLiveScreenShare();
+        setLiveAssistMode(null);
+        cancelAllActiveExecution(false);
       } else if (m === 'voice') {
         setIsSearchPageOpen(false);
+        setLiveAssistMode(null);
         jarvisSpeech.startListening(true);
         jarvisSpeech.openCommandWindow(12000);
         setWakeWordDetected(true);
@@ -2214,13 +2276,13 @@ export default function App() {
   }, [systemState.batteryLevel, speakHindiVoice, voiceSettings.language]);
 
   return (
-    <div className="min-h-screen bg-[#030712] text-slate-100 bg-hud-grid relative flex flex-col">
+    <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-[#030712] text-slate-100 bg-hud-grid relative flex flex-col">
       {/* Sci-Fi Top Navigation Bar */}
-      <header className="border-b border-cyan-900/60 bg-black/95 sticky top-0 z-40 px-4 py-3 flex items-center justify-between">
+      <header className="w-full max-w-full border-b border-cyan-900/60 bg-black/95 sticky top-0 z-40 px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
         {/* Left: Branding & Core status */}
-        <div className="flex items-center gap-3">
-          <div className="relative">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-cyan-500 via-cyan-800 to-black p-0.5 shadow-[0_0_20px_rgba(0,240,255,0.4)]">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="relative shrink-0">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-br from-cyan-500 via-cyan-800 to-black p-0.5 shadow-[0_0_20px_rgba(0,240,255,0.4)]">
               <div className="w-full h-full bg-[#030712] rounded-[10px] flex items-center justify-center">
                 <span className="font-orbitron font-extrabold text-cyan-400 text-sm tracking-tighter">
                   J
@@ -2235,22 +2297,20 @@ export default function App() {
             </span>
           </div>
 
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="font-orbitron font-extrabold text-base tracking-wider text-white">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 sm:gap-2">
+              <h1 className="font-orbitron font-extrabold text-sm sm:text-base tracking-wider text-white truncate">
                 J.A.R.V.I.S.
               </h1>
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-950/80 border border-cyan-500/40 text-cyan-300 font-bold">
-                SYSTEM OS 4.2
+              <span className="hidden xs:inline-flex text-[10px] font-mono px-1.5 py-0.5 rounded bg-cyan-950/80 border border-cyan-500/40 text-cyan-300 font-bold shrink-0">
+                OS 4.2
               </span>
             </div>
-            <p className="text-[11px] font-mono text-slate-400 flex items-center gap-1.5">
+            <p className="text-[10px] sm:text-[11px] font-mono text-slate-400 flex items-center gap-1 truncate">
               <span>WAKE:</span>
-              <strong className="text-cyan-400 font-bold uppercase">"{voiceSettings.wakeWord}"</strong>
-              <span>|</span>
-              <span className="text-emerald-400">VOICE: {(voiceSettings.language || 'English').toUpperCase()}</span>
-              <span>|</span>
-              <span className="text-slate-300">LOGS: ENGLISH</span>
+              <strong className="text-cyan-400 font-bold uppercase truncate max-w-[70px] sm:max-w-none">"{voiceSettings.wakeWord}"</strong>
+              <span className="hidden sm:inline">|</span>
+              <span className="hidden sm:inline text-emerald-400">VOICE: {(voiceSettings.language || 'English').toUpperCase()}</span>
             </p>
           </div>
         </div>
@@ -2286,7 +2346,7 @@ export default function App() {
         </div>
 
         {/* Right: Actions, Native Bridge & Settings */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 min-w-0">
           {/* Low Battery Status Badge & Re-trigger */}
           {systemState.batteryLevel < 15 && (
             <button
@@ -2391,6 +2451,20 @@ export default function App() {
             <span className="hidden lg:inline">LENS</span>
           </button>
 
+          {/* Live Screen Share & Power Assist Launcher (>=44px touch target) */}
+          <button
+            type="button"
+            onClick={() => {
+              jarvisAudio.playTerminalTick();
+              setLiveAssistMode('assist');
+            }}
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border border-blue-400/50 bg-blue-950/60 hover:bg-blue-900/60 text-blue-200 text-xs font-mono font-bold transition-all cursor-pointer"
+            title="Share Screen with Live & Circle-to-Search"
+          >
+            <Monitor className="w-4 h-4 text-blue-300" />
+            <span className="hidden lg:inline">LIVE</span>
+          </button>
+
           {/* PC Companion Bridge Launcher */}
           <button
             onClick={() => {
@@ -2463,9 +2537,9 @@ export default function App() {
       </div>
 
       {/* Main Content Area */}
-      <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 space-y-6">
+      <main className="flex-1 max-w-7xl w-full min-w-0 mx-auto p-3 sm:p-6 space-y-5 overflow-x-hidden">
         {/* Quick Voice Command Chips Bar */}
-        <div className="flex items-center gap-2 overflow-x-auto pb-1 text-xs font-mono scrollbar-thin">
+        <div className="w-full max-w-full flex items-center gap-2 overflow-x-auto pb-1 text-xs font-mono scrollbar-thin">
           <span className="text-cyan-400 font-bold shrink-0 flex items-center gap-1">
             <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
             TRY SAYING:
@@ -2562,6 +2636,7 @@ export default function App() {
                     setDismissedTipIds((prev) => [...prev, activeTip!.id]);
                   }
                 }}
+                onStopSpeaking={() => cancelAllActiveExecution(false)}
               />
 
               {/* Android Permissions Quick Setup Banner */}
@@ -2793,6 +2868,19 @@ export default function App() {
             <Scan className="w-5 h-5" />
           </button>
 
+          {/* Corner Live Screen Share & Assist Button */}
+          <button
+            type="button"
+            onClick={() => {
+              jarvisAudio.playTerminalTick();
+              setLiveAssistMode('assist');
+            }}
+            className="min-w-[44px] min-h-[44px] p-3 rounded-xl border border-blue-500/50 bg-blue-950/60 hover:bg-blue-900/70 text-blue-300 flex items-center justify-center transition-all cursor-pointer"
+            title="Share Screen with Live & Circle-to-Search"
+          >
+            <Monitor className="w-5 h-5" />
+          </button>
+
           {/* Quick Voice Trigger Button */}
           <button
             type="button"
@@ -2830,6 +2918,8 @@ export default function App() {
           setIsCameraLensOpen(true);
         }}
         onSpeakReply={(reply, overrideLangCode) => speakHindiVoice(reply, overrideLangCode)}
+        isSpeaking={isSpeaking}
+        onStopSpeaking={() => cancelAllActiveExecution(false)}
         activeLanguage={voiceSettings.language || 'English'}
         activeLanguageCode={voiceSettings.languageCode || 'en-US'}
       />
@@ -2840,7 +2930,31 @@ export default function App() {
         onClose={() => setIsCameraLensOpen(false)}
         activeLanguage={voiceSettings.language || 'English'}
         activeLanguageCode={voiceSettings.languageCode || 'en-US'}
-        onSpeakReply={(reply) => speakHindiVoice(reply)}
+        onSpeakReply={(reply, overrideLangCode) => speakHindiVoice(reply, overrideLangCode)}
+        isSpeaking={isSpeaking}
+        onStopSpeaking={() => cancelAllActiveExecution(false)}
+      />
+
+      {/* Gemini-Style Power Assist Sheet + Live Screen Share + Circle-to-Search */}
+      <LiveAssistModal
+        isOpen={liveAssistMode !== null}
+        initialMode={liveAssistMode || 'assist'}
+        onClose={() => setLiveAssistMode(null)}
+        onOpenLens={() => setIsCameraLensOpen(true)}
+        onOpenSearch={() => setIsSearchPageOpen(true)}
+        onActivateVoice={() => {
+          jarvisSpeech.startListening(true);
+          jarvisSpeech.openCommandWindow(12000);
+          setWakeWordDetected(true);
+          jarvisAudio.playWakeWordDetected();
+          setHudStatus('Live Voice Active // Listening...');
+        }}
+        onRunCommand={(cmd) => processJarvisCommand(cmd, true)}
+        onSpeakReply={(reply, overrideLangCode) => speakHindiVoice(reply, overrideLangCode)}
+        isSpeaking={isSpeaking}
+        onStopSpeaking={() => cancelAllActiveExecution(false)}
+        activeLanguage={voiceSettings.language || 'English'}
+        activeLanguageCode={voiceSettings.languageCode || 'en-US'}
       />
 
       {/* Camera Live HUD Overlay Modal */}

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { Mic, MicOff, Volume2, Shield, Activity, Radio, PhoneCall, Bell, Sparkles, X } from 'lucide-react';
+import { Mic, MicOff, Volume2, Shield, Activity, Radio, PhoneCall, Bell, Sparkles, Square, X } from 'lucide-react';
 import { jarvisAudio } from '../utils/audioFx';
 import { getPrimaryWakeDisplay } from '../utils/wakeWord';
 
@@ -28,6 +28,7 @@ interface ArcReactorHUDProps {
   onReadNotifications?: () => void;
   proactiveTip?: ProactiveHudTip | null;
   onDismissProactiveTip?: () => void;
+  onStopSpeaking?: () => void;
 }
 
 export const ArcReactorHUD: React.FC<ArcReactorHUDProps> = ({
@@ -47,6 +48,7 @@ export const ArcReactorHUD: React.FC<ArcReactorHUDProps> = ({
   onReadNotifications,
   proactiveTip,
   onDismissProactiveTip,
+  onStopSpeaking,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -139,7 +141,7 @@ export const ArcReactorHUD: React.FC<ArcReactorHUDProps> = ({
   }, [isListening, isSpeaking, isProcessing, wakeWordDetected]);
 
   return (
-    <div className="relative flex flex-col items-center justify-center p-6 border border-cyan-500/20 bg-gradient-to-b from-cyan-950/25 via-black/80 to-black/95 rounded-2xl shadow-[0_0_32px_rgba(0,240,255,0.08)] overflow-hidden">
+    <div className="relative w-full max-w-full min-w-0 flex flex-col items-center justify-center p-4 sm:p-6 border border-cyan-500/20 bg-gradient-to-b from-cyan-950/25 via-black/80 to-black/95 rounded-2xl shadow-[0_0_32px_rgba(0,240,255,0.08)] overflow-hidden">
       {/* Corner Sci-Fi Tech Accents */}
       <div className="absolute top-3 left-3 w-4 h-4 border-t-2 border-l-2 border-cyan-400" />
       <div className="absolute top-3 right-3 w-4 h-4 border-t-2 border-r-2 border-cyan-400" />
@@ -147,15 +149,15 @@ export const ArcReactorHUD: React.FC<ArcReactorHUDProps> = ({
       <div className="absolute bottom-3 right-3 w-4 h-4 border-b-2 border-r-2 border-cyan-400" />
 
       {/* Top telemetry ticker */}
-      <div className="w-full flex items-center justify-between text-[11px] font-mono text-cyan-400/70 border-b border-cyan-900/40 pb-2 mb-6">
-        <div className="flex items-center gap-2">
-          <Activity className="w-3.5 h-3.5 text-cyan-400" />
-          <span>CORE // MK-85 ARC REACTOR</span>
+      <div className="w-full flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-cyan-400/70 border-b border-cyan-900/40 pb-2 mb-6">
+        <div className="flex items-center gap-2 min-w-0">
+          <Activity className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+          <span className="truncate">CORE // MK-85 ARC REACTOR</span>
         </div>
-        <div className="flex items-center gap-3">
-          <span className="flex items-center gap-1">
-            <Radio className={`w-3.5 h-3.5 ${isListening ? 'text-emerald-400' : 'text-slate-500'}`} />
-            <span>WAKE WORD: <strong className="text-cyan-300 font-bold uppercase tracking-wider">"{wakeWord}"</strong></span>
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="flex items-center gap-1 truncate">
+            <Radio className={`w-3.5 h-3.5 shrink-0 ${isListening ? 'text-emerald-400' : 'text-slate-500'}`} />
+            <span className="truncate">WAKE WORD: <strong className="text-cyan-300 font-bold uppercase tracking-wider">"{wakeWord}"</strong></span>
           </span>
           <span className="hidden sm:inline text-slate-500">|</span>
           <span className="hidden sm:inline text-slate-400">OUTPUT: {activeLanguage.toUpperCase()} VOICE / ENGLISH LOGS</span>
@@ -163,10 +165,10 @@ export const ArcReactorHUD: React.FC<ArcReactorHUDProps> = ({
       </div>
 
       {/* Central Interactive Arc Reactor */}
-      <div className="relative my-2 flex items-center justify-center">
+      <div className="relative my-2 flex items-center justify-center max-w-full">
         {/* Outer Rotating Calibration Ring */}
         <div
-          className={`w-56 h-56 sm:w-64 sm:h-64 rounded-full border border-dashed border-cyan-500/40 absolute flex items-center justify-center transition-all duration-700 ${
+          className={`w-48 h-48 sm:w-64 sm:h-64 rounded-full border border-dashed border-cyan-500/40 absolute flex items-center justify-center transition-all duration-700 ${
             isSpeaking ? 'animate-spin-reverse-slow border-cyan-400' : 'animate-spin-slow'
           } ${wakeWordDetected ? 'border-amber-400 shadow-[0_0_30px_rgba(245,158,11,0.5)]' : ''}`}
         >
@@ -178,7 +180,7 @@ export const ArcReactorHUD: React.FC<ArcReactorHUDProps> = ({
         </div>
 
         {/* Secondary Inner Ring with Triangular Segments */}
-        <div className="w-44 h-44 sm:w-52 sm:h-52 rounded-full border-2 border-cyan-500/30 absolute flex items-center justify-center animate-spin-reverse-slow">
+        <div className="w-40 h-40 sm:w-52 sm:h-52 rounded-full border-2 border-cyan-500/30 absolute flex items-center justify-center animate-spin-reverse-slow">
           <div className="w-full h-full rounded-full border-t-2 border-b-2 border-cyan-400/60" />
         </div>
 
@@ -260,9 +262,20 @@ export const ArcReactorHUD: React.FC<ArcReactorHUDProps> = ({
           <span>STATUS: {statusText.toUpperCase()}</span>
         </div>
 
-        {/* Quick 1-Tap Controls Row (Auto Call & Unread Alerts) */}
-        {(onToggleBusyCallMode || onReadNotifications) && (
+        {/* Quick 1-Tap Controls Row (Stop, Auto Call & Unread Alerts) */}
+        {(onStopSpeaking || onToggleBusyCallMode || onReadNotifications) && (
           <div className="w-full flex flex-wrap items-center justify-center gap-2 pt-1">
+            {onStopSpeaking && (isSpeaking || isProcessing || wakeWordDetected) && (
+              <button
+                type="button"
+                onClick={onStopSpeaking}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-red-400 bg-red-600/85 hover:bg-red-500 text-white text-[11px] font-mono font-bold transition-colors cursor-pointer shadow-[0_0_15px_rgba(239,68,68,0.45)]"
+                title="Stop speaking and cancel current task"
+              >
+                <Square className="w-3 h-3 fill-current" />
+                <span>STOP</span>
+              </button>
+            )}
             {onToggleBusyCallMode && (
               <button
                 type="button"

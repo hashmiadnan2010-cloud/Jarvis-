@@ -401,13 +401,13 @@ export async function resolveLiveKnowledgeAnswer(
     if (isHindi) {
       const enSearch = await fetchJsonWithTimeout(
         `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodedSubj}&utf8=&format=json&origin=*&srlimit=1`,
-        2200
+        1300
       );
       const enTitle = enSearch?.query?.search?.[0]?.title;
       if (enTitle) {
         const enSummary = await fetchJsonWithTimeout(
           `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(enTitle.replace(/\s+/g, '_'))}`,
-          2200
+          1350
         );
         const enExtract = String(enSummary?.extract || '').trim();
         if (enExtract) {

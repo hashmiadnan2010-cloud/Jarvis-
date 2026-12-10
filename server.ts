@@ -39,7 +39,7 @@ const ai = new GoogleGenAI({
 });
 
 // Cooldown tracker per model for free-tier rate limits and diagnostics
-const MODEL_CANDIDATES = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+const MODEL_CANDIDATES = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as const;
 const modelCooldownUntil: Record<string, number> = {};
 let lastGeminiError = '';
 
@@ -204,11 +204,15 @@ function extractSpokenPersonNameServer(command: string): string {
   return '';
 }
 
-function extractAppSearchServer(command: string): { appId: string; appLabel: string; searchQuery: string } | null {
+function extractAppSearchServer(
+  command: string
+): { appId: string; appLabel: string; searchQuery: string; autoPlayVideo?: boolean } | null {
   const trimmed = command.trim();
   const lower = trimmed.toLowerCase();
 
   const hasYouTube = /\b(youtube|yt)\b/i.test(lower) || /यूट्यूब/.test(trimmed);
+  const hasVideoCue =
+    /\b(video|videos|tutorial|vlog|shorts|episode|gameplay)\b/i.test(lower) || /वीडियो|ट्यूटोरियल/.test(trimmed);
   const hasSpotify = /\b(spotify)\b/i.test(lower) || /स्पॉटिफाई/.test(trimmed);
   const hasInstagram = /\b(instagram|insta|ig)\b/i.test(lower) || /इंस्टाग्राम|इंस्टा/.test(trimmed);
   const hasGoogle = /\b(google)\b/i.test(lower) || /गूगल/.test(trimmed);
@@ -216,10 +220,14 @@ function extractAppSearchServer(command: string): { appId: string; appLabel: str
   const hasMaps = /\b(google\s*maps?|maps?)\b/i.test(lower) || /मैप्स/.test(trimmed);
   const hasPlayStore = /\b(play\s*store)\b/i.test(lower) || /प्ले\s*स्टोर/.test(trimmed);
 
+  const wantsAutoPlay =
+    /\b(play|chalao|chala\s*do|lagao|laga\s*do|start)\b/i.test(lower) ||
+    /प्ले|चलाओ|चला\s*दो|लगाओ|लगा\s*दो/.test(trimmed);
+
   const hasSearchOrPlayCue =
-    /\b(search|find|look\s*up|watch|sarch)\b/i.test(lower) ||
+    /\b(search|find|look\s*up|watch|sarch|dikhao|dikha\s*do|lagao|laga\s*do|chalao|chala\s*do)\b/i.test(lower) ||
     (!hasSpotify && !hasInstagram && /\bplay\b/i.test(lower)) ||
-    /सर्च|खोजो|ढूंढो|दिखाओ/.test(trimmed);
+    /सर्च|खोजो|ढूंढो|दिखाओ|लगाओ|लगा\s*दो|चलाओ|चला\s*दो|प्ले/.test(trimmed);
 
   if (
     !hasSearchOrPlayCue &&
@@ -231,7 +239,7 @@ function extractAppSearchServer(command: string): { appId: string; appLabel: str
 
   let appId = 'google';
   let appLabel = 'Google';
-  if (hasYouTube) {
+  if (hasYouTube || (hasVideoCue && !hasSpotify && !hasInstagram && !hasGoogle && !hasChrome && !hasPlayStore)) {
     appId = 'youtube';
     appLabel = 'YouTube';
   } else if (hasSpotify) {
@@ -263,17 +271,33 @@ function extractAppSearchServer(command: string): { appId: string; appLabel: str
     .replace(/\b(?:youtube|yt|google|chrome|browser|spotify|instagram|insta|ig|google\s*maps?|play\s*store)\b/gi, ' ')
     .replace(/यूट्यूब|गूगल|स्पॉटिफाई|इंस्टाग्राम|इंस्टा|मैप्स|प्ले\s*स्टोर/g, ' ')
     .replace(/^(?:please|kindly|search|find|look\s*up|watch|play|open|show|karo|sarch)\b[\s,:-]*/i, '')
-    .replace(/^(?:सर्च\s*करो|सर्च\s*कर\s*दो|सर्च|खोजो|ढूंढो|चलाओ|दिखाओ|खोलो|करो)(?=\s|$|[,.:-])[\s,:-]*/g, '')
-    .replace(/\b(?:search|karo|kar\s*do|chalao|dikhao|please|for\s+me)\b[\s.!?,]*$/i, '')
-    .replace(/(?:सर्च\s*करो|सर्च\s*कर\s*दो|सर्च|खोजो|ढूंढो|चलाओ|दिखाओ|करो|कर\s*दो)[\s।.!?,]*$/g, '')
+    .replace(/^(?:सर्च\s*करो|सर्च\s*कर\s*दो|सर्च|खोजो|ढूंढो|चलाओ|दिखाओ|खोलो|लगाओ|करो)(?=\s|$|[,.:-])[\s,:-]*/g, '')
+    .replace(/\b(?:search|karo|kar\s*do|chalao|chala\s*do|lagao|laga\s*do|dikhao|dikha\s*do|play|play\s*karo|play\s*kar\s*do|please|for\s+me|aur|and)\b[\s.!?,]*$/gi, '')
+    .replace(/(?:सर्च\s*करो|सर्च\s*कर\s*दो|सर्च|खोजो|ढूंढो|चलाओ|चला\s*दो|लगाओ|लगा\s*दो|प्ले\s*करो|प्ले\s*कर\s*दो|दिखाओ|करो|कर\s*दो|और)[\s।.!?,]*$/g, '')
     .replace(/^(?:for|about|video|song|on|in|the\s+app)\s+/i, '')
     .replace(/^(?:ऑन|पर|में|पे)\s+/g, '')
     .replace(/^[,.\s:-]+|[,.\s:-]+$/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 
-  if (!query || query.length < 2) return null;
-  return { appId, appLabel, searchQuery: query };
+  const strippedConfirm = query
+    .replace(/^(?:haan|ha|han|yes|ok|okay|ji|theek\s*hai|thik\s*hai|accha|acha|alright|sure|please|yaar|bhai|sir|boss|हाँ|जी|ठीक\s*है|अच्छा|ओके)[,\s]+/i, '')
+    .trim();
+  if (strippedConfirm) query = strippedConfirm;
+
+  const isFillerOnly =
+    /^(?:haan|ha|han|yes|no|nahi|ok|okay|ji|kar|karo|do|de|dena|bhai|sir|yaar|boss|please|video|videos|tutorial|ye|wo|woh|is|uska|uski|use|usko|it|this|that|one|waisi|vaisi|aisa|aisi|wahi|vahi|हाँ|जी|कर|दो|करो|वीडियो|ये|वो|उसका|उसकी|उसे|वही|वैसी|ऐसी|लगा|चला|प्ले)(?:\s+(?:haan|ha|han|yes|no|nahi|ok|okay|ji|kar|karo|do|de|dena|bhai|sir|yaar|boss|please|video|videos|tutorial|ye|wo|woh|is|uska|uski|use|usko|it|this|that|one|waisi|vaisi|aisa|aisi|wahi|vahi|हाँ|जी|कर|दो|करो|वीडियो|ये|वो|उसका|उसकी|उसे|वही|वैसी|ऐसी|लगा|चला|प्ले))*$/i.test(
+      query
+    );
+
+  if (!query || query.length < 3 || isFillerOnly) return null;
+  if (
+    query.split(/\s+/).length > 9 &&
+    (/\b(kaise|kaisa|kaisi|how|why|what|which|kaun|kya|kahan|batao)\b/i.test(lower) || /[?？]|कैस|क्या|कौन/.test(trimmed))
+  ) {
+    return null;
+  }
+  return { appId, appLabel, searchQuery: query, autoPlayVideo: appId === 'youtube' && wantsAutoPlay };
 }
 
 function extractWhatsAppMessageServer(command: string, contactNameHint: string): string {
@@ -371,7 +395,13 @@ function extractMusicCommandServer(command: string): { mediaAction: 'play' | 'pa
       (/\b(play|connect|song|songs|music|gaana|gana|chalao|bajao)\b|चलाओ|बजाओ|सॉन्ग|गाना/i.test(command))) &&
     !/\b(search|find)\b|सर्च/i.test(command);
 
-  const isNonMusicPlay = /\b(play\s*store|playstore|game|games|video|youtube|yt|instagram|whatsapp|pubg|bgmi|free\s*fire)\b/i.test(lower);
+  const isNonMusicPlay = /\b(play\s*store|playstore|game|games|video|videos|tutorial|editing|edit|youtube|yt|instagram|whatsapp|pubg|bgmi|free\s*fire)\b/i.test(lower);
+  const isBareConfirmPlay = /^(?:(?:hey|ok|okay|haan|ha|han|yes|ji|हाँ|जी)[,\s]+)*(?:play|chalao|chala\s*do|lagao|laga\s*do)(?:\s+(?:kar\s*do|karo|do|de|dena|it|this|that|ye|wo|woh|na|please|plz))*\s*$/i.test(
+    lower
+  );
+  if (isBareConfirmPlay) return null;
+
+  const hasExplicitSongWord = /\b(spotify|song|songs|music|track|gaana|gana)\b|स्पॉटिफाई|सॉन्ग|गाना|म्यूजिक/i.test(command);
   const hasPlaySong =
     hasSpotifyPlay ||
     (!isNonMusicPlay && /\b(?:play|bajao|chalao)\s+[\p{L}\p{M}0-9'&-]+/u.test(lower)) ||
@@ -382,11 +412,13 @@ function extractMusicCommandServer(command: string): { mediaAction: 'play' | 'pa
   if (!hasPlaySong) return null;
 
   const songQuery = command
-    .replace(/^(?:hey|hay|hi|ok|please|हे)[,\s]+(?:jarvis|जार्विस)[,\s:-]*/i, '')
-    .replace(/\b(?:play|resume|start|connect|spotify|lock\s*screen|lockscreen|lock|screen|direct|directly|koi\s*bhi|kaun\s*se\s*bhi|kuch|bhi|on|in|pe|par|se|ke\s*upar|karke|kar\s*ke|and|to|with|a|the|some|any|song|songs|music|track|gaana|gana|bajao|chalao|karo|kar\s*do|please)\b/gi, ' ')
-    .replace(/प्ले|सॉन्ग|गाना|म्यूजिक|चलाओ|बजाओ|करो|कर\s*दो|स्पॉटिफाई|से|कनेक्ट|करके|लॉक\s*स्क्रीन|लॉक|स्क्रीन|के\s*ऊपर|पर|में|पे|डायरेक्ट|कुछ|कोई\s*भी/g, ' ')
+    .replace(/^(?:hey|hay|hi|ok|okay|yes|ha|haan|ji|please|हे|हाँ|जी)[,\s]+(?:jarvis|जार्विस)?[,\s:-]*/i, '')
+    .replace(/\b(?:play|resume|start|connect|spotify|lock\s*screen|lockscreen|lock|screen|direct|directly|koi\s*bhi|kaun\s*se\s*bhi|kuch|bhi|on|in|pe|par|se|ke\s*upar|karke|kar\s*ke|and|to|with|a|the|some|any|song|songs|music|track|gaana|gana|bajao|chalao|karo|kar\s*do|please|haan|ha|han|yes|ok|okay|ji|it|this|that)\b/gi, ' ')
+    .replace(/प्ले|सॉन्ग|गाना|म्यूजिक|चलाओ|बजाओ|करो|कर\s*दो|स्पॉटिफाई|से|कनेक्ट|करके|लॉक\s*स्क्रीन|लॉक|स्क्रीन|के\s*ऊपर|पर|में|पे|डायरेक्ट|कुछ|कोई\s*भी|हाँ|जी/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+
+  if (!hasExplicitSongWord && songQuery.length < 2) return null;
 
   return { mediaAction: 'play', songQuery };
 }
@@ -1148,11 +1180,12 @@ function parseCommandLocally(
   }
   // 3. Volume Intent
   else if (
-    lower.includes('volume') ||
-    lower.includes('sound') ||
-    lower.includes('aawaz') ||
-    lower.includes('mute') ||
-    lower.includes('audio')
+    (lower.includes('volume') ||
+      lower.includes('aawaz') ||
+      lower.includes('mute') ||
+      ((lower.includes('sound') || lower.includes('audio')) &&
+        /\b(up|down|high|low|max|full|half|increase|decrease|set|kam|zyada|badhao|\d+)\b/i.test(lower))) &&
+    !/\b(editing|edit|tutorial|video|app|kaise)\b/i.test(lower)
   ) {
     intent = 'SYSTEM_VOLUME';
     if (lower.includes('mute')) {
@@ -1168,11 +1201,11 @@ function parseCommandLocally(
   }
   // 4. Brightness Intent
   else if (
-    lower.includes('bright') ||
-    lower.includes('roshni') ||
-    lower.includes('screen') ||
-    lower.includes('display') ||
-    lower.includes('dim')
+    (lower.includes('bright') ||
+      lower.includes('roshni') ||
+      ((lower.includes('screen') || lower.includes('display') || lower.includes('dim')) &&
+        /\b(bright|brightness|dim|dark|light|full|max|kam|zyada|badhao|ghatao|\d+%?)\b/i.test(lower))) &&
+    !/\bgreen\s*screen\b|\b(editing|edit|tutorial|photo|image|app|kaise|kaunsa)\b/i.test(lower)
   ) {
     intent = 'SYSTEM_BRIGHTNESS';
     if (lower.includes('dim') || lower.includes('night') || lower.includes('kam')) {
@@ -1666,6 +1699,11 @@ function parseCommandLocally(
     }
   }
 
+  let autoPlayVideo: boolean | undefined;
+  if (appSearch?.autoPlayVideo) {
+    autoPlayVideo = true;
+  }
+
   return {
     intent,
     englishActionSummary: englishText,
@@ -1681,6 +1719,7 @@ function parseCommandLocally(
       recipientPhone: phone,
       message: msg,
       searchQuery: searchQuery || undefined,
+      autoPlayVideo,
       mediaAction,
       volumeLevel: vol,
       brightnessLevel: br,
@@ -1889,6 +1928,11 @@ AUTHENTIC IRON MAN 2 J.A.R.V.I.S. & SAFETY GUIDELINES:
 - For timers ("set a timer of 2 minutes") or alarms ("alarm of 7 o'clock"), use intent "SET_ALARM_TIMER" with exact timerSeconds or 24-hour alarmHour + alarmMinute!
 - For camera/selfie ("open camera and take selfie", "photo khicho"), use intent "CAMERA_CAPTURE" with useFrontCamera: true/false!
 - For official app downloads ("Play Store se <app> download karo"), use intent "WEB_LINK_DOWNLOAD" with searchQuery and autoTapDownload: true.
+- PROBLEM SOLVING, APP DISCOVERY, YOUTUBE TUTORIALS & INTERACTIVE FOLLOW-UPS (CRITICAL):
+  1. Answer ANY question or problem the user describes in Hindi, Hinglish, or English (e.g., how to remove a photo/video background with green screen, how creators add a loading spinner overlay in video editing, "ye kaunsa app hai", "Eminence in Shadow Hindi dub kis official app par hai"). Give a direct, practical 2-4 sentence explanation naming real, legal official apps (e.g., CapCut, VN Video Editor, KineMaster, Alight Motion, Crunchyroll, Muse Asia YouTube) or clear steps.
+  2. NAVIGATION & AUTO-PLAY: Whenever the user asks to find/put on/play a YouTube video, tutorial, or creator's latest video ("waisi editing ki video lagao aur play kar do", "Techno Gamerz ki nayi video play karo", "YouTube pe dikhao"), classify intent as "SEARCH_WEB", set actionPayload.appId = "youtube", target = "YouTube", AND you MUST ALWAYS provide a non-empty concise 3-7 keyword actionPayload.searchQuery (e.g., "loading button overlay editing tutorial Hindi" or "Techno Gamerz latest video" — NEVER empty and NEVER copy the whole sentence or confirmation words like "Haan"/"Yes"), AND set actionPayload.autoPlayVideo = true! Also answer their question clearly in hindiVoiceReply!
+  3. INTERACTIVE FOLLOW-UP QUESTIONS: When the user asks a general question or problem WITHOUT asking to immediately open/play something yet (or asks "ye kaunsa app hai", "kaise kare", "kahan milega"), end "hindiVoiceReply" with ONE brief, helpful question offering the next step (e.g., "सर, क्या मैं इसकी ट्यूटोरियल वीडियो YouTube पर प्ले कर दूँ, या Play Store पर यह ऐप खोल दूँ?" / "Would you like me to play a tutorial on YouTube or open it on Play Store?"), set actionPayload.expectFollowUp = true, and fill "quickFollowUps" with 2-3 specific, directly clickable follow-up prompts for that exact topic (e.g., "Play green screen tutorial on YouTube", "Open VN Editor on Play Store").
+  4. MULTI-TURN CONFIRMATION: Check RECENT CONVERSATION CONTEXT. If you just offered to play a video or open an app/platform and the user replies "haan play kar do", "laga do", "chala do", "yes open it", or "khol do", immediately return "SEARCH_WEB" (appId: "youtube" + autoPlayVideo: true, or "playstore"/"google") or "LAUNCH_APP", AND you MUST derive actionPayload.searchQuery from the PREVIOUS turn's exact topic (e.g., "green screen background remove CapCut tutorial" — NEVER put "Haan" or "play" as searchQuery!).
 
 CURRENT ACTIVE LANGUAGE: "${activeLanguage}" (BCP-47: ${activeLanguageCode})
 
@@ -1898,9 +1942,13 @@ ${JSON.stringify(safeOwnerProfile, null, 2)}
 CURRENT VISIBLE SCREEN TEXT (captured via Accessibility from the foreground app):
 ${safeScreenText ? safeScreenText : '(No external app screen text captured right now)'}
 
-CRITICAL LANGUAGE RULE (STRICT):
-1. Understand ANY language or Hinglish naturally!
-2. "hindiVoiceReply" (spoken aloud by TTS) should match the user's vibe: if user spoke Hindi or Hinglish (even in Roman script like "kahan se dekhu", "translate karo", "yeh kitne ki cheez hai"), reply in warm, natural conversational Hindi/Hinglish ("जी सर..." — crisp 1-2 sentences). If user spoke pure English, reply in crisp Iron Man J.A.R.V.I.S. English ("Yes, Sir...") unless activeLanguage is Hindi!
+CRITICAL LANGUAGE & KNOWLEDGE SOLVER RULE (STRICT):
+1. Understand AND answer questions in ANY language natively — including **Marathi (मराठी)**, Hindi (हिन्दी), Hinglish, English, Urdu, Gujarati, Tamil, Telugu, Bengali, etc. NEVER say Marathi or any regional language is unsupported!
+2. "hindiVoiceReply" (spoken aloud by TTS) MUST match the user's language:
+   - If the user asked in Marathi (e.g. मराठी script like "आहे", "काय", "कसे", "सांगा", "ळ", or Roman Marathi, or selected Marathi), answer in clear natural **Marathi (मराठी)**.
+   - If user spoke Hindi or Hinglish (even in Roman script like "kahan se dekhu", "translate karo", "kaise banate hain"), reply in warm conversational **Hindi/Hinglish** ("जी सर..." — crisp 2-4 sentences).
+   - If user spoke pure English, reply in crisp Iron Man J.A.R.V.I.S. **English** ("Yes, Sir...") unless activeLanguage is Hindi or Marathi.
+   - For math, science, coding, and school/college questions: solve step-by-step internally, double-check arithmetic carefully, and state the verified final answer clearly (Google Search AI Overview style).
    - Do NOT switch the persistent app language unless the user EXPLICITLY asks to switch languages (SET_LANGUAGE).
 3. "englishActionSummary": Concise, clear English summary/answer for the telemetry card.
 
@@ -1933,10 +1981,17 @@ Produce pure structured JSON conforming to the schema.`;
 
     const userMessage = `User command: "${command}"\nActive language: "${activeLanguage}" (${activeLanguageCode})\nConfigured wake word: "${customWakeWord}"\nSaved owner name: "${safeOwnerProfile.fullName}" | Family/Khandaan: "${safeOwnerProfile.familyName}" | Saved photos: ${safeOwnerProfile.photoCount}\nCurrent user local date/day/time: ${resolvedDeviceContext.localDate}, ${resolvedDeviceContext.localTime} (${resolvedDeviceContext.timezone})${safeScreenText ? `\nVisible screen text: """${safeScreenText}"""` : ''}`;
 
+    const needsDeeperThinking =
+      /\d+.*(?:[+\-*/^=×÷√]|solve|equation|find|area|volume|perimeter|profit|loss|interest|percent|ratio|algebra|geometry|trig|marathi|गणित|समीकरण|मराठी)/i.test(
+        command
+      ) ||
+      String(activeLanguage || '').toLowerCase() === 'marathi' ||
+      String(activeLanguageCode || '').toLowerCase().startsWith('mr');
+
     let parsed: any;
     const jsonSchemaConfig = {
       systemInstruction: systemPrompt,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      thinkingConfig: { thinkingLevel: needsDeeperThinking ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW },
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.OBJECT,
@@ -1972,7 +2027,9 @@ Produce pure structured JSON conforming to the schema.`;
               terminalCommand: { type: Type.STRING, description: 'Terminal command to run' },
               mediaAction: { type: Type.STRING, description: 'play, pause, next, or song query' },
               noteContent: { type: Type.STRING, description: 'Note or reminder text' },
-              searchQuery: { type: Type.STRING, description: 'Search query' },
+              searchQuery: { type: Type.STRING, description: 'Clean focused search query for YouTube, Google, or Play Store' },
+              autoPlayVideo: { type: Type.BOOLEAN, description: 'True when user asked to play/start a YouTube video or tutorial automatically' },
+              expectFollowUp: { type: Type.BOOLEAN, description: 'True when Jarvis ends his spoken reply with a helpful follow-up question awaiting user reply' },
               targetLanguage: { type: Type.STRING, description: 'Target language label when intent is SET_LANGUAGE' },
               targetLanguageCode: { type: Type.STRING, description: 'BCP-47 language code when intent is SET_LANGUAGE' },
               userName: { type: Type.STRING, description: 'User name when intent is SET_USER_NAME' },
@@ -2001,7 +2058,7 @@ Produce pure structured JSON conforming to the schema.`;
           quickFollowUps: {
             type: Type.ARRAY,
             items: { type: Type.STRING },
-            description: '2 to 3 quick action buttons for user',
+            description: '2 to 3 topic-specific follow-up actions or questions the user can tap or ask next',
           },
         },
         required: ['intent', 'englishActionSummary', 'hindiVoiceReply'],
@@ -2009,11 +2066,19 @@ Produce pure structured JSON conforming to the schema.`;
     };
 
     for (const modelName of availableModels) {
+      const modelConfig =
+        modelName === 'gemini-4-hydrogen'
+          ? jsonSchemaConfig
+          : {
+              systemInstruction: jsonSchemaConfig.systemInstruction,
+              responseMimeType: jsonSchemaConfig.responseMimeType,
+              responseSchema: jsonSchemaConfig.responseSchema,
+            };
       try {
         const response = await ai.models.generateContent({
           model: modelName,
           contents: userMessage,
-          config: jsonSchemaConfig,
+          config: modelConfig,
         });
         parsed = extractJsonObject(response.text || '');
         lastGeminiError = '';
@@ -2034,15 +2099,37 @@ Produce pure structured JSON conforming to the schema.`;
           continue;
         }
 
+        const isTransientBusy = /503|UNAVAILABLE|high demand|overloaded|try again/i.test(errMsg);
+        if (isTransientBusy) {
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          try {
+            const busyRetryResp = await ai.models.generateContent({
+              model: modelName,
+              contents: userMessage,
+              config: modelConfig,
+            });
+            parsed = extractJsonObject(busyRetryResp.text || '');
+            lastGeminiError = '';
+            break;
+          } catch (busyRetryErr: any) {
+            lastGeminiError = `[${modelName}] ${String(busyRetryErr?.message || busyRetryErr)}`;
+          }
+        }
+
         // Retry once on the same model with plain text (in case responseSchema/JSON formatting threw)
         try {
+          const retryConfig: any = {
+            systemInstruction: `You are J.A.R.V.I.S., the owner's AI companion built directly into their Android phone. ${personalityInstruction} Current date/time: ${resolvedDeviceContext.localDate}, ${resolvedDeviceContext.localTime} (${resolvedDeviceContext.timezone}). Speak strictly in ${activeLanguage}. You CAN open apps and play YouTube tutorial videos directly on the user's phone — NEVER say you cannot play videos or control the phone.`,
+          };
+          if (modelName === 'gemini-4-hydrogen') {
+            retryConfig.thinkingConfig = {
+              thinkingLevel: needsDeeperThinking ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+            };
+          }
           const retryResp = await ai.models.generateContent({
             model: modelName,
-            contents: `Answer the user clearly and directly in ${activeLanguage} (1-5 sentences, plain spoken text, no markdown bullets).\n${userMessage}`,
-            config: {
-              systemInstruction: `You are J.A.R.V.I.S., a helpful AI assistant. ${personalityInstruction} Current date/time: ${resolvedDeviceContext.localDate}, ${resolvedDeviceContext.localTime} (${resolvedDeviceContext.timezone}). Speak strictly in ${activeLanguage}.`,
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            },
+            contents: `Answer the user's question clearly and directly in ${activeLanguage} (2-4 crisp spoken sentences, plain text, no markdown). Also end with a short helpful follow-up question if relevant.\n${userMessage}`,
+            config: retryConfig,
           });
           const plainAnswer = String(retryResp.text || '').trim();
           if (plainAnswer) {
@@ -2052,8 +2139,8 @@ Produce pure structured JSON conforming to the schema.`;
               englishActionSummary: plainAnswer,
               hindiVoiceReply: plainAnswer,
               wakeWordDetected: command.toLowerCase().includes(customWakeWord.toLowerCase()),
-              actionPayload: {},
-              quickFollowUps: ['Open YouTube', 'Open Google', 'What time is it?'],
+              actionPayload: { expectFollowUp: plainAnswer.includes('?') || plainAnswer.includes('？') },
+              quickFollowUps: ['Explain step by step', 'Show similar examples', 'Search on Google'],
             };
             break;
           }
@@ -2105,8 +2192,6 @@ Produce pure structured JSON conforming to the schema.`;
         'SEARCH_WEB',
         'DEVICE_SETTING',
         'LAUNCH_APP',
-        'SYSTEM_VOLUME',
-        'SYSTEM_BRIGHTNESS',
       ]);
       if (parsed.intent === 'GENERAL_CONVERSATION' && actionableIntents.has(localCandidate.intent)) {
         parsed.intent = localCandidate.intent;
@@ -2115,8 +2200,137 @@ Produce pure structured JSON conforming to the schema.`;
           ...(parsed.actionPayload || {}),
         };
       }
+      const hasExplicitYouTubePlayRequest =
+        (/\b(?:video|videos|tutorial|editing)\b/i.test(command) || /वीडियो|ट्यूटोरियल|एडिटिंग/.test(command)) &&
+        (/\b(?:lagao|laga\s*do|chalao|chala\s*do|play(?:\s*kar\s*do)?|dikhao|dikha\s*do)\b/i.test(command) ||
+          /लगाओ|लगा\s*दो|चलाओ|चला\s*दो|प्ले|दिखाओ/.test(command));
+      if (parsed.intent === 'GENERAL_CONVERSATION' && hasExplicitYouTubePlayRequest) {
+        parsed.intent = 'SEARCH_WEB';
+        parsed.actionPayload = {
+          ...(parsed.actionPayload || {}),
+          appId: 'youtube',
+          target: 'YouTube',
+          autoPlayVideo: true,
+        };
+        if (typeof parsed.hindiVoiceReply === 'string') {
+          parsed.hindiVoiceReply = parsed.hindiVoiceReply
+            .replace(/[^।.!?]*(?:सीधे\s*आपके\s*डिवाइस\s*पर[^।.!?]*नहीं\s*कर\s*सकता|cannot\s*(?:directly\s*)?play\s*videos?[^.!?]*)[।.!?]?/gi, '')
+            .trim();
+        }
+      }
       parsed.actionPayload = parsed.actionPayload || {};
-      if (parsed.intent === 'SEARCH_WEB' || parsed.intent === 'PLAY_MUSIC') {
+      if (parsed.intent === 'SEARCH_WEB') {
+        const isFillerSearchQuery = (val: unknown): boolean => {
+          const s = String(val || '').trim();
+          if (s.length < 3) return true;
+          return /^(?:haan|ha|han|yes|no|ok|okay|ji|kar|karo|do|de|play|video|videos|tutorial|youtube|google|search|it|this|that|ye|wo|woh|waisi|aisa|हाँ|जी|प्ले|वीडियो|सर्च)+$/i.test(
+            s
+          );
+        };
+
+        if (isFillerSearchQuery(parsed.actionPayload.searchQuery)) {
+          parsed.actionPayload.searchQuery = '';
+        }
+
+        if (
+          !parsed.actionPayload.searchQuery &&
+          localCandidate.intent === 'SEARCH_WEB' &&
+          !isFillerSearchQuery(localCandidate.actionPayload?.searchQuery)
+        ) {
+          parsed.actionPayload.searchQuery = localCandidate.actionPayload.searchQuery;
+        }
+
+        if (!parsed.actionPayload.searchQuery) {
+          // 0. Check if reply itself quoted a clean tutorial phrase like 'how to add loading screen effect in video editing'
+          const quotedMatch = String(parsed.hindiVoiceReply || parsed.englishActionSummary || '').match(/'([^']{6,70})'/);
+          let derivedQuery = quotedMatch && quotedMatch[1] ? quotedMatch[1].trim() : '';
+
+          // 1. Check quickFollowUps for a clean YouTube/tutorial topic phrase
+          if (isFillerSearchQuery(derivedQuery)) {
+            const followUps: string[] = Array.isArray(parsed.quickFollowUps) ? parsed.quickFollowUps : [];
+            const ytChip = followUps.find((f) =>
+              /\b(youtube|tutorial|edit|green\s*screen|loading|video|play|open|search)\b/i.test(String(f || '')) &&
+              !/^play tutorial on youtube$/i.test(String(f || '').trim())
+            );
+            if (ytChip) {
+              derivedQuery = String(ytChip)
+                .replace(/^(?:play|watch|open|search|find|show|view|check)\s+/i, '')
+                .replace(/\s+(?:on|in)\s+(?:youtube|yt|google|play\s*store)\b.*$/i, '')
+                .replace(/^(?:a|an|the)\s+/i, '')
+                .trim();
+            }
+          }
+          // 2. Else extract concrete topic keywords from command + recent history + summary
+          if (isFillerSearchQuery(derivedQuery)) {
+            const recentHistText = (Array.isArray(conversationHistory) ? conversationHistory.slice(-2) : [])
+              .map((h: any) => `${h?.user || ''} ${h?.assistantEnglish || ''}`)
+              .join(' ');
+            const combinedSource = `${command} ${recentHistText} ${parsed.englishActionSummary || ''}`;
+            const stopwords = new Set([
+              'main', 'apne', 'par', 'pe', 'mein', 'me', 'se', 'ka', 'ki', 'ke', 'ko', 'kya', 'kaise', 'kaisa', 'kaisi',
+              'kahan', 'kaun', 'kaunsa', 'chahta', 'chahti', 'hoon', 'hun', 'hai', 'hain', 'log', 'karte', 'karen', 'karo',
+              'kar', 'do', 'de', 'dena', 'laga', 'lagao', 'chala', 'chalao', 'dikhao', 'batao', 'aur', 'and', 'or', 'the',
+              'a', 'an', 'to', 'of', 'in', 'on', 'for', 'with', 'how', 'what', 'why', 'which', 'who', 'can', 'could',
+              'would', 'you', 'your', 'me', 'my', 'i', 'is', 'are', 'was', 'that', 'this', 'it', 'they', 'them', 'like',
+              'want', 'use', 'using', 'make', 'yes', 'haan', 'ha', 'han', 'ok', 'okay', 'ji', 'sir', 'jarvis', 'please',
+              'youtube', 'google', 'play', 'open', 'watch', 'search', 'find', 'waisi', 'vaisi', 'aisa', 'aisi', 'phir',
+              'fir', 'matlab', 'dekho', 'daalna', 'dalna', 'video', 'videos', 'app', 'apps', 'yes,', 'okay,',
+            ]);
+            const tokens = combinedSource
+              .replace(/[^\p{L}\p{M}0-9\s-]/gu, ' ')
+              .split(/\s+/)
+              .map((t) => t.trim())
+              .filter((t) => t.length >= 2 && !stopwords.has(t.toLowerCase()));
+            const uniqueTokens: string[] = [];
+            for (const tok of tokens) {
+              const lowerTok = tok.toLowerCase();
+              if (!uniqueTokens.some((u) => u.toLowerCase() === lowerTok)) {
+                uniqueTokens.push(tok);
+              }
+              if (uniqueTokens.length >= 6) break;
+            }
+            if (uniqueTokens.length > 0) {
+              const needsTutorialSuffix =
+                /\b(edit|editing|green\s*screen|loading|reloading|overlay|kaise|how|banate|remove)\b/i.test(combinedSource) &&
+                !uniqueTokens.some((u) => /tutorial/i.test(u));
+              derivedQuery = `${uniqueTokens.join(' ')}${needsTutorialSuffix ? ' editing tutorial' : ''}`.trim();
+            }
+          }
+          if (!isFillerSearchQuery(derivedQuery)) {
+            parsed.actionPayload.searchQuery = derivedQuery;
+          }
+        }
+
+        if (!parsed.actionPayload.appId) {
+          parsed.actionPayload.appId =
+            localCandidate.actionPayload?.appId ||
+            (/\b(youtube|video|tutorial|edit|play|lagao|chalao)\b|यूट्यूब|वीडियो|प्ले|लगा|चला/i.test(
+              `${command} ${parsed.hindiVoiceReply || ''}`
+            )
+              ? 'youtube'
+              : 'google');
+        }
+        if (!parsed.actionPayload.target) {
+          parsed.actionPayload.target =
+            parsed.actionPayload.appId === 'youtube'
+              ? 'YouTube'
+              : parsed.actionPayload.appId === 'playstore'
+              ? 'Play Store'
+              : localCandidate.actionPayload?.target || 'Google';
+        }
+        if (
+          parsed.actionPayload.appId?.toLowerCase() === 'youtube' &&
+          parsed.actionPayload.autoPlayVideo !== true
+        ) {
+          const playSignal =
+            /\b(play|chalao|chala\s*do|lagao|laga\s*do|start)\b|प्ले|चलाओ|चला\s*दो|लगाओ|लगा\s*दो/i.test(command) ||
+            parsed.actionPayload.mediaAction === 'play' ||
+            localCandidate.actionPayload?.autoPlayVideo === true;
+          if (playSignal) {
+            parsed.actionPayload.autoPlayVideo = true;
+          }
+        }
+      } else if (parsed.intent === 'PLAY_MUSIC') {
         if (!parsed.actionPayload.searchQuery && localCandidate.actionPayload?.searchQuery) {
           parsed.actionPayload.searchQuery = localCandidate.actionPayload.searchQuery;
         }
@@ -2185,13 +2399,23 @@ app.post('/api/jarvis/vision', async (req, res) => {
       return;
     }
 
+    const promptStr = String(prompt || '').trim();
+    const isMarathiReq =
+      String(activeLanguage || '').toLowerCase() === 'marathi' ||
+      String(activeLanguageCode || '').toLowerCase().startsWith('mr') ||
+      (mode === 'translate' && String(targetLanguage || '').toLowerCase() === 'marathi') ||
+      /(?:मराठी|आहे|काय|कसे|नाही|सांगा|प्रश्न|उत्तर|मध्ये|साठी|पासून|ळ)/.test(promptStr);
+
     const isHindi =
-      String(activeLanguage || '').toLowerCase() === 'hindi' ||
-      String(activeLanguageCode || '').toLowerCase().startsWith('hi') ||
-      /[\u0900-\u097F]/.test(String(prompt || ''));
+      !isMarathiReq &&
+      (String(activeLanguage || '').toLowerCase() === 'hindi' ||
+        String(activeLanguageCode || '').toLowerCase().startsWith('hi') ||
+        /[\u0900-\u097F]/.test(promptStr));
 
     if (!apiKey) {
-      const msg = isHindi
+      const msg = isMarathiReq
+        ? 'होय सर, कॅमेरा लेन्ससाठी सर्व्हरवर Gemini API key आवश्यक आहे.'
+        : isHindi
         ? 'जी सर, कैमरा लेंस के लिए Gemini API key आवश्यक है।'
         : 'Yes, Sir. Camera Lens visual analysis requires an active server Gemini API key.';
       res.json({
@@ -2199,93 +2423,286 @@ app.post('/api/jarvis/vision', async (req, res) => {
         englishSummary: msg,
         spokenReply: msg,
         extractedText: '',
+        finalAnswer: msg,
+        steps: [],
+        detectedType: mode,
       });
       return;
     }
 
-    let modeInstruction = 'Identify the main subject, answer any user question concisely like Iron Man J.A.R.V.I.S.';
+    let modeInstruction = `Google Lens Search & Universal Problem Solver:
+- Carefully read ALL text, printed/handwritten questions, diagrams, math equations, or objects in the image.
+- If the image contains a school/exam/general knowledge question (in Marathi मराठी, Hindi हिन्दी, English, Sanskrit, Urdu, etc.) OR a math problem:
+  1. First transcribe the EXACT question/equation verbatim into "extractedText" BEFORE solving! Check every number, +, -, ×, ÷, =, fraction, exponent, and word carefully. If any character or number is blurry/cut off, mention what is unclear rather than guessing wrong digits.
+  2. Solve the question completely and accurately like Google Search / Google Lens Homework! Put the verified short direct answer in "finalAnswer", and put 2 to 6 clear step-by-step explanation points in "steps".
+  3. FULL MARATHI & REGIONAL LANGUAGE SUPPORT: You MUST read, understand, and answer questions written in Marathi (मराठी), Hindi, English, and ALL languages. NEVER refuse Marathi or say Marathi is unsupported! If the question in the image is in Marathi (and user did not request another language), answer clearly in Marathi (or Hindi if user explicitly asked in Hindi)!`;
+
     if (mode === 'math') {
-      modeInstruction =
-        'Read every equation, problem, or expression in the image carefully and solve it step-by-step clearly with the final verified answer first.';
+      modeInstruction = `Google Lens Math & Homework Solver (MAXIMUM PRECISION):
+- Step 1 (OCR FIRST): Read EVERY digit, sign (+, -, ×, ÷, ±), exponent/power, square root, fraction numerator/denominator, bracket, variable, decimal point, and word problem text in the image with 100% precision. Put the exact question/equation verbatim into "extractedText".
+- Step 2 (VERIFY ARITHMETIC): Solve it step-by-step carefully in your thinking, plugging your answer back into the original equation to verify it is 100% correct before writing output!
+- Step 3 (GOOGLE-STYLE OUTPUT): Put the exact verified final result in "finalAnswer" (e.g., "x = 5" or "256"), and put clean numbered-style step strings in "steps" (matching the question language — Marathi if the problem is in Marathi, Hindi if Hindi, or English if English). NEVER refuse Marathi or Hindi math word problems!`;
     } else if (mode === 'translate') {
-      modeInstruction = `Extract all visible text in the image and translate it cleanly into ${targetLanguage || 'Hindi'}. Put the extracted original text in extractedText and the translated text in answer and spokenReply.`;
+      modeInstruction = `Google Lens Live Translator:
+- Extract all visible text from ANY language (including Marathi मराठी, Hindi हिन्दी, English, Urdu, Sanskrit, Arabic, etc.) verbatim into "extractedText".
+- Translate it accurately and naturally into ${targetLanguage || 'Hindi'}. Put the clean translated result in "finalAnswer", "spokenReply", and key translated lines in "steps". NEVER say Marathi or any other language is unsupported.`;
     } else if (mode === 'qr') {
       modeInstruction =
-        'Inspect the image for any QR code, barcode, product label, or URL. Decode or identify the exact target/product and summarize safely.';
+        'Inspect the image for any QR code, barcode, product label, or URL. Put the exact decoded value/text in "extractedText" and "finalAnswer", and summarize safely in "spokenReply" and "steps".';
+    } else if (mode === 'screen_live' || mode === 'circle_search') {
+      modeInstruction = `Google Gemini Live Screen Assistant & Circle-to-Search:
+- You are looking at the user's phone/desktop screen capture${mode === 'circle_search' ? ' (specifically cropped/focused around the area the user circled or highlighted)' : ''}.
+- First identify what is visible on screen (app, text, question, error, video/photo editor, UI element, Marathi/Hindi/English text, math equation, or object) and transcribe key text into "extractedText".
+- If there is an exam/math/Marathi/Hindi/English question on screen, solve it completely and accurately ("finalAnswer" + "steps").
+- If the user asks about video/photo editing (e.g. green screen background, fake loading/reloading overlay button for YouTube movie thumbnail/video, CapCut/VN/KineMaster effects), give clear step-by-step instructions in "steps" AND put a concise YouTube search query in "suggestedVideoQuery" (e.g. "green screen background remove CapCut tutorial" or "YouTube fake loading circle overlay video editing tutorial").
+- Provide 2-3 short next-step questions/actions in "quickFollowUps".`;
     }
 
-    const systemInstruction = `You are J.A.R.V.I.S. Optical Lens (Tony Stark's Iron Man 2 AI assistant).
-Analyze the provided camera/uploaded image accurately and concisely.
-${modeInstruction}
-Respond strictly as JSON with keys:
-- extractedText: raw key text/equation/label read from the image (empty string if none)
-- englishSummary: crisp English answer/translation
-- spokenReply: natural, Iron Man 2 J.A.R.V.I.S. spoken reply ("Yes, Sir..." or "जी सर...") matching ${isHindi || mode === 'translate' ? 'Hindi/Hinglish when appropriate' : 'English'} (2-4 concise spoken sentences max).`;
+    const replyLangGuidance =
+      mode === 'translate'
+        ? targetLanguage || 'Hindi'
+        : isMarathiReq
+        ? 'Marathi (मराठी)'
+        : isHindi
+        ? 'Hindi/Hinglish or the exact language of the question in the image (reply in Marathi if the scanned question is in Marathi!)'
+        : 'the exact language of the scanned question (e.g. Marathi if the question is in Marathi, Hindi if Hindi, English if English)';
 
-    const userText = String(prompt || '').trim()
-      ? `Mode: ${mode}. User request: "${String(prompt).trim()}"`
-      : `Mode: ${mode}. Analyze this image clearly.`;
+    const systemInstruction = `You are J.A.R.V.I.S. Optical Lens (Google Lens-grade visual solver & Tony Stark's assistant).
+${modeInstruction}
+
+STRICT RULES:
+1. Read and solve questions in Marathi (मराठी), Hindi (हिन्दी), English, Sanskrit, Urdu, Tamil, Telugu, Gujarati, Bengali, etc. NEVER say "Marathi ka nahi hota" or that you cannot answer Marathi/Hindi questions!
+2. Do NOT hallucinate digits or equations that are not clearly visible in the image.
+3. Keep "spokenReply" concise and crisp (1-3 spoken sentences stating what was read and the final verified answer in ${replyLangGuidance}) so voice playback is fast and clear.
+4. Set "detectedLangCode" to the BCP-47 speech code for "spokenReply" (e.g. "mr-IN" for Marathi, "hi-IN" for Hindi, "en-IN" for English, "ur-PK" for Urdu).`;
+
+    const userText = promptStr
+      ? `Mode: ${mode}. User request: "${promptStr}". Active app language: ${activeLanguage}.`
+      : `Mode: ${mode}. Read the image carefully, verify every digit/word, and solve accurately. Active app language: ${activeLanguage}.`;
 
     let visionParsed: any = null;
-    for (const modelName of MODEL_CANDIDATES) {
-      if (Date.now() < (modelCooldownUntil[modelName] || 0)) continue;
+    const visionCandidates = MODEL_CANDIDATES.filter((m) => Date.now() >= (modelCooldownUntil[m] || 0));
+    const orderedVisionModels = visionCandidates.length > 0 ? visionCandidates : [...MODEL_CANDIDATES];
+
+    for (const modelName of orderedVisionModels) {
+      const visionContents = [
+        {
+          role: 'user' as const,
+          parts: [
+            { inlineData: { mimeType: String(mimeType || 'image/jpeg'), data: cleanB64 } },
+            { text: userText },
+          ],
+        },
+      ];
+      const visionJsonConfig: any = {
+        systemInstruction,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            extractedText: {
+              type: Type.STRING,
+              description: 'Exact verbatim question, equation, or text read from the image before solving',
+            },
+            detectedType: {
+              type: Type.STRING,
+              description: 'One of: math, question, translate, qr, screen_live, circle_search, general',
+            },
+            detectedLangCode: {
+              type: Type.STRING,
+              description: 'BCP-47 TTS code for spokenReply such as mr-IN, hi-IN, en-IN',
+            },
+            finalAnswer: {
+              type: Type.STRING,
+              description: 'Short, highlighted final verified answer (Google Lens style)',
+            },
+            steps: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: '2 to 6 clear step-by-step solution or explanation lines',
+            },
+            suggestedVideoQuery: {
+              type: Type.STRING,
+              description: 'Optional concise YouTube search query if a video tutorial helps answer the user question',
+            },
+            quickFollowUps: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: 'Up to 3 short follow-up questions or next-step actions',
+            },
+            englishSummary: { type: Type.STRING },
+            spokenReply: { type: Type.STRING },
+          },
+          propertyOrdering: [
+            'extractedText',
+            'detectedType',
+            'detectedLangCode',
+            'finalAnswer',
+            'steps',
+            'suggestedVideoQuery',
+            'quickFollowUps',
+            'englishSummary',
+            'spokenReply',
+          ],
+          required: ['extractedText', 'finalAnswer', 'englishSummary', 'spokenReply'],
+        },
+      };
+      if (modelName === 'gemini-4-hydrogen') {
+        visionJsonConfig.thinkingConfig = {
+          thinkingLevel: mode === 'math' ? ThinkingLevel.HIGH : ThinkingLevel.MEDIUM,
+        };
+      }
+
       try {
         const response = await ai.models.generateContent({
           model: modelName,
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                { inlineData: { mimeType: String(mimeType || 'image/jpeg'), data: cleanB64 } },
-                { text: userText },
-              ],
-            },
-          ],
-          config: {
-            systemInstruction,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                extractedText: { type: Type.STRING },
-                englishSummary: { type: Type.STRING },
-                spokenReply: { type: Type.STRING },
-              },
-              required: ['englishSummary', 'spokenReply'],
-            },
-          },
+          contents: visionContents,
+          config: visionJsonConfig,
         });
         const raw = typeof response.text === 'string' ? response.text : '';
         visionParsed = extractJsonObject(raw);
+        lastGeminiError = '';
         break;
       } catch (err: any) {
         const errStr = err?.message || String(err);
-        lastGeminiError = errStr;
+        lastGeminiError = `[${modelName}] ${errStr}`;
+        console.warn('[JARVIS VISION] JSON call failed:', lastGeminiError);
         if (/429|RESOURCE_EXHAUSTED|quota/i.test(errStr)) {
           modelCooldownUntil[modelName] = Date.now() + 65000;
+          continue;
+        }
+        // Retry once with plain text multimodal output (handles transient 503 or JSON schema mismatch)
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          const plainVisionConfig: any = {
+            systemInstruction: `You are J.A.R.V.I.S. Optical Lens. Read the image carefully (including Marathi, Hindi, English, and math equations), solve step-by-step accurately, and respond in ${replyLangGuidance}. Output ONLY plain readable text (NO markdown code fences, NO JSON braces). First line: final short answer. Next lines: 2 to 5 clear step-by-step points. NEVER say Marathi is unsupported.`,
+          };
+          if (modelName === 'gemini-4-hydrogen') {
+            plainVisionConfig.thinkingConfig = {
+              thinkingLevel: mode === 'math' ? ThinkingLevel.HIGH : ThinkingLevel.MEDIUM,
+            };
+          }
+          const plainResp = await ai.models.generateContent({
+            model: modelName,
+            contents: visionContents,
+            config: plainVisionConfig,
+          });
+          const rawPlainText = String(plainResp.text || '').trim();
+          if (rawPlainText) {
+            let parsedFallback: any = null;
+            if (rawPlainText.includes('{') && rawPlainText.includes('}')) {
+              try {
+                parsedFallback = extractJsonObject(rawPlainText);
+              } catch {
+                parsedFallback = null;
+              }
+            }
+            if (parsedFallback && typeof parsedFallback === 'object') {
+              const fbFinal = String(parsedFallback.finalAnswer || parsedFallback.answer || '').trim();
+              const fbSteps = Array.isArray(parsedFallback.steps)
+                ? parsedFallback.steps.map((s: any) => String(s || '').trim()).filter(Boolean)
+                : [];
+              const fbSpoken = String(
+                parsedFallback.spokenReply || fbFinal || fbSteps[0] || ''
+              ).trim();
+              visionParsed = {
+                extractedText: String(parsedFallback.extractedText || '').trim(),
+                detectedType: String(parsedFallback.detectedType || mode),
+                detectedLangCode: String(
+                  parsedFallback.detectedLangCode || (isMarathiReq ? 'mr-IN' : isHindi ? 'hi-IN' : 'en-IN')
+                ),
+                finalAnswer: fbFinal || fbSpoken,
+                steps: fbSteps,
+                suggestedVideoQuery: String(parsedFallback.suggestedVideoQuery || '').trim(),
+                quickFollowUps: Array.isArray(parsedFallback.quickFollowUps)
+                  ? parsedFallback.quickFollowUps.map((s: any) => String(s || '').trim()).filter(Boolean).slice(0, 3)
+                  : [],
+                englishSummary: String(parsedFallback.englishSummary || fbFinal || fbSpoken),
+                spokenReply: fbSpoken,
+              };
+            } else {
+              const cleanedText = rawPlainText
+                .replace(/^```(?:json|text|markdown)?\s*/gim, '')
+                .replace(/```$/gim, '')
+                .trim();
+              const lines = cleanedText
+                .split('\n')
+                .map((s) => s.replace(/^[-*•]\s*/, '').trim())
+                .filter(Boolean);
+              const firstLine = lines[0] || cleanedText;
+              visionParsed = {
+                extractedText: '',
+                detectedType: mode,
+                detectedLangCode: isMarathiReq ? 'mr-IN' : isHindi ? 'hi-IN' : 'en-IN',
+                finalAnswer: firstLine,
+                steps: lines.slice(0, 6),
+                suggestedVideoQuery: '',
+                quickFollowUps: [],
+                englishSummary: cleanedText,
+                spokenReply: lines.slice(0, 3).join('. '),
+              };
+            }
+            lastGeminiError = '';
+            break;
+          }
+        } catch (retryErr: any) {
+          lastGeminiError = `[${modelName}] ${errStr} | Retry: ${retryErr?.message || String(retryErr)}`;
         }
       }
     }
 
     if (!visionParsed) {
-      const busyMsg = isHindi
-        ? 'माफ़ कीजिए सर, विज़न एआई मॉडल अभी व्यस्त है। कृपया कुछ सेकंड बाद दोबारा प्रयास करें।'
-        : 'Apologies, Sir. The visual cortex model is temporarily busy. Please try again shortly.';
-      res.json({
+      const busyMsg = isMarathiReq
+        ? 'माफ करा सर, व्हिजन एआय मॉडेलवर सध्या जास्त लोड आहे. कृपया काही सेकंदांनी पुन्हा स्कॅन करा.'
+        : isHindi
+        ? 'माफ़ कीजिए सर, विज़न एआई मॉडल पर अभी अधिक ट्रैफ़िक है। कृपया कुछ सेकंड बाद दोबारा प्रयास करें।'
+        : 'Apologies, Sir. The visual cortex model is temporarily experiencing high demand. Please try again in a few seconds.';
+      res.status(503).json({
+        error: 'Visual cortex temporarily unavailable',
+        detail: lastGeminiError || undefined,
         answer: busyMsg,
         englishSummary: busyMsg,
         spokenReply: busyMsg,
         extractedText: '',
+        finalAnswer: '',
+        steps: [],
       });
       return;
     }
 
+    const spokenReply = String(
+      visionParsed.spokenReply || visionParsed.finalAnswer || visionParsed.englishSummary || ''
+    ).trim();
+    const extractedText = String(visionParsed.extractedText || '').trim();
+    const finalAnswer = String(visionParsed.finalAnswer || spokenReply).trim();
+    const steps: string[] = Array.isArray(visionParsed.steps)
+      ? visionParsed.steps.map((s: any) => String(s || '').trim()).filter(Boolean)
+      : [];
+    const suggestedVideoQuery = String(visionParsed.suggestedVideoQuery || '').trim();
+    const quickFollowUps: string[] = Array.isArray(visionParsed.quickFollowUps)
+      ? visionParsed.quickFollowUps.map((s: any) => String(s || '').trim()).filter(Boolean).slice(0, 3)
+      : [];
+    const englishSummary = String(visionParsed.englishSummary || finalAnswer || spokenReply).trim();
+    const detectedLangCode = String(
+      visionParsed.detectedLangCode ||
+        (isMarathiReq || /(?:आहे|काय|कसे|नाही|सांगा|ळ)/.test(`${extractedText} ${spokenReply}`)
+          ? 'mr-IN'
+          : isHindi || /[\u0900-\u097F]/.test(spokenReply)
+          ? 'hi-IN'
+          : 'en-IN')
+    ).trim();
+
     res.json({
-      answer: String(visionParsed.spokenReply || visionParsed.englishSummary || '').trim(),
-      englishSummary: String(visionParsed.englishSummary || '').trim(),
-      spokenReply: String(visionParsed.spokenReply || visionParsed.englishSummary || '').trim(),
-      extractedText: String(visionParsed.extractedText || '').trim(),
+      answer: spokenReply || englishSummary,
+      englishSummary,
+      spokenReply,
+      extractedText,
+      finalAnswer,
+      steps,
+      suggestedVideoQuery: suggestedVideoQuery || undefined,
+      quickFollowUps: quickFollowUps.length > 0 ? quickFollowUps : undefined,
+      detectedType: String(visionParsed.detectedType || mode),
+      detectedLangCode,
     });
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : String(err);

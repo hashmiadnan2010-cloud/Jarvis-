@@ -4,6 +4,7 @@ interface JarvisAndroidInterface {
   openApp: (packageName: string, fallbackUrl: string) => boolean;
   openAppByName?: (appQuery: string, packageHintsCsv: string, fallbackUrl: string) => boolean;
   searchInApp?: (appId: string, query: string, fallbackUrl: string) => boolean;
+  searchInAppWithAutoPlay?: (appId: string, query: string, fallbackUrl: string, autoPlay: boolean) => boolean;
   getInstalledApps?: () => string;
   openExternalUrl: (url: string) => boolean;
   makePhoneCall: (phoneNumber: string) => boolean;
@@ -79,6 +80,9 @@ interface JarvisAndroidInterface {
   deleteScheduledReminder?: (reminderId: string) => boolean;
   requestPinJarvisWidget?: () => string;
   consumeLaunchActionMode?: () => string;
+  captureScreenSnapshot?: () => boolean;
+  startLiveScreenShare?: (statusLabel: string) => boolean;
+  stopLiveScreenShare?: () => boolean;
 }
 
 export interface InstalledPhoneApp {
@@ -1247,7 +1251,7 @@ export function openAnyPhoneApp(appQuery: string, packageHint?: string, fallback
   return false;
 }
 
-export function searchInsidePhoneApp(appId: string, query: string): boolean {
+export function searchInsidePhoneApp(appId: string, query: string, autoPlay: boolean = false): boolean {
   if (typeof window === 'undefined') return false;
   const cleanApp = String(appId || 'youtube').trim().toLowerCase();
   const cleanQuery = String(query || '').trim();
@@ -1265,6 +1269,15 @@ export function searchInsidePhoneApp(appId: string, query: string): boolean {
     fallbackUrl = `https://www.google.com/maps/search/?api=1&query=${encoded}`;
   } else if (cleanApp === 'playstore') {
     fallbackUrl = `https://play.google.com/store/search?q=${encoded}&c=apps`;
+  }
+
+  if (autoPlay && window.JarvisAndroid?.searchInAppWithAutoPlay) {
+    try {
+      const ok = window.JarvisAndroid.searchInAppWithAutoPlay(cleanApp, cleanQuery, fallbackUrl, true);
+      if (ok) return true;
+    } catch (e) {
+      console.warn('Native searchInAppWithAutoPlay failed, using fallback:', e);
+    }
   }
 
   if (window.JarvisAndroid?.searchInApp) {
@@ -1608,6 +1621,95 @@ export function pinJarvisHomeWidget(): { supported: boolean; ok: boolean; status
     };
   } catch {
     return { supported: false, ok: false, status: 'error' };
+  }
+}
+
+export interface NativeScreenSnapshotResult {
+  ok: boolean;
+  dataUrl?: string;
+  screenText?: string;
+  foregroundPackage?: string;
+  error?: string;
+}
+
+export function captureNativeScreenSnapshot(timeoutMs: number = 7000): Promise<NativeScreenSnapshotResult> {
+  if (typeof window === 'undefined' || !window.JarvisAndroid?.captureScreenSnapshot) {
+    return Promise.resolve({
+      ok: false,
+      screenText: readCurrentScreenText(),
+      error: 'native_bridge_unavailable',
+    });
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const screenTextFallback = readCurrentScreenText();
+
+    const finish = (res: NativeScreenSnapshotResult) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timerId);
+      window.removeEventListener('jarvis-screen-snapshot', onSnapshotEvent);
+      resolve(res);
+    };
+
+    const onSnapshotEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail || {};
+      const dataUrl = typeof detail.dataUrl === 'string' ? detail.dataUrl : '';
+      const ok = Boolean(detail.ok && dataUrl);
+      finish({
+        ok,
+        dataUrl: ok ? dataUrl : undefined,
+        screenText: typeof detail.screenText === 'string' ? detail.screenText : screenTextFallback,
+        foregroundPackage: typeof detail.foregroundPackage === 'string' ? detail.foregroundPackage : undefined,
+        error: ok ? undefined : String(detail.error || 'capture_failed'),
+      });
+    };
+
+    const timerId = window.setTimeout(() => {
+      finish({
+        ok: false,
+        screenText: screenTextFallback,
+        error: 'capture_timeout',
+      });
+    }, Math.max(1500, timeoutMs));
+
+    window.addEventListener('jarvis-screen-snapshot', onSnapshotEvent);
+
+    try {
+      const invoked = window.JarvisAndroid!.captureScreenSnapshot!();
+      if (!invoked) {
+        finish({
+          ok: false,
+          screenText: screenTextFallback,
+          error: 'capture_not_started',
+        });
+      }
+    } catch {
+      finish({
+        ok: false,
+        screenText: screenTextFallback,
+        error: 'capture_exception',
+      });
+    }
+  });
+}
+
+export function startNativeLiveScreenShare(statusLabel: string = 'Live'): boolean {
+  if (typeof window === 'undefined' || !window.JarvisAndroid?.startLiveScreenShare) return false;
+  try {
+    return Boolean(window.JarvisAndroid.startLiveScreenShare(statusLabel));
+  } catch {
+    return false;
+  }
+}
+
+export function stopNativeLiveScreenShare(): boolean {
+  if (typeof window === 'undefined' || !window.JarvisAndroid?.stopLiveScreenShare) return false;
+  try {
+    return Boolean(window.JarvisAndroid.stopLiveScreenShare());
+  } catch {
+    return false;
   }
 }
 

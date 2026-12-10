@@ -324,22 +324,22 @@ export class JarvisSpeechEngine {
     const clean = strippedText.trim().toLowerCase();
     const words = clean.split(/\s+/).filter(Boolean);
     if (this.isIncompleteTrailingPhrase(clean)) {
-      return 980;
+      return 760;
     }
     // Instant short 1-shot commands ("open whatsapp", "lock phone", "what time is it", "flashlight on", "call uthao")
     if (
       words.length <= 3 &&
       !/\b(search|find|youtube|instagram|spotify|google|explain|define|inside|send|whatsapp|message|naha|busy)\b|सर्च|भेजो|इंस्टाग्राम|यूट्यूब/i.test(clean)
     ) {
-      return 290;
+      return 240;
     }
-    // Multi-clause, search, dictation, call-handling or long natural sentences wait until speaker finishes full sentence
+    // Multi-clause, search, dictation, or factual questions ("what is gravitation", "what is satisfaction") commit snappily once speech pauses
     const isSearchOrMultiClause =
-      words.length >= 5 ||
-      /\b(?:search|find|youtube|yt|instagram|insta|spotify|google|inside|about|between|difference|explain|define|send|whatsapp|message|msg|text|that|saying|ki|naha|bath|busy|aur\s+bol)\b|सर्च|इंस्टाग्राम|यूट्यूब|मैसेज|भेजो|नहा/i.test(
+      words.length >= 6 ||
+      /\b(?:search|find|youtube|yt|instagram|insta|spotify|google|inside|send|whatsapp|message|msg|text|that|saying|naha|bath|busy|aur\s+bol)\b|सर्च|इंस्टाग्राम|यूट्यूब|मैसेज|भेजो|नहा/i.test(
         clean
       );
-    return isSearchOrMultiClause ? 980 : 520;
+    return isSearchOrMultiClause ? 780 : 420;
   }
 
   private isIntentionalFollowUpCommand(text: string): boolean {
@@ -420,9 +420,13 @@ export class JarvisSpeechEngine {
             }
             this.emitCommandDeduped(interimTranscript, true);
           }
-        }, 210);
-      } else if (!this.useNativeAndroidSpeech) {
-        const waitMs = this.isBargeInStopPhrase(stripped) ? 140 : this.computeInterimCommitWaitMs(stripped);
+        }, 180);
+      } else {
+        const waitMs = this.isBargeInStopPhrase(stripped)
+          ? 110
+          : this.useNativeAndroidSpeech
+          ? Math.max(380, this.computeInterimCommitWaitMs(stripped))
+          : this.computeInterimCommitWaitMs(stripped);
         this.interimCommitTimer = setTimeout(() => {
           if (!this.isSpeaking || this.isWakeAckSpeaking) {
             if (this.isBargeInStopPhrase(stripped)) {
@@ -438,11 +442,6 @@ export class JarvisSpeechEngine {
             this.emitCommandDeduped(interimTranscript, true);
           }
         }, waitMs);
-      } else if (this.isBargeInStopPhrase(stripped)) {
-        // On native Android speech, allow instant barge-in stop on interim while waiting for isFinal on normal commands
-        this.interimCommitTimer = setTimeout(() => {
-          this.emitCommandDeduped(interimTranscript, true);
-        }, 120);
       }
     } else if (this.isCommandWindowOpen()) {
       if (this.isPostAnswerFollowUp && !this.isIntentionalFollowUpCommand(candidate)) {
@@ -451,19 +450,17 @@ export class JarvisSpeechEngine {
       if (interimTranscript && !finalTranscript) {
         this.scheduleSilenceClose(this.isPostAnswerFollowUp ? 5000 : 7500, this.isPostAnswerFollowUp);
         clearTimeout(this.interimCommitTimer);
-        if (!this.useNativeAndroidSpeech && interimTranscript.trim().length >= 3) {
+        if (interimTranscript.trim().length >= 3) {
           const waitMs = this.isBargeInStopPhrase(interimTranscript)
-            ? 140
+            ? 110
+            : this.useNativeAndroidSpeech
+            ? Math.max(380, this.computeInterimCommitWaitMs(interimTranscript))
             : this.computeInterimCommitWaitMs(interimTranscript);
           this.interimCommitTimer = setTimeout(() => {
             if ((!this.isSpeaking || this.isWakeAckSpeaking) && this.isCommandWindowOpen()) {
               this.emitCommandDeduped(interimTranscript, false);
             }
           }, waitMs);
-        } else if (this.useNativeAndroidSpeech && this.isBargeInStopPhrase(interimTranscript)) {
-          this.interimCommitTimer = setTimeout(() => {
-            this.emitCommandDeduped(interimTranscript, false);
-          }, 120);
         }
         return;
       }
@@ -866,24 +863,32 @@ export class JarvisSpeechEngine {
     }
 
     if (!selectedVoice) {
-      const naturalVoiceRe = /(?:Natural|Online|Neural|WaveNet|Studio|Siri|Samantha|Daniel|Rishi|Ryan|Madhur|Swara|Google हिन्दी|Google UK English|Google)/i;
-      selectedVoice =
-        voices.find(
-          (v) =>
-            v.lang.toLowerCase() === langCode.toLowerCase() &&
-            naturalVoiceRe.test(v.name)
-        ) ||
-        voices.find((v) => v.lang.toLowerCase() === langCode.toLowerCase()) ||
-        voices.find(
-          (v) =>
-            v.lang.toLowerCase().startsWith(langPrefix) &&
-            naturalVoiceRe.test(v.name)
-        ) ||
-        voices.find((v) => v.lang.toLowerCase().startsWith(langPrefix));
-    }
+      const scoreVoice = (v: SpeechSynthesisVoice): number => {
+        const vLang = (v.lang || '').toLowerCase();
+        const targetLang = langCode.toLowerCase();
+        let score = 0;
+        if (vLang === targetLang) score += 120;
+        else if (vLang.startsWith(langPrefix)) score += 75;
+        else if (langPrefix === 'hi' && vLang === 'en-in') score += 35;
+        else return -1;
 
-    if (!selectedVoice && langPrefix === 'hi') {
-      selectedVoice = voices.find((v) => v.lang.toLowerCase() === 'en-in');
+        const name = v.name || '';
+        if (/(?:Siri|Neural|Natural|WaveNet|Studio|Enhanced|Premium|HD)/i.test(name)) score += 90;
+        if (/(?:Online|Google हिन्दी|Google UK English|Madhur|Swara|Rishi|Samantha|Daniel)/i.test(name)) score += 55;
+        if (/(?:Google)/i.test(name)) score += 25;
+        if (/(?:espeak|compact|robot)/i.test(name)) score -= 40;
+        if (!v.localService) score += 10;
+        return score;
+      };
+
+      let bestScore = -1;
+      for (const v of voices) {
+        const s = scoreVoice(v);
+        if (s > bestScore) {
+          bestScore = s;
+          selectedVoice = v;
+        }
+      }
     }
 
     if (selectedVoice) {
