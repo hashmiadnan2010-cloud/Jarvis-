@@ -9839,9 +9839,9 @@ public class JarvisAccessibilityService extends AccessibilityService {
             svc.takeScreenshot(
                 Display.DEFAULT_DISPLAY,
                 svc.getMainExecutor(),
-                new TakeScreenshotCallback() {
+                new AccessibilityService.TakeScreenshotCallback() {
                     @Override
-                    public void onSuccess(ScreenshotResult screenshot) {
+                    public void onSuccess(AccessibilityService.ScreenshotResult screenshot) {
                         Bitmap hwBmp = null;
                         Bitmap swBmp = null;
                         Bitmap scaled = null;
@@ -12014,7 +12014,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.PixelFormat;
+import android.graphics.PixelFormat;
 import android.os.PowerManager;
 import android.provider.ContactsContract;
 import android.provider.MediaStore;
