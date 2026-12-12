@@ -229,14 +229,17 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
     } catch {}
   };
 
+  const onStopSpeakingRef = useRef(onStopSpeaking);
+  onStopSpeakingRef.current = onStopSpeaking;
+
   const stopEverything = useCallback(() => {
     try {
       activeAbortRef.current?.abort();
     } catch {}
     activeAbortRef.current = null;
     setIsAnalyzing(false);
-    onStopSpeaking?.();
-  }, [onStopSpeaking]);
+    onStopSpeakingRef.current?.();
+  }, []);
 
   useEffect(() => {
     if (isOpen && !capturedDataUrl) {
@@ -875,15 +878,21 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
                 {result.spokenReply && (
                   <button
                     type="button"
+                    data-no-mic-kick="true"
                     onClick={() => onSpeakReply(result.spokenReply, result.detectedLangCode)}
-                    className="min-h-[40px] px-3 py-1.5 rounded-full bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                    className={`min-h-[40px] px-3 py-1.5 rounded-full border text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
+                      isSpeaking
+                        ? 'bg-cyan-500/35 border-cyan-300 text-white shadow-[0_0_14px_rgba(34,211,238,0.4)]'
+                        : 'bg-cyan-500/20 hover:bg-cyan-500/30 border-cyan-400/40 text-cyan-200'
+                    }`}
                   >
-                    <Volume2 className="w-3.5 h-3.5" />
-                    <span>Listen</span>
+                    <Volume2 className={`w-3.5 h-3.5 ${isSpeaking ? 'animate-pulse' : ''}`} />
+                    <span>{isSpeaking ? 'Speaking...' : 'Listen'}</span>
                   </button>
                 )}
                 <button
                   type="button"
+                  data-no-mic-kick="true"
                   onClick={stopEverything}
                   className={`min-h-[40px] px-3 py-1.5 rounded-full border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
                     isSpeaking

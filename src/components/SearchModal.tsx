@@ -584,19 +584,32 @@ export const SearchModal: React.FC<SearchModalProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() =>
+                    data-no-mic-kick="true"
+                    onClick={() => {
+                      if (recognitionRef.current) {
+                        try {
+                          recognitionRef.current.stop();
+                        } catch {}
+                        recognitionRef.current = null;
+                        setIsMicActive(false);
+                      }
                       onSpeakReply(
                         answerResult.spokenText,
                         detectQueryLangCode(submittedQuery, selectedLangCode, activeLanguageCode)
-                      )
-                    }
-                    className="min-h-[36px] px-2.5 py-1 rounded-full bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 text-xs flex items-center gap-1.5 cursor-pointer"
+                      );
+                    }}
+                    className={`min-h-[36px] px-2.5 py-1 rounded-full border text-xs flex items-center gap-1.5 cursor-pointer transition-colors ${
+                      isSpeaking
+                        ? 'bg-cyan-500/35 border-cyan-300 text-white shadow-[0_0_12px_rgba(34,211,238,0.4)]'
+                        : 'bg-cyan-500/20 hover:bg-cyan-500/30 border-cyan-400/40 text-cyan-200'
+                    }`}
                   >
-                    <Volume2 className="w-3.5 h-3.5" />
-                    <span>Speak</span>
+                    <Volume2 className={`w-3.5 h-3.5 ${isSpeaking ? 'animate-pulse' : ''}`} />
+                    <span>{isSpeaking ? 'Speaking...' : 'Speak'}</span>
                   </button>
                   <button
                     type="button"
+                    data-no-mic-kick="true"
                     onClick={() => onStopSpeaking?.()}
                     className={`min-h-[36px] px-2.5 py-1 rounded-full border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
                       isSpeaking

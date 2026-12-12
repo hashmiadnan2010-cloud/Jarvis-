@@ -150,6 +150,9 @@ export const LiveAssistModal: React.FC<LiveAssistModalProps> = ({
     setIsMicActive(false);
   }, []);
 
+  const onStopSpeakingRef = useRef(onStopSpeaking);
+  onStopSpeakingRef.current = onStopSpeaking;
+
   const stopAll = useCallback(() => {
     try {
       activeAbortRef.current?.abort();
@@ -157,8 +160,8 @@ export const LiveAssistModal: React.FC<LiveAssistModalProps> = ({
     activeAbortRef.current = null;
     setIsAnalyzing(false);
     stopMic();
-    onStopSpeaking?.();
-  }, [onStopSpeaking, stopMic]);
+    onStopSpeakingRef.current?.();
+  }, [stopMic]);
 
   const captureWebDisplayFrame = async (): Promise<string> => {
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getDisplayMedia) {
@@ -902,17 +905,27 @@ export const LiveAssistModal: React.FC<LiveAssistModalProps> = ({
                 {visionResult.spokenReply && (
                   <button
                     type="button"
+                    data-no-mic-kick="true"
                     onClick={() => onSpeakReply(visionResult.spokenReply, visionResult.detectedLangCode)}
-                    className="min-h-[36px] px-2.5 rounded-full bg-cyan-500/20 border border-cyan-400/40 text-cyan-200 text-xs flex items-center gap-1 cursor-pointer"
+                    className={`min-h-[36px] px-2.5 rounded-full border text-xs flex items-center gap-1 cursor-pointer transition-colors ${
+                      isSpeaking
+                        ? 'bg-cyan-500/35 border-cyan-300 text-white shadow-[0_0_12px_rgba(34,211,238,0.4)]'
+                        : 'bg-cyan-500/20 hover:bg-cyan-500/30 border-cyan-400/40 text-cyan-200'
+                    }`}
                   >
-                    <Volume2 className="w-3.5 h-3.5" />
-                    <span>Listen</span>
+                    <Volume2 className={`w-3.5 h-3.5 ${isSpeaking ? 'animate-pulse' : ''}`} />
+                    <span>{isSpeaking ? 'Speaking...' : 'Listen'}</span>
                   </button>
                 )}
                 <button
                   type="button"
+                  data-no-mic-kick="true"
                   onClick={stopAll}
-                  className="min-h-[36px] px-2.5 rounded-full bg-red-600/85 hover:bg-red-500 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                  className={`min-h-[36px] px-2.5 rounded-full border text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+                    isSpeaking
+                      ? 'bg-red-600 hover:bg-red-500 border-red-400 text-white shadow-[0_0_14px_rgba(239,68,68,0.45)]'
+                      : 'bg-red-600/85 hover:bg-red-500 border-red-400/60 text-white'
+                  }`}
                 >
                   <Square className="w-3 h-3 fill-current" />
                   <span>Stop</span>

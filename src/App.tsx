@@ -542,8 +542,14 @@ export default function App() {
   const lastWakeAckAtRef = useRef<number>(0);
 
   const speakHindiVoice = useCallback(
-    (spokenText: string, overrideLangCode?: string, overrideRate?: number) => {
-      if (!voiceSettings.autoSpeakHindi || !spokenText) return;
+    (
+      spokenText: string,
+      overrideLangCode?: string,
+      overrideRate?: number,
+      options?: { forceSpeak?: boolean; disableBargeIn?: boolean }
+    ) => {
+      if (!spokenText) return;
+      if (!options?.forceSpeak && !voiceSettings.autoSpeakHindi) return;
       const effectiveLangCode =
         overrideLangCode ||
         (/[\u0900-\u097F]/.test(spokenText) ? 'hi-IN' : voiceSettings.languageCode || 'en-US');
@@ -554,6 +560,7 @@ export default function App() {
         rate: overrideRate ?? voiceSettings.speechRate,
         pitch: voiceSettings.speechPitch,
         preferredVoiceName: voiceSettings.preferredHindiVoiceName,
+        disableBargeIn: Boolean(options?.disableBargeIn),
         onStart: () => setIsSpeaking(true),
         onEnd: () => setIsSpeaking(false),
       });
@@ -1868,6 +1875,17 @@ export default function App() {
   const speakHindiVoiceRef = useRef(speakHindiVoice);
   speakHindiVoiceRef.current = speakHindiVoice;
 
+  const handleManualSpeak = useCallback((reply: string, overrideLangCode?: string) => {
+    speakHindiVoiceRef.current(reply, overrideLangCode, undefined, {
+      forceSpeak: true,
+      disableBargeIn: true,
+    });
+  }, []);
+
+  const handleManualStopSpeaking = useCallback(() => {
+    cancelAllRef.current(false);
+  }, []);
+
   // Setup Always-On Mic Standby + Fast Wake-Word Reaction
   useEffect(() => {
     jarvisSpeech.setWakeWord(voiceSettings.wakeWord);
@@ -1930,8 +1948,16 @@ export default function App() {
     jarvisSpeech.startListening(true);
     setHudStatus(`Always-On Standby // Say "${primaryWakeDisplay}"`);
 
-    const kickMicOnGesture = () => {
-      jarvisSpeech.ensureStandbyActive();
+    const kickMicOnGesture = (ev: Event) => {
+      const target = ev.target as HTMLElement | null;
+      if (target?.closest?.('[data-no-mic-kick="true"]')) {
+        return;
+      }
+      window.setTimeout(() => {
+        if (!jarvisSpeech.isCurrentlySpeaking()) {
+          jarvisSpeech.ensureStandbyActive();
+        }
+      }, 140);
     };
     const onVoiceLockResult = (ev: Event) => {
       const detail = (ev as CustomEvent).detail;
@@ -2086,28 +2112,11 @@ export default function App() {
     };
   }, []);
 
-  // Toggle Active Command Window (Standby mic always remains ON)
+  // Keep Active Listening / Standby ON when tapped (never self-pause on tap; use STOP to stop)
   const toggleListening = () => {
-    const primaryWakeDisplay = getPrimaryWakeDisplay(voiceSettings.wakeWord);
     const now = Date.now();
-
-    if (jarvisSpeech.isCurrentlySpeaking() || isSpeaking) {
-      jarvisSpeech.stopSpeaking();
-      setIsSpeaking(false);
-    }
-
-    if (wakeWordDetected && jarvisSpeech.isCommandWindowOpen()) {
-      // Guard against same-tap bounce or accidental rapid double tap closing the mic immediately
-      if (now - lastManualMicOpenAtRef.current < 750) {
-        return;
-      }
-      jarvisSpeech.closeCommandWindow();
-      setWakeWordDetected(false);
-      setHudStatus(`Always-On Standby // Say "${primaryWakeDisplay}"`);
-      return;
-    }
-
     lastManualMicOpenAtRef.current = now;
+
     if (!isListening) {
       const ok = jarvisSpeech.startListening(true);
       if (ok) {
@@ -2421,14 +2430,15 @@ export default function App() {
             </span>
           </button>
 
-          {/* Instant Stop Speaking / Cancel Task Button (visible when speaking or running) */}
-          {(isSpeaking || isProcessing) && (
+          {/* Instant Stop Speaking / Cancel Task Button (visible when speaking, listening active, or running) */}
+          {(isSpeaking || isProcessing || wakeWordDetected) && (
             <button
-              onClick={() => cancelAllActiveExecution(false)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-400 bg-red-500/20 hover:bg-red-500/35 text-red-200 text-xs font-mono font-bold transition-all cursor-pointer"
+              data-no-mic-kick="true"
+              onClick={handleManualStopSpeaking}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-400 bg-red-600/85 hover:bg-red-500 text-white text-xs font-mono font-bold transition-all cursor-pointer shadow-[0_0_15px_rgba(239,68,68,0.45)]"
               title="Stop speaking & cancel active task"
             >
-              <X className="w-3.5 h-3.5 text-red-300" />
+              <X className="w-3.5 h-3.5 text-white" />
               <span>STOP</span>
             </button>
           )}
@@ -2660,7 +2670,7 @@ export default function App() {
                     setDismissedTipIds((prev) => [...prev, activeTip!.id]);
                   }
                 }}
-                onStopSpeaking={() => cancelAllActiveExecution(false)}
+                onStopSpeaking={handleManualStopSpeaking}
               />
 
               {/* Android Permissions Quick Setup Banner */}
@@ -2736,7 +2746,7 @@ export default function App() {
             <div className="lg:col-span-5 space-y-4">
               <CommandFeed
                 logs={commandLogs}
-                onPlayHindiSpeech={speakHindiVoice}
+                onPlayHindiSpeech={handleManualSpeak}
                 onSelectQuickAction={(cmd) => processJarvisCommand(cmd, false)}
                 onClearLogs={() => setCommandLogs([])}
                 activeLanguage={voiceSettings.language || 'English'}
@@ -2941,9 +2951,9 @@ export default function App() {
           setIsSearchPageOpen(false);
           setIsCameraLensOpen(true);
         }}
-        onSpeakReply={(reply, overrideLangCode) => speakHindiVoice(reply, overrideLangCode)}
+        onSpeakReply={handleManualSpeak}
         isSpeaking={isSpeaking}
-        onStopSpeaking={() => cancelAllActiveExecution(false)}
+        onStopSpeaking={handleManualStopSpeaking}
         activeLanguage={voiceSettings.language || 'English'}
         activeLanguageCode={voiceSettings.languageCode || 'en-US'}
       />
@@ -2954,9 +2964,9 @@ export default function App() {
         onClose={() => setIsCameraLensOpen(false)}
         activeLanguage={voiceSettings.language || 'English'}
         activeLanguageCode={voiceSettings.languageCode || 'en-US'}
-        onSpeakReply={(reply, overrideLangCode) => speakHindiVoice(reply, overrideLangCode)}
+        onSpeakReply={handleManualSpeak}
         isSpeaking={isSpeaking}
-        onStopSpeaking={() => cancelAllActiveExecution(false)}
+        onStopSpeaking={handleManualStopSpeaking}
         onOpenSettings={() => {
           setIsCameraLensOpen(false);
           setIsSettingsOpen(true);
@@ -2978,9 +2988,9 @@ export default function App() {
           setHudStatus('Live Voice Active // Listening...');
         }}
         onRunCommand={(cmd) => processJarvisCommand(cmd, true)}
-        onSpeakReply={(reply, overrideLangCode) => speakHindiVoice(reply, overrideLangCode)}
+        onSpeakReply={handleManualSpeak}
         isSpeaking={isSpeaking}
-        onStopSpeaking={() => cancelAllActiveExecution(false)}
+        onStopSpeaking={handleManualStopSpeaking}
         activeLanguage={voiceSettings.language || 'English'}
         activeLanguageCode={voiceSettings.languageCode || 'en-US'}
       />
@@ -3168,7 +3178,7 @@ export default function App() {
           setOwnerProfile(getStoredOwnerProfile());
           jarvisSpeech.setWakeWord(newS.wakeWord);
         }}
-        onTestVoice={(sample) => speakHindiVoice(sample)}
+        onTestVoice={(sample) => handleManualSpeak(sample)}
       />
 
       {/* Native PC Automation Companion Bridge Modal */}

@@ -6721,9 +6721,12 @@ public class JarvisBackgroundService extends Service {
                     mainHandler.post(() -> {
                         pauseRecognizerForTts();
                         if (allowBargeInStopDuringTts && shouldListenNow()) {
-                            scheduleRecognizerRestart(520L);
+                            scheduleRecognizerRestart(750L);
                         }
                     });
+                } else if (!wakePrompt && !allowBargeInStopDuringTts) {
+                    stopStandbyGateSync();
+                    mainHandler.post(this::pauseRecognizerForTts);
                 }
             } else {
                 isWakePromptSpeaking = false;
@@ -7366,12 +7369,14 @@ public class JarvisBackgroundService extends Service {
             || tail3.matches("^(?:(?:hey|ok|okay|yes|hi|haan)\\\\s+)?jarvis\\\\s+stop(?:\\\\s+please)?$")) {
             return true;
         }
-        String lastWord = words[words.length - 1];
-        if (lastWord.matches("^(?:stop|ruko|chup|स्टॉप|रुको|चुप)$")) {
-            if ("stop".equals(lastWord) && !lastSpokenTextLower.isEmpty() && lastSpokenTextLower.matches(".*\\\\bstop\\\\b.*")) {
-                return false;
+        if (words.length <= 5) {
+            String lastWord = words[words.length - 1];
+            if (lastWord.matches("^(?:stop|ruko|chup|स्टॉप|रुको|चुप)$")) {
+                if ("stop".equals(lastWord) && !lastSpokenTextLower.isEmpty() && lastSpokenTextLower.matches(".*\\\\bstop\\\\b.*")) {
+                    return false;
+                }
+                return true;
             }
-            return true;
         }
         return false;
     }
@@ -7496,6 +7501,9 @@ public class JarvisBackgroundService extends Service {
                 stopAllSpeechAndActions(true, true);
                 return;
             }
+            if (!allowBargeInStopDuringTts && !isWakePromptSpeaking) {
+                return;
+            }
             boolean isSelfEcho = isSelfEchoOrAckNoise(effectiveText);
             if (isSelfEcho) {
                 return;
@@ -7503,8 +7511,6 @@ public class JarvisBackgroundService extends Service {
             if (isWakePromptSpeaking && (containsWakeWord(effectiveText) || (isFinal && normalizeForEcho(effectiveText).split(" ").length >= 2))) {
                 stopTtsOnlyForNewCommand();
             } else if (containsWakeWord(effectiveText)) {
-                stopTtsOnlyForNewCommand();
-            } else if (allowBargeInStopDuringTts && isFinal && isIntentionalFollowUpCommand(effectiveText)) {
                 stopTtsOnlyForNewCommand();
             } else {
                 return;
@@ -12212,6 +12218,7 @@ public class MainActivity extends BridgeActivity {
     private boolean backgroundModeEnabled = true;
     private TextToSpeech tts;
     private boolean ttsReady = false;
+    private volatile String activeMainUtteranceId = "";
     private String pendingWakeCommand = "";
     private String pendingLaunchActionMode = "";
     private BroadcastReceiver speechBroadcastReceiver;
@@ -12227,6 +12234,7 @@ public class MainActivity extends BridgeActivity {
         MainActivity act = activeInstance.get();
         if (act != null) {
             act.runOnUiThread(() -> {
+                act.activeMainUtteranceId = "";
                 JarvisBackgroundService.isTtsSpeaking = false;
                 JarvisBackgroundService.lastTtsEndMs = System.currentTimeMillis();
                 JarvisBackgroundService.allowBargeInStopDuringTts = false;
@@ -12538,6 +12546,10 @@ public class MainActivity extends BridgeActivity {
                 tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                     @Override
                     public void onStart(String utteranceId) {
+                        String curId = activeMainUtteranceId;
+                        if (utteranceId == null || curId.isEmpty() || (!utteranceId.equals(curId) && !utteranceId.startsWith(curId + "#"))) {
+                            return;
+                        }
                         JarvisBackgroundService.isTtsSpeaking = true;
                         JarvisBackgroundService.ensureBeepStreamRestored();
                         notifyServiceTtsState(true, JarvisBackgroundService.allowBargeInStopDuringTts, JarvisBackgroundService.isWakePromptSpeaking, JarvisBackgroundService.lastSpokenTextLower);
@@ -12546,6 +12558,11 @@ public class MainActivity extends BridgeActivity {
 
                     @Override
                     public void onDone(String utteranceId) {
+                        String curId = activeMainUtteranceId;
+                        if (utteranceId == null || curId.isEmpty() || !utteranceId.equals(curId)) {
+                            return;
+                        }
+                        activeMainUtteranceId = "";
                         JarvisBackgroundService.isTtsSpeaking = false;
                         JarvisBackgroundService.isWakePromptSpeaking = false;
                         JarvisBackgroundService.lastTtsEndMs = System.currentTimeMillis();
@@ -12556,6 +12573,11 @@ public class MainActivity extends BridgeActivity {
 
                     @Override
                     public void onError(String utteranceId) {
+                        String curId = activeMainUtteranceId;
+                        if (utteranceId == null || curId.isEmpty() || !utteranceId.equals(curId)) {
+                            return;
+                        }
+                        activeMainUtteranceId = "";
                         JarvisBackgroundService.isTtsSpeaking = false;
                         JarvisBackgroundService.isWakePromptSpeaking = false;
                         JarvisBackgroundService.lastTtsEndMs = System.currentTimeMillis();
@@ -13600,6 +13622,14 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public boolean speakNativeText(String text, String langCode, float rate, float pitch) {
+            String cleanSpeak = text != null ? text.trim() : "";
+            boolean isWakePrompt = cleanSpeak.matches("^(?i)(yes[,\\\\s]*sir!?|जी\\\\s*सर!?)$");
+            boolean allowBargeIn = !isWakePrompt && cleanSpeak.length() >= 8;
+            return speakNativeTextWithOptions(text, langCode, rate, pitch, allowBargeIn);
+        }
+
+        @JavascriptInterface
+        public boolean speakNativeTextWithOptions(String text, String langCode, float rate, float pitch, boolean requestedAllowBargeIn) {
             if (!ttsReady || tts == null || text == null || text.trim().isEmpty()) {
                 return false;
             }
@@ -13636,7 +13666,7 @@ public class MainActivity extends BridgeActivity {
                 }
                 String cleanSpeak = text.trim();
                 boolean isWakePrompt = cleanSpeak.matches("^(?i)(yes[,\\\\s]*sir!?|जी\\\\s*सर!?)$");
-                boolean allowBargeIn = !isWakePrompt && cleanSpeak.length() >= 8;
+                boolean allowBargeIn = requestedAllowBargeIn && !isWakePrompt && cleanSpeak.length() >= 8;
                 JarvisBackgroundService.lastSpokenTextLower = cleanSpeak.toLowerCase(Locale.ROOT);
                 JarvisBackgroundService.isWakePromptSpeaking = isWakePrompt;
                 JarvisBackgroundService.allowBargeInStopDuringTts = allowBargeIn;
@@ -13656,18 +13686,52 @@ public class MainActivity extends BridgeActivity {
                 Bundle params = new Bundle();
                 params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC);
                 params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f);
+
+                List<String> chunks = new ArrayList<>();
+                int maxChunk = 2400;
+                int startIdx = 0;
+                while (startIdx < cleanSpeak.length()) {
+                    int endIdx = Math.min(cleanSpeak.length(), startIdx + maxChunk);
+                    if (endIdx < cleanSpeak.length()) {
+                        int breakIdx = Math.max(
+                            cleanSpeak.lastIndexOf('.', endIdx),
+                            Math.max(cleanSpeak.lastIndexOf('।', endIdx), cleanSpeak.lastIndexOf(' ', endIdx))
+                        );
+                        if (breakIdx > startIdx + 200) {
+                            endIdx = breakIdx + 1;
+                        }
+                    }
+                    String part = cleanSpeak.substring(startIdx, endIdx).trim();
+                    if (!part.isEmpty()) {
+                        chunks.add(part);
+                    }
+                    startIdx = endIdx;
+                }
+                if (chunks.isEmpty()) {
+                    chunks.add(cleanSpeak);
+                }
+
+                String sessionUttId = "jarvis-utterance-" + System.currentTimeMillis();
+                activeMainUtteranceId = sessionUttId;
                 JarvisBackgroundService.isTtsSpeaking = true;
                 notifyServiceTtsState(true, allowBargeIn, isWakePrompt, cleanSpeak);
-                int speakRes = tts.speak(text, TextToSpeech.QUEUE_FLUSH, params, "jarvis-utterance-" + System.currentTimeMillis());
-                if (speakRes == TextToSpeech.ERROR) {
-                    JarvisBackgroundService.isTtsSpeaking = false;
-                    JarvisBackgroundService.isWakePromptSpeaking = false;
-                    JarvisBackgroundService.allowBargeInStopDuringTts = false;
-                    notifyServiceTtsState(false, false, false, "");
-                    return false;
+
+                for (int i = 0; i < chunks.size(); i++) {
+                    String uttId = (i == chunks.size() - 1) ? sessionUttId : (sessionUttId + "#" + i);
+                    int queueMode = (i == 0) ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD;
+                    int speakRes = tts.speak(chunks.get(i), queueMode, params, uttId);
+                    if (speakRes == TextToSpeech.ERROR) {
+                        activeMainUtteranceId = "";
+                        JarvisBackgroundService.isTtsSpeaking = false;
+                        JarvisBackgroundService.isWakePromptSpeaking = false;
+                        JarvisBackgroundService.allowBargeInStopDuringTts = false;
+                        notifyServiceTtsState(false, false, false, "");
+                        return false;
+                    }
                 }
                 return true;
             } catch (Exception ignored) {
+                activeMainUtteranceId = "";
                 JarvisBackgroundService.isTtsSpeaking = false;
                 JarvisBackgroundService.isWakePromptSpeaking = false;
                 JarvisBackgroundService.allowBargeInStopDuringTts = false;
@@ -13687,6 +13751,7 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public boolean cancelAllTasks() {
+            activeMainUtteranceId = "";
             JarvisBackgroundService.isTtsSpeaking = false;
             JarvisBackgroundService.isWakePromptSpeaking = false;
             JarvisBackgroundService.lastTtsEndMs = System.currentTimeMillis();

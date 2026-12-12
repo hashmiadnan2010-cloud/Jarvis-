@@ -48,6 +48,10 @@ export class JarvisSpeechEngine {
   private activeTtsCallbacks: { onEnd?: () => void } = {};
   private listeningStateDebounceTimer: any = null;
   private lastEmittedListeningState: boolean | null = null;
+  private ttsSessionId: number = 0;
+  private disableBargeInActive: boolean = false;
+  private webTtsQueueTimer: any = null;
+  private webTtsKeepAliveTimer: any = null;
 
   constructor() {
     this.initRecognition();
@@ -171,6 +175,9 @@ export class JarvisSpeechEngine {
             this.stopSpeaking();
             return;
           }
+          if (this.disableBargeInActive) {
+            return;
+          }
           const isTtsEcho = this.isTtsEchoOrAckPhrase(transcript);
           if (this.isWakeAckSpeaking) {
             if (!isTtsEcho && (this.matchesStrictWakePhrase(transcript) || (isFinal && this.normalizeForEcho(transcript).split(' ').length >= 2))) {
@@ -179,7 +186,7 @@ export class JarvisSpeechEngine {
             }
             return;
           }
-          if (!isTtsEcho && (this.matchesStrictWakePhrase(transcript) || (isFinal && this.isIntentionalFollowUpCommand(transcript)))) {
+          if (!isTtsEcho && this.matchesStrictWakePhrase(transcript)) {
             this.stopSpeaking();
             this.processRecognizedText(isFinal ? transcript : '', isFinal ? '' : transcript);
           }
@@ -208,11 +215,15 @@ export class JarvisSpeechEngine {
     });
 
     window.addEventListener('jarvis-barge-stop', () => {
+      this.ttsSessionId++;
       clearTimeout(this.speechFallbackTimer);
+      clearTimeout(this.webTtsQueueTimer);
+      clearInterval(this.webTtsKeepAliveTimer);
       clearTimeout(this.interimCommitTimer);
       clearTimeout(this.wakeAckTimer);
       this.isSpeaking = false;
       this.isWakeAckSpeaking = false;
+      this.disableBargeInActive = false;
       this.lastTtsEndAt = Date.now();
       this.lastProcessedTranscript = '';
       this.lastProcessedTime = 0;
@@ -235,10 +246,14 @@ export class JarvisSpeechEngine {
         window.JarvisAndroid?.setTtsSpeakingState?.(true);
         this.onSpeechStart?.();
       } else if (detail.state === 'end') {
+        this.ttsSessionId++;
         clearTimeout(this.speechFallbackTimer);
+        clearTimeout(this.webTtsQueueTimer);
+        clearInterval(this.webTtsKeepAliveTimer);
         const wasWakeAck = this.isWakeAckSpeaking;
         this.isSpeaking = false;
         this.isWakeAckSpeaking = false;
+        this.disableBargeInActive = false;
         this.lastTtsEndAt = Date.now();
         if (wasWakeAck) {
           this.lastWakeAckAt = this.lastTtsEndAt;
@@ -698,6 +713,9 @@ export class JarvisSpeechEngine {
               this.stopSpeaking();
               return;
             }
+            if (this.disableBargeInActive) {
+              return;
+            }
             const isTtsEcho = this.isTtsEchoOrAckPhrase(combined);
             if (this.isWakeAckSpeaking) {
               if (!isTtsEcho && (this.matchesStrictWakePhrase(combined) || (Boolean(finalTranscript) && this.normalizeForEcho(combined).split(' ').length >= 2))) {
@@ -706,7 +724,7 @@ export class JarvisSpeechEngine {
               }
               return;
             }
-            if (!isTtsEcho && (this.matchesStrictWakePhrase(combined) || (Boolean(finalTranscript) && this.isIntentionalFollowUpCommand(combined)))) {
+            if (!isTtsEcho && this.matchesStrictWakePhrase(combined)) {
               this.stopSpeaking();
               this.processRecognizedText(finalTranscript, interimTranscript);
             }
@@ -845,6 +863,50 @@ export class JarvisSpeechEngine {
     });
   }
 
+  private splitSpeechIntoChunks(text: string, maxLen: number = 155): string[] {
+    const clean = text.replace(/\s+/g, ' ').trim();
+    if (!clean) return [];
+    if (clean.length <= maxLen) return [clean];
+
+    const sentences = clean
+      .split(/(?<=[.!?।])\s+|\n+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const chunks: string[] = [];
+    for (const sentence of sentences) {
+      if (sentence.length <= maxLen) {
+        chunks.push(sentence);
+        continue;
+      }
+      const clauses = sentence
+        .split(/(?<=[,;:])\s+/)
+        .map((c) => c.trim())
+        .filter(Boolean);
+
+      for (const clause of clauses) {
+        if (clause.length <= maxLen) {
+          chunks.push(clause);
+          continue;
+        }
+        const words = clause.split(' ');
+        let current = '';
+        for (const w of words) {
+          const candidate = current ? `${current} ${w}` : w;
+          if (candidate.length > maxLen && current) {
+            chunks.push(current);
+            current = w;
+          } else {
+            current = candidate;
+          }
+        }
+        if (current) chunks.push(current);
+      }
+    }
+
+    return chunks.length > 0 ? chunks : [clean];
+  }
+
   public speakText(
     text: string,
     options: {
@@ -852,6 +914,7 @@ export class JarvisSpeechEngine {
       rate?: number;
       pitch?: number;
       preferredVoiceName?: string;
+      disableBargeIn?: boolean;
       onStart?: () => void;
       onEnd?: () => void;
     } = {}
@@ -859,16 +922,29 @@ export class JarvisSpeechEngine {
     if (typeof window === 'undefined') return;
     if (!text || !text.trim()) return;
 
+    const cleanText = text.trim();
+    const sessionId = ++this.ttsSessionId;
+    clearTimeout(this.speechFallbackTimer);
+    clearTimeout(this.webTtsQueueTimer);
+    clearInterval(this.webTtsKeepAliveTimer);
+
     const langCode = options.langCode || 'en-IN';
     const langPrefix = langCode.split('-')[0].toLowerCase();
     const rate = options.rate ?? 1.02;
     const pitch = options.pitch ?? 1.02;
-    const isWakeAck = /^(?:yes[\s,]*sir!?|जी\s*सर!?)$/i.test(text.trim());
-    this.lastSpokenTextLower = text.toLowerCase().trim();
+    const isWakeAck = /^(?:yes[\s,]*sir!?|जी\s*सर!?)$/i.test(cleanText);
+    const disableBargeIn = Boolean(options.disableBargeIn);
+
+    this.lastSpokenTextLower = cleanText.toLowerCase();
     this.isWakeAckSpeaking = isWakeAck;
+    this.disableBargeInActive = disableBargeIn;
 
     // Use native Android TTS when running inside APK
-    if (window.JarvisAndroid?.speakNativeText || window.JarvisAndroid?.speakNativeHindi) {
+    if (
+      window.JarvisAndroid?.speakNativeTextWithOptions ||
+      window.JarvisAndroid?.speakNativeText ||
+      window.JarvisAndroid?.speakNativeHindi
+    ) {
       try {
         this.isSpeaking = true;
         window.JarvisAndroid?.setTtsSpeakingState?.(true);
@@ -876,15 +952,24 @@ export class JarvisSpeechEngine {
         options.onStart?.();
         this.activeTtsCallbacks = { onEnd: options.onEnd };
 
-        const spoken = window.JarvisAndroid.speakNativeText
-          ? window.JarvisAndroid.speakNativeText(text, langCode, rate, pitch)
-          : window.JarvisAndroid.speakNativeHindi(text, rate, pitch);
+        const allowBargeIn = !disableBargeIn && !isWakeAck && cleanText.length >= 8;
+        const spoken = window.JarvisAndroid.speakNativeTextWithOptions
+          ? window.JarvisAndroid.speakNativeTextWithOptions(cleanText, langCode, rate, pitch, allowBargeIn)
+          : window.JarvisAndroid.speakNativeText
+          ? window.JarvisAndroid.speakNativeText(cleanText, langCode, rate, pitch)
+          : window.JarvisAndroid.speakNativeHindi(cleanText, rate, pitch);
+
         if (spoken) {
-          clearTimeout(this.speechFallbackTimer);
+          const estimatedMs = Math.max(
+            6000,
+            Math.min(240000, Math.round((cleanText.length * 125) / Math.max(0.6, rate)) + 4500)
+          );
           this.speechFallbackTimer = setTimeout(() => {
+            if (sessionId !== this.ttsSessionId) return;
             if (this.isSpeaking) {
               this.isSpeaking = false;
               this.isWakeAckSpeaking = false;
+              this.disableBargeInActive = false;
               this.lastProcessedTranscript = '';
               this.lastProcessedTime = 0;
               window.JarvisAndroid?.setTtsSpeakingState?.(false);
@@ -895,41 +980,45 @@ export class JarvisSpeechEngine {
                 window.JarvisAndroid?.startNativeListening?.();
               }
             }
-          }, Math.max(550, Math.min(35000, text.length * 105)));
+          }, estimatedMs);
           return;
         }
       } catch {
         this.isWakeAckSpeaking = false;
+        this.disableBargeInActive = false;
         window.JarvisAndroid?.setTtsSpeakingState?.(false);
         // Fallback to Web speechSynthesis below
       }
     }
 
     if (!('speechSynthesis' in window)) {
+      this.isSpeaking = false;
+      this.disableBargeInActive = false;
       options.onEnd?.();
       return;
     }
 
-    window.speechSynthesis.cancel();
-    clearTimeout(this.speechFallbackTimer);
-
-    this.isSpeaking = true;
+    const hadMicRunning = !this.useNativeAndroidSpeech && this.recognition && this.isEngineRunning;
     // Pause browser SpeechRecognition cleanly while TTS speaks so Android/Chrome releases mic focus cleanly
-    if (!this.useNativeAndroidSpeech && this.recognition && this.isEngineRunning) {
+    if (hadMicRunning) {
       try {
         this.recognition.abort();
       } catch {}
       this.isEngineRunning = false;
     }
+    clearTimeout(this.restartTimer);
 
+    const wasSynthBusy =
+      window.speechSynthesis.speaking ||
+      window.speechSynthesis.pending ||
+      window.speechSynthesis.paused;
+    try {
+      window.speechSynthesis.cancel();
+    } catch {}
+
+    this.isSpeaking = true;
     this.onSpeechStart?.();
     options.onStart?.();
-
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = langCode;
-    utterance.rate = rate;
-    utterance.pitch = pitch;
-    utterance.volume = 1.0;
 
     const voices = window.speechSynthesis.getVoices();
     let selectedVoice: SpeechSynthesisVoice | undefined;
@@ -970,18 +1059,19 @@ export class JarvisSpeechEngine {
       }
     }
 
-    if (selectedVoice) {
-      utterance.voice = selectedVoice;
-    }
-
+    const chunks = this.splitSpeechIntoChunks(cleanText, 155);
     let finished = false;
+
     const finishSpeaking = () => {
-      if (finished) return;
+      if (finished || sessionId !== this.ttsSessionId) return;
       finished = true;
       clearTimeout(this.speechFallbackTimer);
+      clearTimeout(this.webTtsQueueTimer);
+      clearInterval(this.webTtsKeepAliveTimer);
       const wasWakeAck = this.isWakeAckSpeaking;
       this.isSpeaking = false;
       this.isWakeAckSpeaking = false;
+      this.disableBargeInActive = false;
       this.lastTtsEndAt = Date.now();
       if (wasWakeAck) {
         this.lastWakeAckAt = this.lastTtsEndAt;
@@ -997,18 +1087,86 @@ export class JarvisSpeechEngine {
       }
 
       if (this.isListeningDesired && !this.useNativeAndroidSpeech) {
-        this.ensureRecognitionRestart(160, 0);
+        this.ensureRecognitionRestart(220, 0);
       }
     };
 
-    utterance.onend = finishSpeaking;
-    utterance.onerror = (e) => {
-      console.warn('Speech synthesis utterance error:', e);
-      finishSpeaking();
+    const speakChunk = (chunkIndex: number) => {
+      if (finished || sessionId !== this.ttsSessionId || !this.isSpeaking) return;
+      if (chunkIndex >= chunks.length) {
+        finishSpeaking();
+        return;
+      }
+
+      const chunkText = chunks[chunkIndex];
+      const utterance = new SpeechSynthesisUtterance(chunkText);
+      utterance.lang = langCode;
+      utterance.rate = rate;
+      utterance.pitch = pitch;
+      utterance.volume = 1.0;
+      if (selectedVoice) {
+        utterance.voice = selectedVoice;
+      }
+
+      let chunkSettled = false;
+      const advanceOrFinish = () => {
+        if (chunkSettled || finished || sessionId !== this.ttsSessionId) return;
+        chunkSettled = true;
+        clearTimeout(this.speechFallbackTimer);
+        if (chunkIndex + 1 < chunks.length) {
+          speakChunk(chunkIndex + 1);
+        } else {
+          finishSpeaking();
+        }
+      };
+
+      utterance.onend = advanceOrFinish;
+      utterance.onerror = (e: any) => {
+        if (sessionId !== this.ttsSessionId || finished) return;
+        const errCode = String(e?.error || '').toLowerCase();
+        if (errCode === 'canceled' || errCode === 'interrupted') {
+          return;
+        }
+        console.warn('Speech synthesis utterance error:', e);
+        advanceOrFinish();
+      };
+
+      const chunkTimeoutMs = Math.max(
+        8000,
+        Math.min(45000, Math.round((chunkText.length * 145) / Math.max(0.6, rate)) + 4500)
+      );
+      clearTimeout(this.speechFallbackTimer);
+      this.speechFallbackTimer = setTimeout(advanceOrFinish, chunkTimeoutMs);
+
+      try {
+        if (window.speechSynthesis.paused) {
+          window.speechSynthesis.resume();
+        }
+        window.speechSynthesis.speak(utterance);
+      } catch (err) {
+        console.warn('Speech synthesis speak failed:', err);
+        finishSpeaking();
+      }
     };
 
-    this.speechFallbackTimer = setTimeout(finishSpeaking, Math.max(600, Math.min(35000, text.length * 105)));
-    window.speechSynthesis.speak(utterance);
+    // Keep Chrome speechSynthesis alive during long spoken responses
+    this.webTtsKeepAliveTimer = setInterval(() => {
+      if (sessionId !== this.ttsSessionId || !this.isSpeaking || finished) {
+        clearInterval(this.webTtsKeepAliveTimer);
+        return;
+      }
+      try {
+        if (window.speechSynthesis.paused) {
+          window.speechSynthesis.resume();
+        }
+      } catch {}
+    }, 3500);
+
+    const startDelayMs = wasSynthBusy || hadMicRunning ? 80 : 15;
+    this.webTtsQueueTimer = setTimeout(() => {
+      if (sessionId !== this.ttsSessionId || finished || !this.isSpeaking) return;
+      speakChunk(0);
+    }, startDelayMs);
   }
 
   public speakHindi(
@@ -1018,6 +1176,7 @@ export class JarvisSpeechEngine {
       rate?: number;
       pitch?: number;
       preferredVoiceName?: string;
+      disableBargeIn?: boolean;
       onStart?: () => void;
       onEnd?: () => void;
     } = {}
@@ -1026,8 +1185,11 @@ export class JarvisSpeechEngine {
   }
 
   public stopSpeaking(skipNativeCall: boolean = false) {
+    this.ttsSessionId++;
     try {
       clearTimeout(this.speechFallbackTimer);
+      clearTimeout(this.webTtsQueueTimer);
+      clearInterval(this.webTtsKeepAliveTimer);
       clearTimeout(this.interimCommitTimer);
       clearTimeout(this.wakeAckTimer);
       if (!skipNativeCall && typeof window !== 'undefined' && window.JarvisAndroid?.stopNativeSpeaking) {
@@ -1039,9 +1201,13 @@ export class JarvisSpeechEngine {
     } catch {}
     this.isSpeaking = false;
     this.isWakeAckSpeaking = false;
+    this.disableBargeInActive = false;
     this.lastTtsEndAt = Date.now();
     this.activeTtsCallbacks = {};
     this.onSpeechEnd?.();
+    if (this.isListeningDesired && !this.useNativeAndroidSpeech) {
+      this.ensureRecognitionRestart(220, 0);
+    }
   }
 
   public isCurrentlySpeaking(): boolean {

@@ -97,6 +97,8 @@ export const CommandFeed: React.FC<CommandFeedProps> = ({
                 <div className="p-2.5 rounded-lg bg-cyan-950/30 border border-cyan-500/30 flex items-center justify-between gap-3 text-xs">
                   <div className="flex items-start gap-2">
                     <button
+                      type="button"
+                      data-no-mic-kick="true"
                       onClick={() => {
                         jarvisAudio.playTerminalTick();
                         onPlayHindiSpeech(log.hindiVoiceReply);
@@ -116,6 +118,8 @@ export const CommandFeed: React.FC<CommandFeedProps> = ({
                     </div>
                   </div>
                   <button
+                    type="button"
+                    data-no-mic-kick="true"
                     onClick={() => {
                       jarvisAudio.playTerminalTick();
                       onPlayHindiSpeech(log.hindiVoiceReply);

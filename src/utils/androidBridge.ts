@@ -62,6 +62,7 @@ interface JarvisAndroidInterface {
   openNativeCommandWindow?: (durationMs: number) => boolean;
   closeNativeCommandWindow?: () => boolean;
   speakNativeText: (text: string, langCode: string, rate: number, pitch: number) => boolean;
+  speakNativeTextWithOptions?: (text: string, langCode: string, rate: number, pitch: number, allowBargeIn: boolean) => boolean;
   speakNativeHindi: (text: string, rate: number, pitch: number) => boolean;
   stopNativeSpeaking: () => boolean;
   cancelAllTasks?: () => boolean;

@@ -268,6 +268,7 @@ export const ArcReactorHUD: React.FC<ArcReactorHUDProps> = ({
             {onStopSpeaking && (isSpeaking || isProcessing || wakeWordDetected) && (
               <button
                 type="button"
+                data-no-mic-kick="true"
                 onClick={onStopSpeaking}
                 className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-red-400 bg-red-600/85 hover:bg-red-500 text-white text-[11px] font-mono font-bold transition-colors cursor-pointer shadow-[0_0_15px_rgba(239,68,68,0.45)]"
                 title="Stop speaking and cancel current task"
