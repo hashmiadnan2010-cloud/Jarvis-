@@ -2,29 +2,77 @@ import { Contact, OwnerProfile, PersonalityMode } from '../types/jarvis';
 import { solveAdvancedCalculation } from './mathEngine';
 import { matchesWakeWord, stripWakeWordPrefixes } from './wakeWord';
 
+const CUSTOM_SERVER_URL_KEY = 'jarvis_custom_server_url';
+const DEFAULT_CLOUD_BACKEND_URL = 'https://ais-pre-p4jos3plr3cl67xao2hvll-109399473900.asia-northeast1.run.app';
+
+export function normalizeBackendUrl(raw: string): string {
+  const trimmed = String(raw || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `https://${trimmed}`;
+}
+
+export function getCustomBackendServerUrl(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const bridge = (window as any)?.JarvisAndroid;
+    if (bridge?.getCustomServerUrl) {
+      const nativeVal = normalizeBackendUrl(String(bridge.getCustomServerUrl() || ''));
+      if (nativeVal) return nativeVal;
+    }
+    return normalizeBackendUrl(localStorage.getItem(CUSTOM_SERVER_URL_KEY) || '');
+  } catch {
+    return '';
+  }
+}
+
+export function setCustomBackendServerUrl(url: string): string {
+  const normalized = normalizeBackendUrl(url);
+  if (typeof window !== 'undefined') {
+    try {
+      if (normalized) {
+        localStorage.setItem(CUSTOM_SERVER_URL_KEY, normalized);
+      } else {
+        localStorage.removeItem(CUSTOM_SERVER_URL_KEY);
+      }
+      const bridge = (window as any)?.JarvisAndroid;
+      if (bridge?.setCustomServerUrl) {
+        bridge.setCustomServerUrl(normalized);
+      }
+    } catch {}
+  }
+  return normalized;
+}
+
 export function getJarvisApiBaseUrl(): string {
   if (typeof window === 'undefined') return '';
+  const customUrl = getCustomBackendServerUrl();
   const { protocol, hostname, port } = window.location;
   const isCapacitorNative =
     protocol === 'capacitor:' ||
     (hostname === 'localhost' && port !== '3000');
 
   if (isCapacitorNative) {
-    return 'https://ais-pre-p4jos3plr3cl67xao2hvll-109399473900.asia-northeast1.run.app';
+    return customUrl || DEFAULT_CLOUD_BACKEND_URL;
   }
   return '';
 }
 
 export function getJarvisApiBaseUrls(): string[] {
   if (typeof window === 'undefined') return [''];
+  const customUrl = getCustomBackendServerUrl();
   const { protocol, hostname, port } = window.location;
   const isCapacitorNative =
     protocol === 'capacitor:' ||
     (hostname === 'localhost' && port !== '3000');
 
   if (isCapacitorNative) {
-    // Only probe the public shared deployment URL (ais-dev sits behind Google login cookies)
-    return ['https://ais-pre-p4jos3plr3cl67xao2hvll-109399473900.asia-northeast1.run.app'];
+    const urls: string[] = [];
+    if (customUrl) urls.push(customUrl);
+    if (DEFAULT_CLOUD_BACKEND_URL && !urls.includes(DEFAULT_CLOUD_BACKEND_URL)) {
+      urls.push(DEFAULT_CLOUD_BACKEND_URL);
+    }
+    return urls;
   }
   return [''];
 }

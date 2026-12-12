@@ -86,6 +86,7 @@ interface CameraLensModalProps {
   onSpeakReply: (text: string, overrideLangCode?: string) => void;
   isSpeaking?: boolean;
   onStopSpeaking?: () => void;
+  onOpenSettings?: () => void;
 }
 
 const MODE_OPTIONS: Array<{
@@ -107,6 +108,7 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
   onSpeakReply,
   isSpeaking = false,
   onStopSpeaking,
+  onOpenSettings,
 }) => {
   const [mode, setMode] = useState<LensMode>('ask');
   const [resultTab, setResultTab] = useState<LensResultTab>('all');
@@ -122,6 +124,7 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
   const [cameraActive, setCameraActive] = useState<boolean>(false);
   const [cameraError, setCameraError] = useState<string>('');
   const [torchOn, setTorchOn] = useState<boolean>(false);
+  const [focusPulse, setFocusPulse] = useState<{ x: number; y: number } | null>(null);
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
   const [copiedText, setCopiedText] = useState<boolean>(false);
@@ -129,6 +132,8 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
     extractedText: string;
     finalAnswer?: string;
     steps?: string[];
+    visualMatches?: Array<{ title: string; subtitle: string; searchQuery: string }>;
+    sources?: Array<{ title: string; url: string }>;
     suggestedVideoQuery?: string;
     quickFollowUps?: string[];
     detectedType?: string;
@@ -136,6 +141,7 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
     englishSummary: string;
     spokenReply: string;
     detectedQrValue?: string;
+    isError?: boolean;
   } | null>(null);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -167,26 +173,61 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
       stopCameraStream();
       setCameraError('');
       if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-        setCameraError('Camera stream unavailable here — tap Gallery button below to scan.');
+        setCameraError('Camera stream unavailable here — tap HD Camera or Gallery below to scan.');
         return;
       }
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 960 } },
+          video: {
+            facingMode: { ideal: facing },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
+          },
           audio: false,
         });
         streamRef.current = stream;
+        const track = stream.getVideoTracks()?.[0];
+        if (track && typeof track.applyConstraints === 'function') {
+          try {
+            const caps = typeof track.getCapabilities === 'function' ? (track.getCapabilities() as any) : null;
+            if (caps?.focusMode?.includes?.('continuous')) {
+              await track.applyConstraints({ advanced: [{ focusMode: 'continuous' } as any] });
+            }
+          } catch {}
+        }
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           await videoRef.current.play().catch(() => {});
         }
         setCameraActive(true);
       } catch {
-        setCameraError('Camera access blocked or unavailable. Tap Gallery button below to scan.');
+        setCameraError('Live preview blocked — tap HD Camera or Gallery below to capture.');
       }
     },
     [stopCameraStream]
   );
+
+  const handleTapToFocus = async (e: React.MouseEvent<HTMLVideoElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    setFocusPulse({
+      x: ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100,
+      y: ((e.clientY - rect.top) / Math.max(1, rect.height)) * 100,
+    });
+    window.setTimeout(() => setFocusPulse(null), 900);
+    const track = streamRef.current?.getVideoTracks()?.[0];
+    if (!track || typeof track.applyConstraints !== 'function') return;
+    try {
+      const caps = typeof track.getCapabilities === 'function' ? (track.getCapabilities() as any) : null;
+      if (caps?.focusMode?.includes?.('single-shot')) {
+        await track.applyConstraints({ advanced: [{ focusMode: 'single-shot' } as any] });
+        window.setTimeout(() => {
+          track.applyConstraints({ advanced: [{ focusMode: 'continuous' } as any] }).catch(() => {});
+        }, 1200);
+      } else if (caps?.focusMode?.includes?.('continuous')) {
+        await track.applyConstraints({ advanced: [{ focusMode: 'continuous' } as any] });
+      }
+    } catch {}
+  };
 
   const stopEverything = useCallback(() => {
     try {
@@ -438,10 +479,29 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
           ? payload.quickFollowUps.map((s: any) => String(s || '').trim()).filter(Boolean)
           : [];
         const langHint = String(payload.detectedLangCode || '').trim() || undefined;
+        const visualMatchesList = Array.isArray(payload.visualMatches)
+          ? payload.visualMatches
+              .map((m: any) => ({
+                title: String(m?.title || '').trim(),
+                subtitle: String(m?.subtitle || '').trim(),
+                searchQuery: String(m?.searchQuery || m?.title || '').trim(),
+              }))
+              .filter((m: any) => m.title)
+          : [];
+        const sourcesList = Array.isArray(payload.sources)
+          ? payload.sources
+              .map((s: any) => ({
+                title: String(s?.title || '').trim(),
+                url: String(s?.url || '').trim(),
+              }))
+              .filter((s: any) => s.title && /^https?:\/\//i.test(s.url))
+          : [];
         setResult({
           extractedText: extracted,
           finalAnswer: finalAns,
           steps: stepsList,
+          visualMatches: visualMatchesList.length > 0 ? visualMatchesList : undefined,
+          sources: sourcesList.length > 0 ? sourcesList : undefined,
           suggestedVideoQuery: payload.suggestedVideoQuery ? String(payload.suggestedVideoQuery).trim() : undefined,
           quickFollowUps: followUps.length > 0 ? followUps : undefined,
           detectedType: String(payload.detectedType || chosenMode),
@@ -457,13 +517,14 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
       } else {
         const errReply =
           serverBusyMsg ||
-          'Visual server could not respond right now. Please tap Search again in a moment.';
+          'Visual server could not respond right now. Use Google Lens below or check Cloud Server URL in Voice Settings.';
         setResult({
           extractedText: '',
           finalAnswer: errReply,
           steps: [],
           englishSummary: errReply,
           spokenReply: errReply,
+          isError: true,
         });
       }
     } finally {
@@ -626,7 +687,20 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
           </div>
         ) : (
           <>
-            <video ref={videoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
+            <video
+              ref={videoRef}
+              autoPlay
+              playsInline
+              muted
+              onClick={handleTapToFocus}
+              className="w-full h-full object-cover cursor-crosshair"
+            />
+            {focusPulse && (
+              <div
+                style={{ left: `${focusPulse.x}%`, top: `${focusPulse.y}%` }}
+                className="absolute -translate-x-1/2 -translate-y-1/2 w-14 h-14 rounded-full border-2 border-cyan-300 pointer-events-none animate-ping"
+              />
+            )}
             {cameraError && (
               <div className="absolute inset-0 flex items-center justify-center p-6 bg-black/80 text-center">
                 <p className="text-sm text-[#BDC1C6] max-w-sm leading-relaxed">{cameraError}</p>
@@ -945,12 +1019,141 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
                     {result.spokenReply}
                   </p>
                 )}
+
+                {result.visualMatches && result.visualMatches.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-[11px] font-medium text-[#8AB4F8]">Worldwide Visual Matches</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {result.visualMatches.map((m, idx) => (
+                        <button
+                          key={`${m.title}-${idx}`}
+                          type="button"
+                          onClick={() =>
+                            openExternalWebOrApp(
+                              `https://www.google.com/search?q=${encodeURIComponent(m.searchQuery || m.title)}`
+                            )
+                          }
+                          className="p-3 rounded-2xl bg-[#222328] hover:bg-[#2C2E35] border border-white/10 text-left space-y-1 cursor-pointer"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-xs font-semibold text-white">
+                            <span className="truncate">{m.title}</span>
+                            <ExternalLink className="w-3.5 h-3.5 text-[#8AB4F8] shrink-0" />
+                          </div>
+                          {m.subtitle && (
+                            <p className="text-[11px] text-[#9AA0A6] line-clamp-2">{m.subtitle}</p>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {result.sources && result.sources.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-medium text-[#9AA0A6]">Grounded Web Sources</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {result.sources.map((src, idx) => (
+                        <button
+                          key={`${src.url}-${idx}`}
+                          type="button"
+                          onClick={() => openExternalWebOrApp(src.url)}
+                          className="px-3 py-1.5 rounded-full bg-[#222328] hover:bg-[#2C2E35] border border-white/10 text-[11px] text-[#8AB4F8] inline-flex items-center gap-1.5 cursor-pointer max-w-full"
+                        >
+                          <Globe className="w-3 h-3 shrink-0" />
+                          <span className="truncate max-w-[180px]">{src.title}</span>
+                          <ExternalLink className="w-3 h-3 shrink-0" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {result.isError && (
+                  <div className="p-3 rounded-2xl bg-amber-950/30 border border-amber-500/35 space-y-2">
+                    <p className="text-xs text-amber-200">
+                      Instant fallback actions:
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openExternalWebOrApp('https://lens.google.com/')}
+                        className="min-h-[40px] px-3.5 rounded-full bg-[#8AB4F8] text-[#1A1B1E] font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Globe className="w-3.5 h-3.5" />
+                        <span>Open Google Lens</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openExternalWebOrApp(
+                            `https://www.google.com/search?tbm=isch&q=${encodeURIComponent(
+                              (promptInput || 'identify object fabric logo').slice(0, 100)
+                            )}`
+                          )
+                        }
+                        className="min-h-[40px] px-3.5 rounded-full bg-[#28292D] text-white border border-white/15 text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Image className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>Search Google Images</span>
+                      </button>
+                      {onOpenSettings && (
+                        <button
+                          type="button"
+                          onClick={onOpenSettings}
+                          className="min-h-[40px] px-3.5 rounded-full bg-cyan-500/20 border border-cyan-400/40 text-cyan-200 text-xs font-medium cursor-pointer"
+                        >
+                          Server URL Settings
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
               </>
             ) : (
               <div className="space-y-2.5">
                 <p className="text-xs text-[#9AA0A6]">
-                  Explore web, image, or video matches for this scanned item:
+                  Explore worldwide web, image, or video matches for this scanned item:
                 </p>
+                {result.visualMatches && result.visualMatches.length > 0 && (
+                  <div className="grid grid-cols-1 gap-2">
+                    {result.visualMatches.map((m, idx) => (
+                      <button
+                        key={`match-tab-${m.title}-${idx}`}
+                        type="button"
+                        onClick={() =>
+                          openExternalWebOrApp(
+                            `https://www.google.com/search?q=${encodeURIComponent(m.searchQuery || m.title)}`
+                          )
+                        }
+                        className="p-3 rounded-2xl bg-[#222328] hover:bg-[#2C2E35] border border-white/10 text-left flex items-center justify-between gap-2 cursor-pointer"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-white truncate">{m.title}</div>
+                          {m.subtitle && (
+                            <div className="text-[11px] text-[#9AA0A6] truncate">{m.subtitle}</div>
+                          )}
+                        </div>
+                        <ExternalLink className="w-4 h-4 text-[#8AB4F8] shrink-0" />
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {result.sources && result.sources.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {result.sources.map((src, idx) => (
+                      <button
+                        key={`match-src-${src.url}-${idx}`}
+                        type="button"
+                        onClick={() => openExternalWebOrApp(src.url)}
+                        className="px-3 py-1.5 rounded-full bg-[#222328] hover:bg-[#2C2E35] border border-white/10 text-[11px] text-[#8AB4F8] inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Globe className="w-3 h-3 shrink-0" />
+                        <span className="truncate max-w-[200px]">{src.title}</span>
+                        <ExternalLink className="w-3 h-3 shrink-0" />
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <button
                     type="button"
@@ -1059,14 +1262,23 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
       {/* Exact Google-Lens Bottom Camera Dock */}
       <div className="bg-black px-4 pt-3 pb-4 space-y-3 shrink-0">
         <div className="max-w-sm mx-auto flex items-center justify-between">
-          {/* Bottom-Left Gallery Picker Circle */}
-          <label
-            className="w-12 h-12 rounded-full bg-[#242529] border border-white/15 hover:border-white/40 flex items-center justify-center text-[#E8EAED] cursor-pointer"
-            title="Pick photo from gallery"
-          >
-            <ImagePlus className="w-5 h-5" />
-            <input type="file" accept="image/*" onChange={handleImageFileUpload} className="hidden" />
-          </label>
+          {/* Bottom-Left Gallery & Native HD Camera Controls */}
+          <div className="flex items-center gap-2">
+            <label
+              className="w-11 h-11 rounded-full bg-[#242529] border border-white/15 hover:border-white/40 flex items-center justify-center text-[#E8EAED] cursor-pointer"
+              title="Pick photo from gallery"
+            >
+              <ImagePlus className="w-5 h-5" />
+              <input type="file" accept="image/*" onChange={handleImageFileUpload} className="hidden" />
+            </label>
+            <label
+              className="w-11 h-11 rounded-full bg-[#242529] border border-cyan-500/35 hover:border-cyan-400 flex items-center justify-center text-cyan-300 cursor-pointer"
+              title="Capture crisp HD photo with Phone Camera"
+            >
+              <Camera className="w-5 h-5" />
+              <input type="file" accept="image/*" capture="environment" onChange={handleImageFileUpload} className="hidden" />
+            </label>
+          </div>
 
           {/* Center Large White Circular Search Shutter */}
           {!capturedDataUrl ? (

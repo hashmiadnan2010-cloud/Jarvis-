@@ -104,6 +104,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
       autoPlayVideo?: boolean;
     };
     quickFollowUps?: string[];
+    sources?: Array<{ title: string; url: string }>;
   } | null>(null);
   const [history, setHistory] = useState<SearchHistoryEntry[]>(() => {
     try {
@@ -200,6 +201,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
         autoPlayVideo?: boolean;
       };
       quickFollowUps?: string[];
+      sources?: Array<{ title: string; url: string }>;
     }) => {
       setAnswerResult(resObj);
       convHistoryRef.current = [
@@ -284,6 +286,9 @@ export const SearchModal: React.FC<SearchModalProps> = ({
                   actionPayload:
                     data?.actionPayload && typeof data.actionPayload === 'object' ? data.actionPayload : undefined,
                   quickFollowUps: Array.isArray(data?.quickFollowUps) ? data.quickFollowUps : undefined,
+                  sources: Array.isArray(data?.sources)
+                    ? data.sources.filter((s: any) => s?.title && /^https?:\/\//i.test(String(s?.url || '')))
+                    : undefined,
                 };
               }
             }
@@ -616,6 +621,27 @@ export const SearchModal: React.FC<SearchModalProps> = ({
                       <p className="text-xs text-[#9AA0A6] border-t border-white/10 pt-2.5 leading-relaxed">
                         {answerResult.englishText}
                       </p>
+                    )}
+                    {answerResult.sources && answerResult.sources.length > 0 && (
+                      <div className="border-t border-white/10 pt-2.5 space-y-1.5">
+                        <p className="text-[11px] uppercase tracking-wider text-[#9AA0A6]">
+                          Verified Web Sources
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {answerResult.sources.map((src, idx) => (
+                            <button
+                              key={`${src.url}-${idx}`}
+                              type="button"
+                              onClick={() => openExternalWebOrApp(src.url)}
+                              className="px-3 py-1.5 rounded-full bg-[#1A1B1E] hover:bg-[#303238] border border-white/10 text-[11px] text-[#8AB4F8] inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Globe className="w-3 h-3 shrink-0" />
+                              <span className="truncate max-w-[200px]">{src.title}</span>
+                              <ExternalLink className="w-3 h-3 shrink-0" />
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                     )}
                   </div>
 

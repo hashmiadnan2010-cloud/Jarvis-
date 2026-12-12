@@ -1003,6 +1003,7 @@ export default function App() {
 
   const isProcessingRef = useRef<boolean>(false);
   const isCancellingRef = useRef<boolean>(false);
+  const lastManualMicOpenAtRef = useRef<number>(0);
   const commandGenRef = useRef<number>(0);
   const activeFetchControllerRef = useRef<AbortController | null>(null);
   const standbyDelayTimerRef = useRef<number | null>(null);
@@ -1011,6 +1012,11 @@ export default function App() {
   commandLogsRef.current = commandLogs;
 
   const cancelAllActiveExecution = useCallback((fromNative: boolean = false) => {
+    if (fromNative && Date.now() - lastManualMicOpenAtRef.current < 1800) {
+      jarvisSpeech.stopSpeaking(true);
+      setIsSpeaking(false);
+      return;
+    }
     if (isCancellingRef.current) return;
     isCancellingRef.current = true;
     window.setTimeout(() => {
@@ -1982,10 +1988,10 @@ export default function App() {
       } else if (m === 'voice') {
         setIsSearchPageOpen(false);
         setLiveAssistMode(null);
+        lastManualMicOpenAtRef.current = Date.now();
         jarvisSpeech.startListening(true);
-        jarvisSpeech.openCommandWindow(12000);
+        jarvisSpeech.openCommandWindow(15000, true);
         setWakeWordDetected(true);
-        jarvisAudio.playWakeWordDetected();
         setHudStatus('Widget Voice Active // Listening...');
       }
     };
@@ -2083,24 +2089,42 @@ export default function App() {
   // Toggle Active Command Window (Standby mic always remains ON)
   const toggleListening = () => {
     const primaryWakeDisplay = getPrimaryWakeDisplay(voiceSettings.wakeWord);
+    const now = Date.now();
 
-    if (wakeWordDetected) {
+    if (jarvisSpeech.isCurrentlySpeaking() || isSpeaking) {
+      jarvisSpeech.stopSpeaking();
+      setIsSpeaking(false);
+    }
+
+    if (wakeWordDetected && jarvisSpeech.isCommandWindowOpen()) {
+      // Guard against same-tap bounce or accidental rapid double tap closing the mic immediately
+      if (now - lastManualMicOpenAtRef.current < 750) {
+        return;
+      }
       jarvisSpeech.closeCommandWindow();
       setWakeWordDetected(false);
       setHudStatus(`Always-On Standby // Say "${primaryWakeDisplay}"`);
-    } else if (!isListening) {
-      const ok = jarvisSpeech.startListening(true);
-      setIsListening(true);
-      jarvisSpeech.openCommandWindow(10000);
-      setWakeWordDetected(true);
-      jarvisAudio.playWakeWordDetected();
-      setHudStatus(ok ? 'Active // Listening now...' : 'Standby // Tap to enable microphone permission');
-    } else {
-      jarvisSpeech.openCommandWindow(10000);
-      setWakeWordDetected(true);
-      jarvisAudio.playWakeWordDetected();
-      setHudStatus('Active // Listening now...');
+      return;
     }
+
+    lastManualMicOpenAtRef.current = now;
+    if (!isListening) {
+      const ok = jarvisSpeech.startListening(true);
+      if (ok) {
+        setIsListening(true);
+        jarvisSpeech.openCommandWindow(15000, true);
+        setWakeWordDetected(true);
+        setHudStatus('Active // Listening now...');
+      } else {
+        setHudStatus('Standby // Grant microphone permission to start');
+      }
+      return;
+    }
+
+    jarvisSpeech.ensureStandbyActive();
+    jarvisSpeech.openCommandWindow(15000, true);
+    setWakeWordDetected(true);
+    setHudStatus('Active // Listening now...');
   };
 
   const stopCamera = () => {
@@ -2276,9 +2300,9 @@ export default function App() {
   }, [systemState.batteryLevel, speakHindiVoice, voiceSettings.language]);
 
   return (
-    <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-[#030712] text-slate-100 bg-hud-grid relative flex flex-col">
+    <div className="h-[100dvh] w-full max-w-full overflow-hidden bg-[#030712] text-slate-100 bg-hud-grid relative flex flex-col select-none sm:select-auto">
       {/* Sci-Fi Top Navigation Bar */}
-      <header className="w-full max-w-full border-b border-cyan-900/60 bg-black/95 sticky top-0 z-40 px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+      <header className="shrink-0 w-full max-w-full border-b border-cyan-900/60 bg-black/95 z-40 px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
         {/* Left: Branding & Core status */}
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="relative shrink-0">
@@ -2509,7 +2533,7 @@ export default function App() {
       </header>
 
       {/* Mobile Tab Navigation */}
-      <div className="md:hidden flex items-center justify-around border-b border-cyan-950 bg-slate-950 p-2 text-xs font-mono">
+      <div className="md:hidden shrink-0 flex items-center justify-around border-b border-cyan-950 bg-slate-950 p-2 text-xs font-mono">
         <button
           onClick={() => setActiveTab('hud')}
           className={`px-2.5 py-1 rounded ${activeTab === 'hud' ? 'bg-cyan-500 text-black font-bold' : 'text-slate-400'}`}
@@ -2537,7 +2561,7 @@ export default function App() {
       </div>
 
       {/* Main Content Area */}
-      <main className="flex-1 max-w-7xl w-full min-w-0 mx-auto p-3 sm:p-6 space-y-5 overflow-x-hidden">
+      <main className="flex-1 min-h-0 max-w-7xl w-full min-w-0 mx-auto p-3 sm:p-6 space-y-5 overflow-y-auto overflow-x-hidden overscroll-y-contain">
         {/* Quick Voice Command Chips Bar */}
         <div className="w-full max-w-full flex items-center gap-2 overflow-x-auto pb-1 text-xs font-mono scrollbar-thin">
           <span className="text-cyan-400 font-bold shrink-0 flex items-center gap-1">
@@ -2815,7 +2839,7 @@ export default function App() {
       </main>
 
       {/* Floating Bottom Command Bar (Type or Voice) */}
-      <footer className="sticky bottom-0 z-30 border-t border-cyan-900/60 bg-black/90 backdrop-blur-md p-3 px-4 sm:px-6">
+      <footer className="shrink-0 z-30 border-t border-cyan-900/60 bg-black/95 backdrop-blur-md p-3 px-4 sm:px-6">
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -2933,6 +2957,10 @@ export default function App() {
         onSpeakReply={(reply, overrideLangCode) => speakHindiVoice(reply, overrideLangCode)}
         isSpeaking={isSpeaking}
         onStopSpeaking={() => cancelAllActiveExecution(false)}
+        onOpenSettings={() => {
+          setIsCameraLensOpen(false);
+          setIsSettingsOpen(true);
+        }}
       />
 
       {/* Gemini-Style Power Assist Sheet + Live Screen Share + Circle-to-Search */}

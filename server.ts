@@ -41,6 +41,7 @@ const ai = new GoogleGenAI({
 // Cooldown tracker per model for free-tier rate limits and diagnostics
 const MODEL_CANDIDATES = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as const;
 const modelCooldownUntil: Record<string, number> = {};
+let searchGroundingCooldownUntil = 0;
 let lastGeminiError = '';
 
 function extractJsonObject(rawText: string): any {
@@ -61,6 +62,29 @@ function extractJsonObject(rawText: string): any {
     }
     throw new Error(`Invalid JSON from Gemini: ${cleaned.slice(0, 120)}`);
   }
+}
+
+function extractGroundedSources(response: any): Array<{ title: string; url: string }> {
+  const chunks = response?.candidates?.[0]?.groundingMetadata?.groundingChunks;
+  if (!Array.isArray(chunks)) return [];
+  const seen = new Set<string>();
+  const out: Array<{ title: string; url: string }> = [];
+  for (const chunk of chunks) {
+    const uri = String(chunk?.web?.uri || '').trim();
+    if (!uri || !/^https?:\/\//i.test(uri) || seen.has(uri)) continue;
+    seen.add(uri);
+    let title = String(chunk?.web?.title || '').trim();
+    if (!title) {
+      try {
+        title = new URL(uri).hostname.replace(/^www\./, '');
+      } catch {
+        title = 'Web Source';
+      }
+    }
+    out.push({ title, url: uri });
+    if (out.length >= 6) break;
+  }
+  return out;
 }
 
 function getUnsafeSecurityOrPiracyRefusal(command: string, isHindiMode: boolean): { english: string; spoken: string } | null {
@@ -1933,6 +1957,7 @@ AUTHENTIC IRON MAN 2 J.A.R.V.I.S. & SAFETY GUIDELINES:
   2. NAVIGATION & AUTO-PLAY: Whenever the user asks to find/put on/play a YouTube video, tutorial, or creator's latest video ("waisi editing ki video lagao aur play kar do", "Techno Gamerz ki nayi video play karo", "YouTube pe dikhao"), classify intent as "SEARCH_WEB", set actionPayload.appId = "youtube", target = "YouTube", AND you MUST ALWAYS provide a non-empty concise 3-7 keyword actionPayload.searchQuery (e.g., "loading button overlay editing tutorial Hindi" or "Techno Gamerz latest video" — NEVER empty and NEVER copy the whole sentence or confirmation words like "Haan"/"Yes"), AND set actionPayload.autoPlayVideo = true! Also answer their question clearly in hindiVoiceReply!
   3. INTERACTIVE FOLLOW-UP QUESTIONS: When the user asks a general question or problem WITHOUT asking to immediately open/play something yet (or asks "ye kaunsa app hai", "kaise kare", "kahan milega"), end "hindiVoiceReply" with ONE brief, helpful question offering the next step (e.g., "सर, क्या मैं इसकी ट्यूटोरियल वीडियो YouTube पर प्ले कर दूँ, या Play Store पर यह ऐप खोल दूँ?" / "Would you like me to play a tutorial on YouTube or open it on Play Store?"), set actionPayload.expectFollowUp = true, and fill "quickFollowUps" with 2-3 specific, directly clickable follow-up prompts for that exact topic (e.g., "Play green screen tutorial on YouTube", "Open VN Editor on Play Store").
   4. MULTI-TURN CONFIRMATION: Check RECENT CONVERSATION CONTEXT. If you just offered to play a video or open an app/platform and the user replies "haan play kar do", "laga do", "chala do", "yes open it", or "khol do", immediately return "SEARCH_WEB" (appId: "youtube" + autoPlayVideo: true, or "playstore"/"google") or "LAUNCH_APP", AND you MUST derive actionPayload.searchQuery from the PREVIOUS turn's exact topic (e.g., "green screen background remove CapCut tutorial" — NEVER put "Haan" or "play" as searchQuery!).
+  5. NOISE / OVERHEARD FRAGMENTS: If the transcribed input is clearly a cut-off accidental ambient snippet or TV chatter (e.g., "yes sir is the movie", "is the", "yes sir yes sir" with no actual question or command), DO NOT hallucinate a movie plot or lecture — respond calmly in 1 short Iron Man 2 J.A.R.V.I.S. sentence asking how you can assist (e.g., "Yes, Sir—how may I assist you?" or "जी सर, बताइए क्या मदद करूँ?").
 
 CURRENT ACTIVE LANGUAGE: "${activeLanguage}" (BCP-47: ${activeLanguageCode})
 
@@ -1989,6 +2014,33 @@ Produce pure structured JSON conforming to the schema.`;
       String(activeLanguageCode || '').toLowerCase().startsWith('mr');
 
     let parsed: any;
+    let groundedSources: Array<{ title: string; url: string }> = [];
+    const localPreCheck = parseCommandLocally(
+      command,
+      customWakeWord,
+      contacts,
+      personalityMode,
+      activeLanguage,
+      activeLanguageCode,
+      resolvedDeviceContext
+    );
+    const hasExplicitDeviceOnlySignal =
+      /\b(?:lock|unlock|wifi|wi-fi|bluetooth|flashlight|torch|airplane|hotspot|ringer|silent|vibrate|volume|brightness|timer|alarm|reminder|battery|ram|memory|call|whatsapp|instagram|selfie|camera|screenshot|overlay|accessibility|pin)\b/i.test(
+        command
+      ) &&
+      !/\b(?:price|review|vs|spec|specification|what is|who is|why|explain|meaning|history|worldwide)\b/i.test(
+        command
+      );
+    const shouldUseGoogleSearchGrounding =
+      !hasExplicitDeviceOnlySignal &&
+      (localPreCheck.intent === 'SEARCH_WEB' ||
+        /\b(?:price|cost|weather|forecast|news|score|latest|recent|today|currently|current|2025|2026|worldwide|brand|logo|fabric|cotton|material|review|release\s+date|stock|cricket|match|winner|president|prime\s+minister|chief\s+minister)\b/i.test(
+          command
+        ) ||
+        /(?:ताज़ा\s*खबर|आज\s*का\s*मौसम|दाम|कीमत|प्राइस|दुनिया\s*भर|वर्ल्डवाइड|लेटेस्ट|स्कोर|मैच|ताजा\s*बातम्या|किंमत)/.test(
+          command
+        ));
+
     const jsonSchemaConfig = {
       systemInstruction: systemPrompt,
       thinkingConfig: { thinkingLevel: needsDeeperThinking ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW },
@@ -2066,6 +2118,66 @@ Produce pure structured JSON conforming to the schema.`;
     };
 
     for (const modelName of availableModels) {
+      // Phase 1: When user asks a worldwide knowledge / search query, ground with Google Search (NO responseMimeType/responseSchema allowed together!)
+      if (shouldUseGoogleSearchGrounding && Date.now() >= searchGroundingCooldownUntil) {
+        try {
+          const searchGroundedConfig: any = {
+            systemInstruction: `${systemPrompt}\n\nGOOGLE SEARCH GROUNDING ENABLED:\nUse live Google Search to verify worldwide facts, definitions, prices, tutorials, products, brands, and current information.\nOutput ONLY one valid raw JSON object (no markdown fences) with keys:\n{\n  "intent": "GENERAL_CONVERSATION" | "SEARCH_WEB" | "PLAY_MUSIC" | "SCREEN_ASSIST" | "LAUNCH_APP" | "WEB_LINK_DOWNLOAD",\n  "englishActionSummary": "Clear concise English AI Overview answer or action summary",\n  "hindiVoiceReply": "Natural 2-4 sentence spoken reply matching the user language (Marathi/Hindi/Hinglish/English)",\n  "wakeWordDetected": boolean,\n  "actionPayload": { "appId": string, "target": string, "searchQuery": string, "autoPlayVideo": boolean, "expectFollowUp": boolean },\n  "quickFollowUps": ["...", "..."]\n}`,
+            tools: [{ googleSearch: {} }],
+          };
+          if (modelName === 'gemini-4-hydrogen') {
+            searchGroundedConfig.thinkingConfig = {
+              thinkingLevel: needsDeeperThinking ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+            };
+          }
+          const searchResp = await ai.models.generateContent({
+            model: modelName,
+            contents: userMessage,
+            config: searchGroundedConfig,
+          });
+          groundedSources = extractGroundedSources(searchResp);
+          const rawSearchText = String(searchResp.text || '').trim();
+          if (rawSearchText) {
+            try {
+              parsed = extractJsonObject(rawSearchText);
+            } catch {
+              const cleanedPlain = rawSearchText
+                .replace(/^```(?:json|markdown|text)?\s*/gim, '')
+                .replace(/```$/gim, '')
+                .trim();
+              if (cleanedPlain) {
+                parsed = {
+                  intent: localPreCheck.intent === 'SEARCH_WEB' ? 'SEARCH_WEB' : 'GENERAL_CONVERSATION',
+                  englishActionSummary: cleanedPlain,
+                  hindiVoiceReply: cleanedPlain,
+                  wakeWordDetected: command.toLowerCase().includes(customWakeWord.toLowerCase()),
+                  actionPayload: localPreCheck.actionPayload || {},
+                  quickFollowUps: ['Search on Google', 'Watch video on YouTube'],
+                };
+              }
+            }
+            if (parsed) {
+              lastGeminiError = '';
+              break;
+            }
+          }
+        } catch (searchErr: any) {
+          const errMsg = String(searchErr?.message || searchErr || '');
+          const isQuota =
+            searchErr?.status === 'RESOURCE_EXHAUSTED' ||
+            searchErr?.statusCode === 429 ||
+            errMsg.includes('429') ||
+            errMsg.toLowerCase().includes('quota');
+          if (isQuota) {
+            const isDailyOrZeroCap = /PerDay|limit:\s*0|check your plan/i.test(errMsg);
+            searchGroundingCooldownUntil = Date.now() + (isDailyOrZeroCap ? 15 * 60 * 1000 : 5 * 60 * 1000);
+            console.log(`[JARVIS CORE] Search grounding quota limit reached on ${modelName}; cooling down and using standard model.`);
+          } else {
+            console.log(`[JARVIS CORE] Grounded search fallback on ${modelName}: ${errMsg.slice(0, 140)}`);
+          }
+        }
+      }
+
       const modelConfig =
         modelName === 'gemini-4-hydrogen'
           ? jsonSchemaConfig
@@ -2363,6 +2475,10 @@ Produce pure structured JSON conforming to the schema.`;
       }
     }
 
+    if (groundedSources.length > 0 && parsed && typeof parsed === 'object') {
+      parsed.sources = groundedSources;
+    }
+
     res.json(parsed);
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : String(err);
@@ -2430,12 +2546,17 @@ app.post('/api/jarvis/vision', async (req, res) => {
       return;
     }
 
-    let modeInstruction = `Google Lens Search & Universal Problem Solver:
-- Carefully read ALL text, printed/handwritten questions, diagrams, math equations, or objects in the image.
-- If the image contains a school/exam/general knowledge question (in Marathi मराठी, Hindi हिन्दी, English, Sanskrit, Urdu, etc.) OR a math problem:
-  1. First transcribe the EXACT question/equation verbatim into "extractedText" BEFORE solving! Check every number, +, -, ×, ÷, =, fraction, exponent, and word carefully. If any character or number is blurry/cut off, mention what is unclear rather than guessing wrong digits.
-  2. Solve the question completely and accurately like Google Search / Google Lens Homework! Put the verified short direct answer in "finalAnswer", and put 2 to 6 clear step-by-step explanation points in "steps".
-  3. FULL MARATHI & REGIONAL LANGUAGE SUPPORT: You MUST read, understand, and answer questions written in Marathi (मराठी), Hindi, English, and ALL languages. NEVER refuse Marathi or say Marathi is unsupported! If the question in the image is in Marathi (and user did not request another language), answer clearly in Marathi (or Hindi if user explicitly asked in Hindi)!`;
+    let modeInstruction = `Google Lens Worldwide Visual Search, Object/Fabric/Logo Identifier & Universal Problem Solver:
+- You are an exact Google Lens + AI Overview visual intelligence engine. Inspect every detail of the image AND use Google Search grounding to check worldwide availability, origin, brand, specs, and facts!
+- FOR FABRICS, TEXTILES, BEDSHEETS, CLOTHING & PATTERNS:
+  1. Identify the probable fabric/material & weave (e.g., 100% Cotton / Egyptian Cotton / Percale / Sateen / Polyester-Cotton Blend / Jacquard / Linen), motif/print style (e.g., geometric stripe, floral block print, damask, paisley, solid textured weave), color palette, and probable item type (bedsheet, duvet cover, curtain, shirt fabric, upholstery).
+  2. Explicitly address WORLDWIDE AVAILABILITY & WHERE TO BUY: State clearly in "finalAnswer" and "steps" whether similar patterns/fabrics are produced and sold worldwide (e.g., India/Jaipur/Panipat cotton exports, global marketplaces like Amazon, IKEA, Etsy, H&M Home, local textile markets) and provide exact Google Shopping / visual match search queries!
+- FOR CAR LOGOS, BRAND LOGOS, GADGETS, LANDMARKS & PRODUCTS:
+  1. Identify the exact brand/marquee/product/model name, country of origin, year/series if recognizable, key features, and worldwide availability.
+- FOR TEXT, SCHOOL/EXAM QUESTIONS & HANDWRITING (Marathi मराठी, Hindi हिन्दी, English, Urdu, etc.):
+  1. Transcribe the EXACT question/equation verbatim into "extractedText" BEFORE solving! Check every digit, +, -, ×, ÷, =, fraction, and word carefully.
+  2. Solve completely and accurately like Google Search / Google Lens Homework! Put the verified direct answer in "finalAnswer", and put 2 to 6 clear step-by-step points in "steps".
+  3. FULL MARATHI & REGIONAL LANGUAGE SUPPORT: You MUST read, understand, and answer questions written in Marathi (मराठी), Hindi, English, and ALL languages. NEVER refuse Marathi!`;
 
     if (mode === 'math') {
       modeInstruction = `Google Lens Math & Homework Solver (MAXIMUM PRECISION):
@@ -2452,9 +2573,10 @@ app.post('/api/jarvis/vision', async (req, res) => {
     } else if (mode === 'screen_live' || mode === 'circle_search') {
       modeInstruction = `Google Gemini Live Screen Assistant & Circle-to-Search:
 - You are looking at the user's phone/desktop screen capture${mode === 'circle_search' ? ' (specifically cropped/focused around the area the user circled or highlighted)' : ''}.
-- First identify what is visible on screen (app, text, question, error, video/photo editor, UI element, Marathi/Hindi/English text, math equation, or object) and transcribe key text into "extractedText".
+- Identify what is visible on screen (fabric, brand/car logo, product, app, text, question, error, video/photo editor, UI element, Marathi/Hindi/English text, math equation) and transcribe key text into "extractedText".
+- Use Google Search to confirm worldwide product/brand/logo availability, textile details, prices, or current facts.
 - If there is an exam/math/Marathi/Hindi/English question on screen, solve it completely and accurately ("finalAnswer" + "steps").
-- If the user asks about video/photo editing (e.g. green screen background, fake loading/reloading overlay button for YouTube movie thumbnail/video, CapCut/VN/KineMaster effects), give clear step-by-step instructions in "steps" AND put a concise YouTube search query in "suggestedVideoQuery" (e.g. "green screen background remove CapCut tutorial" or "YouTube fake loading circle overlay video editing tutorial").
+- If the user asks about video/photo editing, give clear step-by-step instructions in "steps" AND put a concise YouTube search query in "suggestedVideoQuery".
 - Provide 2-3 short next-step questions/actions in "quickFollowUps".`;
     }
 
@@ -2467,20 +2589,24 @@ app.post('/api/jarvis/vision', async (req, res) => {
         ? 'Hindi/Hinglish or the exact language of the question in the image (reply in Marathi if the scanned question is in Marathi!)'
         : 'the exact language of the scanned question (e.g. Marathi if the question is in Marathi, Hindi if Hindi, English if English)';
 
-    const systemInstruction = `You are J.A.R.V.I.S. Optical Lens (Google Lens-grade visual solver & Tony Stark's assistant).
+    const systemInstruction = `You are J.A.R.V.I.S. Optical Lens (Google Lens-grade worldwide visual search & Tony Stark's assistant).
 ${modeInstruction}
 
 STRICT RULES:
 1. Read and solve questions in Marathi (मराठी), Hindi (हिन्दी), English, Sanskrit, Urdu, Tamil, Telugu, Gujarati, Bengali, etc. NEVER say "Marathi ka nahi hota" or that you cannot answer Marathi/Hindi questions!
-2. Do NOT hallucinate digits or equations that are not clearly visible in the image.
-3. Keep "spokenReply" concise and crisp (1-3 spoken sentences stating what was read and the final verified answer in ${replyLangGuidance}) so voice playback is fast and clear.
-4. Set "detectedLangCode" to the BCP-47 speech code for "spokenReply" (e.g. "mr-IN" for Marathi, "hi-IN" for Hindi, "en-IN" for English, "ur-PK" for Urdu).`;
+2. Do NOT hallucinate digits or claims that contradict what is visible; clearly note fabric/material estimates as visual weave/texture analysis when fiber tags aren't visible.
+3. Keep "spokenReply" crisp (2-4 spoken sentences stating what was identified/read, key material/brand/worldwide availability or verified answer in ${replyLangGuidance}) so voice playback is clear.
+4. Set "detectedLangCode" to the BCP-47 speech code for "spokenReply" (e.g. "mr-IN" for Marathi, "hi-IN" for Hindi, "en-IN" for English, "ur-PK" for Urdu).
+5. Fill "visualMatches" with 2-4 Google Lens style worldwide matches: [{"title": "...", "subtitle": "material/origin/worldwide availability or category", "searchQuery": "clean Google search phrase"}].`;
 
     const userText = promptStr
       ? `Mode: ${mode}. User request: "${promptStr}". Active app language: ${activeLanguage}.`
-      : `Mode: ${mode}. Read the image carefully, verify every digit/word, and solve accurately. Active app language: ${activeLanguage}.`;
+      : `Mode: ${mode}. Analyze this image like Google Lens (identify object/fabric/material/design/logo/brand + worldwide availability OR read & solve visible text/math/Marathi/Hindi questions accurately). Active app language: ${activeLanguage}.`;
 
     let visionParsed: any = null;
+    let visionGroundedSources: Array<{ title: string; url: string }> = [];
+    const useSearchGroundingForVision =
+      mode === 'ask' || mode === 'screen_live' || mode === 'circle_search';
     const visionCandidates = MODEL_CANDIDATES.filter((m) => Date.now() >= (modelCooldownUntil[m] || 0));
     const orderedVisionModels = visionCandidates.length > 0 ? visionCandidates : [...MODEL_CANDIDATES];
 
@@ -2494,6 +2620,66 @@ STRICT RULES:
           ],
         },
       ];
+
+      // Google Search Grounding pass for worldwide visual identification (CANNOT set responseMimeType/responseSchema alongside tools!)
+      if (useSearchGroundingForVision && Date.now() >= searchGroundingCooldownUntil) {
+        try {
+          const searchVisionConfig: any = {
+            systemInstruction: `${systemInstruction}\n\nGOOGLE SEARCH GROUNDING ENABLED:\nReturn ONLY one valid raw JSON object (no markdown fences) with exact keys:\n{\n  "extractedText": string,\n  "detectedType": "product" | "fabric" | "logo" | "math" | "question" | "screen_live" | "circle_search" | "general",\n  "detectedLangCode": "mr-IN" | "hi-IN" | "en-IN",\n  "finalAnswer": string,\n  "steps": string[],\n  "visualMatches": [{ "title": string, "subtitle": string, "searchQuery": string }],\n  "suggestedVideoQuery": string,\n  "quickFollowUps": string[],\n  "englishSummary": string,\n  "spokenReply": string\n}`,
+            tools: [{ googleSearch: {} }],
+          };
+          if (modelName === 'gemini-4-hydrogen') {
+            searchVisionConfig.thinkingConfig = {
+              thinkingLevel: ThinkingLevel.MEDIUM,
+            };
+          }
+          const searchVisionResp = await ai.models.generateContent({
+            model: modelName,
+            contents: visionContents,
+            config: searchVisionConfig,
+          });
+          visionGroundedSources = extractGroundedSources(searchVisionResp);
+          const rawSearchVision = String(searchVisionResp.text || '').trim();
+          if (rawSearchVision) {
+            try {
+              visionParsed = extractJsonObject(rawSearchVision);
+            } catch {
+              const cleaned = rawSearchVision
+                .replace(/^```(?:json|text|markdown)?\s*/gim, '')
+                .replace(/```$/gim, '')
+                .trim();
+              const lines = cleaned.split('\n').map((s) => s.replace(/^[-*•]\s*/, '').trim()).filter(Boolean);
+              if (lines.length > 0) {
+                visionParsed = {
+                  extractedText: '',
+                  detectedType: mode,
+                  detectedLangCode: isMarathiReq ? 'mr-IN' : isHindi ? 'hi-IN' : 'en-IN',
+                  finalAnswer: lines[0],
+                  steps: lines.slice(0, 6),
+                  visualMatches: [],
+                  quickFollowUps: [],
+                  englishSummary: cleaned,
+                  spokenReply: lines.slice(0, 3).join('. '),
+                };
+              }
+            }
+            if (visionParsed) {
+              lastGeminiError = '';
+              break;
+            }
+          }
+        } catch (searchVisionErr: any) {
+          const errStr = searchVisionErr?.message || String(searchVisionErr);
+          if (/429|RESOURCE_EXHAUSTED|quota/i.test(errStr)) {
+            const isDailyOrZeroCap = /PerDay|limit:\s*0|check your plan/i.test(errStr);
+            searchGroundingCooldownUntil = Date.now() + (isDailyOrZeroCap ? 15 * 60 * 1000 : 5 * 60 * 1000);
+            console.log(`[JARVIS VISION] Search grounding quota limit reached on ${modelName}; using standard vision schema.`);
+          } else {
+            console.log(`[JARVIS VISION] Search pass fell back to structured schema on ${modelName}: ${errStr.slice(0, 140)}`);
+          }
+        }
+      }
+
       const visionJsonConfig: any = {
         systemInstruction,
         responseMimeType: 'application/json',
@@ -2506,7 +2692,7 @@ STRICT RULES:
             },
             detectedType: {
               type: Type.STRING,
-              description: 'One of: math, question, translate, qr, screen_live, circle_search, general',
+              description: 'One of: math, question, product, fabric, logo, translate, qr, screen_live, circle_search, general',
             },
             detectedLangCode: {
               type: Type.STRING,
@@ -2514,12 +2700,24 @@ STRICT RULES:
             },
             finalAnswer: {
               type: Type.STRING,
-              description: 'Short, highlighted final verified answer (Google Lens style)',
+              description: 'Short, highlighted final verified answer or worldwide identification (Google Lens style)',
             },
             steps: {
               type: Type.ARRAY,
               items: { type: Type.STRING },
-              description: '2 to 6 clear step-by-step solution or explanation lines',
+              description: '2 to 6 clear step-by-step solution, material/design breakdown, or explanation lines',
+            },
+            visualMatches: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { type: Type.STRING },
+                  subtitle: { type: Type.STRING },
+                  searchQuery: { type: Type.STRING },
+                },
+              },
+              description: 'Up to 4 worldwide visual/product/concept match suggestions',
             },
             suggestedVideoQuery: {
               type: Type.STRING,
@@ -2539,6 +2737,7 @@ STRICT RULES:
             'detectedLangCode',
             'finalAnswer',
             'steps',
+            'visualMatches',
             'suggestedVideoQuery',
             'quickFollowUps',
             'englishSummary',
@@ -2566,16 +2765,18 @@ STRICT RULES:
       } catch (err: any) {
         const errStr = err?.message || String(err);
         lastGeminiError = `[${modelName}] ${errStr}`;
-        console.warn('[JARVIS VISION] JSON call failed:', lastGeminiError);
         if (/429|RESOURCE_EXHAUSTED|quota/i.test(errStr)) {
-          modelCooldownUntil[modelName] = Date.now() + 65000;
+          const isDailyCap = /PerDay|per day|limit:\s*0/i.test(errStr);
+          modelCooldownUntil[modelName] = Date.now() + (isDailyCap ? 10 * 60 * 1000 : 65 * 1000);
+          console.log(`[JARVIS VISION] ${modelName} quota/rate-limit hit; failing over to next model.`);
           continue;
         }
+        console.log(`[JARVIS VISION] ${modelName} structured pass retrying plain text: ${errStr.slice(0, 140)}`);
         // Retry once with plain text multimodal output (handles transient 503 or JSON schema mismatch)
         try {
           await new Promise((resolve) => setTimeout(resolve, 300));
           const plainVisionConfig: any = {
-            systemInstruction: `You are J.A.R.V.I.S. Optical Lens. Read the image carefully (including Marathi, Hindi, English, and math equations), solve step-by-step accurately, and respond in ${replyLangGuidance}. Output ONLY plain readable text (NO markdown code fences, NO JSON braces). First line: final short answer. Next lines: 2 to 5 clear step-by-step points. NEVER say Marathi is unsupported.`,
+            systemInstruction: `You are J.A.R.V.I.S. Optical Lens. Read the image carefully (including fabrics/patterns, brand/car logos, Marathi, Hindi, English, and math equations), analyze accurately, and respond in ${replyLangGuidance}. Output ONLY plain readable text (NO markdown code fences, NO JSON braces). First line: final short answer. Next lines: 2 to 5 clear step-by-step points. NEVER say Marathi is unsupported.`,
           };
           if (modelName === 'gemini-4-hydrogen') {
             plainVisionConfig.thinkingConfig = {
@@ -2613,6 +2814,7 @@ STRICT RULES:
                 ),
                 finalAnswer: fbFinal || fbSpoken,
                 steps: fbSteps,
+                visualMatches: Array.isArray(parsedFallback.visualMatches) ? parsedFallback.visualMatches : [],
                 suggestedVideoQuery: String(parsedFallback.suggestedVideoQuery || '').trim(),
                 quickFollowUps: Array.isArray(parsedFallback.quickFollowUps)
                   ? parsedFallback.quickFollowUps.map((s: any) => String(s || '').trim()).filter(Boolean).slice(0, 3)
@@ -2636,6 +2838,7 @@ STRICT RULES:
                 detectedLangCode: isMarathiReq ? 'mr-IN' : isHindi ? 'hi-IN' : 'en-IN',
                 finalAnswer: firstLine,
                 steps: lines.slice(0, 6),
+                visualMatches: [],
                 suggestedVideoQuery: '',
                 quickFollowUps: [],
                 englishSummary: cleanedText,
@@ -2678,6 +2881,18 @@ STRICT RULES:
     const steps: string[] = Array.isArray(visionParsed.steps)
       ? visionParsed.steps.map((s: any) => String(s || '').trim()).filter(Boolean)
       : [];
+    const visualMatches: Array<{ title: string; subtitle: string; searchQuery: string }> = Array.isArray(
+      visionParsed.visualMatches
+    )
+      ? visionParsed.visualMatches
+          .map((m: any) => ({
+            title: String(m?.title || '').trim(),
+            subtitle: String(m?.subtitle || '').trim(),
+            searchQuery: String(m?.searchQuery || m?.title || '').trim(),
+          }))
+          .filter((m: any) => m.title)
+          .slice(0, 4)
+      : [];
     const suggestedVideoQuery = String(visionParsed.suggestedVideoQuery || '').trim();
     const quickFollowUps: string[] = Array.isArray(visionParsed.quickFollowUps)
       ? visionParsed.quickFollowUps.map((s: any) => String(s || '').trim()).filter(Boolean).slice(0, 3)
@@ -2699,6 +2914,8 @@ STRICT RULES:
       extractedText,
       finalAnswer,
       steps,
+      visualMatches: visualMatches.length > 0 ? visualMatches : undefined,
+      sources: visionGroundedSources.length > 0 ? visionGroundedSources : undefined,
       suggestedVideoQuery: suggestedVideoQuery || undefined,
       quickFollowUps: quickFollowUps.length > 0 ? quickFollowUps : undefined,
       detectedType: String(visionParsed.detectedType || mode),

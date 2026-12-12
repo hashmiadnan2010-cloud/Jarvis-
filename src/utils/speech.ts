@@ -42,6 +42,8 @@ export class JarvisSpeechEngine {
   private lastSpokenTextLower: string = '';
   private lastTtsEndAt: number = 0;
   private isWakeAckSpeaking: boolean = false;
+  private lastWakeAckAt: number = 0;
+  private lastManualOpenAt: number = 0;
   private isPostAnswerFollowUp: boolean = false;
   private activeTtsCallbacks: { onEnd?: () => void } = {};
   private listeningStateDebounceTimer: any = null;
@@ -52,13 +54,13 @@ export class JarvisSpeechEngine {
     this.initNativeAndroidListeners();
   }
 
-  private scheduleSilenceClose(durationMs: number = 10000, followUpMode: boolean = false) {
+  private scheduleSilenceClose(durationMs: number = 15000, followUpMode: boolean = false) {
     clearTimeout(this.silenceTimer);
     this.isPostAnswerFollowUp = followUpMode;
     this.wakeWordActiveUntil = Date.now() + durationMs;
     this.silenceTimer = setTimeout(() => {
       if (this.isSpeaking) {
-        this.scheduleSilenceClose(3500, this.isPostAnswerFollowUp);
+        this.scheduleSilenceClose(4500, this.isPostAnswerFollowUp);
         return;
       }
       if (this.wakeWordActiveUntil > 0 && Date.now() >= this.wakeWordActiveUntil) {
@@ -70,11 +72,14 @@ export class JarvisSpeechEngine {
         }
         this.onCommandWindowClosed?.();
       }
-    }, durationMs + 50);
+    }, durationMs + 60);
   }
 
-  public openCommandWindow(durationMs: number = 10000) {
+  public openCommandWindow(durationMs: number = 15000, isManual: boolean = false) {
     this.lastProcessedTranscript = '';
+    if (isManual) {
+      this.lastManualOpenAt = Date.now();
+    }
     if (typeof window !== 'undefined' && this.useNativeAndroidSpeech) {
       window.JarvisAndroid?.openNativeCommandWindow?.(durationMs);
     }
@@ -97,6 +102,10 @@ export class JarvisSpeechEngine {
 
   public isCommandWindowOpen(): boolean {
     return this.wakeWordActiveUntil > 0 && Date.now() < this.wakeWordActiveUntil;
+  }
+
+  public wasOpenedManuallyRecently(withinMs: number = 1500): boolean {
+    return this.lastManualOpenAt > 0 && Date.now() - this.lastManualOpenAt < withinMs;
   }
 
   private pickBestTranscriptFromAlternatives(alternatives: string[]): string {
@@ -162,10 +171,9 @@ export class JarvisSpeechEngine {
             this.stopSpeaking();
             return;
           }
-          const tLow = transcript.toLowerCase();
-          const isTtsEcho = Boolean(this.lastSpokenTextLower && this.lastSpokenTextLower.includes(tLow));
+          const isTtsEcho = this.isTtsEchoOrAckPhrase(transcript);
           if (this.isWakeAckSpeaking) {
-            if (tLow.length >= 2 && !isTtsEcho) {
+            if (!isTtsEcho && (this.matchesStrictWakePhrase(transcript) || (isFinal && this.normalizeForEcho(transcript).split(' ').length >= 2))) {
               this.stopSpeaking();
               this.processRecognizedText(isFinal ? transcript : '', isFinal ? '' : transcript);
             }
@@ -189,11 +197,11 @@ export class JarvisSpeechEngine {
         const now = Date.now();
         this.lastProcessedTranscript = command;
         this.lastProcessedTime = now;
-        this.scheduleSilenceClose(10000, false);
+        this.scheduleSilenceClose(15000, false);
         this.onWakeWordTriggered?.();
         this.onCommandHeard?.(command, true);
       } else {
-        this.scheduleSilenceClose(10000, false);
+        this.scheduleSilenceClose(15000, false);
         this.onWakeWordTriggered?.();
         this.onCommandHeard?.(getPrimaryWakeDisplay(this.wakeWord), true);
       }
@@ -203,9 +211,6 @@ export class JarvisSpeechEngine {
       clearTimeout(this.speechFallbackTimer);
       clearTimeout(this.interimCommitTimer);
       clearTimeout(this.wakeAckTimer);
-      clearTimeout(this.silenceTimer);
-      this.wakeWordActiveUntil = 0;
-      this.isPostAnswerFollowUp = false;
       this.isSpeaking = false;
       this.isWakeAckSpeaking = false;
       this.lastTtsEndAt = Date.now();
@@ -213,7 +218,13 @@ export class JarvisSpeechEngine {
       this.lastProcessedTime = 0;
       this.activeTtsCallbacks = {};
       this.onSpeechEnd?.();
-      this.onBargeStop?.();
+      // Preserve command window if the user just tapped the in-app mic button
+      if (!this.wasOpenedManuallyRecently(1800)) {
+        clearTimeout(this.silenceTimer);
+        this.wakeWordActiveUntil = 0;
+        this.isPostAnswerFollowUp = false;
+        this.onBargeStop?.();
+      }
     });
 
     window.addEventListener('jarvis-native-tts', (ev: Event) => {
@@ -229,6 +240,9 @@ export class JarvisSpeechEngine {
         this.isSpeaking = false;
         this.isWakeAckSpeaking = false;
         this.lastTtsEndAt = Date.now();
+        if (wasWakeAck) {
+          this.lastWakeAckAt = this.lastTtsEndAt;
+        }
         this.lastProcessedTranscript = '';
         this.lastProcessedTime = 0;
         window.JarvisAndroid?.setTtsSpeakingState?.(false);
@@ -236,7 +250,7 @@ export class JarvisSpeechEngine {
         this.activeTtsCallbacks.onEnd?.();
         this.activeTtsCallbacks = {};
         if (this.wakeWordActiveUntil > 0) {
-          const nextWindowMs = wasWakeAck ? 10000 : 5000;
+          const nextWindowMs = wasWakeAck ? 15000 : 6500;
           if (this.useNativeAndroidSpeech) {
             window.JarvisAndroid?.openNativeCommandWindow?.(nextWindowMs);
           }
@@ -320,34 +334,98 @@ export class JarvisSpeechEngine {
     );
   }
 
+  private normalizeForEcho(text: string): string {
+    return String(text || '')
+      .toLowerCase()
+      .replace(/[.,!?।'"`~:;()-]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  private stripEchoedWakeAckPrefix(text: string): string {
+    const clean = text.trim();
+    const recentAck = this.isWakeAckSpeaking || (this.lastWakeAckAt > 0 && Date.now() - this.lastWakeAckAt < 2600);
+    if (!recentAck) return clean;
+    // Strip echoed "Yes sir, yes sir..." emitted by phone speaker right as wake ack finishes
+    const stripped = clean
+      .replace(/^(?:(?:yes[\s,]*sir|ji[\s,]*sir|ok[\s,]*sir|हाँ[\s,]*सर|जी[\s,]*सर)[\s,!.?-]*)+/i, '')
+      .trim();
+    return stripped;
+  }
+
+  private isTtsEchoOrAckPhrase(candidate: string): boolean {
+    const normCand = this.normalizeForEcho(candidate);
+    if (!normCand || normCand.length < 2) return true;
+    // Repeated wake acks ("yes sir yes sir", "ji sir ji sir", "sir") are speaker echo
+    if (/^(?:yes\s*sir|ji\s*sir|ok\s*sir|haan\s*sir|sir|जी\s*सर|हाँ\s*सर)(?:\s+(?:yes\s*sir|ji\s*sir|ok\s*sir|haan\s*sir|sir|जी\s*सर|हाँ\s*सर))*$/i.test(normCand)) {
+      return true;
+    }
+    const normSpoken = this.normalizeForEcho(this.lastSpokenTextLower);
+    if (!normSpoken) return false;
+    if (normSpoken.includes(normCand)) return true;
+
+    const candWords = normCand.split(' ').filter((w) => w.length >= 2);
+    if (candWords.length === 0) return true;
+    const spokenSet = new Set(normSpoken.split(' ').filter((w) => w.length >= 2));
+    let matched = 0;
+    for (const w of candWords) {
+      if (spokenSet.has(w)) matched++;
+    }
+    if (matched / candWords.length >= 0.6 && (this.isSpeaking || Date.now() - this.lastTtsEndAt < 2600)) {
+      return true;
+    }
+    return false;
+  }
+
   private computeInterimCommitWaitMs(strippedText: string): number {
     const clean = strippedText.trim().toLowerCase();
     const words = clean.split(/\s+/).filter(Boolean);
     if (this.isIncompleteTrailingPhrase(clean)) {
-      return 760;
+      return 1350;
     }
-    // Instant short 1-shot commands ("open whatsapp", "lock phone", "what time is it", "flashlight on", "call uthao")
+    // Short 1-shot commands ("open whatsapp", "lock phone", "flashlight on"): wait long enough at 1-3m so full phrasing isn't clipped
     if (
       words.length <= 3 &&
       !/\b(search|find|youtube|instagram|spotify|google|explain|define|inside|send|whatsapp|message|naha|busy)\b|सर्च|भेजो|इंस्टाग्राम|यूट्यूब/i.test(clean)
     ) {
-      return 240;
+      return 780;
     }
-    // Multi-clause, search, dictation, or factual questions ("what is gravitation", "what is satisfaction") commit snappily once speech pauses
+    // Multi-clause, search, dictation, or factual questions give generous pause tolerance for 1-3m distance
     const isSearchOrMultiClause =
-      words.length >= 6 ||
+      words.length >= 5 ||
       /\b(?:search|find|youtube|yt|instagram|insta|spotify|google|inside|send|whatsapp|message|msg|text|that|saying|naha|bath|busy|aur\s+bol)\b|सर्च|इंस्टाग्राम|यूट्यूब|मैसेज|भेजो|नहा/i.test(
         clean
       );
-    return isSearchOrMultiClause ? 780 : 420;
+    return isSearchOrMultiClause ? 1450 : 980;
+  }
+
+  private isOverheardChatterFragment(text: string): boolean {
+    const norm = this.normalizeForEcho(text);
+    if (!norm) return true;
+    const words = norm.split(' ').filter(Boolean);
+    // Reject truncated TV/background snippets like "is the movie", "was a song", "in the room" (no wake word, no command verb)
+    if (
+      words.length <= 4 &&
+      /^(?:is|are|was|were|am|it|this|that|there|here)\s+(?:the|a|an|my|this|that)\s+[a-z]{2,14}(?:\s+[a-z]{2,12})?$/i.test(norm) &&
+      !/[?？]$/.test(text.trim())
+    ) {
+      return true;
+    }
+    if (
+      words.length <= 3 &&
+      /^(?:and|or|but|so|to|for|of|in|on|at|with|from|the|a|an|aur|ki|ka|ke|ko|me|mein|se|hai|hain)\b/i.test(words[0])
+    ) {
+      return true;
+    }
+    return false;
   }
 
   private isIntentionalFollowUpCommand(text: string): boolean {
     const clean = text.trim();
-    const lower = clean.toLowerCase().replace(/[.,!?।]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const lower = this.normalizeForEcho(clean);
     if (lower.length < 2) return false;
 
-    // Ignore obvious passive chatter / filler during the 5s follow-up window
+    // Ignore obvious passive chatter / filler / overheard fragments during follow-up windows
     if (
       /^(?:haan?|hm+|hmm+|acha+|accha|theek\s+hai|thik\s+hai|ok(?:ay)?(?:\s+(?:bhai|bro|yaar))?|wait(?:\s+a\s+sec(?:ond)?)?|ek\s+minute|ruk\s*(?:ja|bhai)?|bhai|bro|yaar|hello\s+bhai|kya\s+kar\s+raha|kuch\s+nahi|nothing|never\s+mind|no\s+thanks|chhod|jane\s+do|बात\s+कर|ठीक\s+है|अच्छा|रुको\s+भाई|कुछ\s+नहीं)[.!?\s]*$/i.test(
         lower
@@ -356,118 +434,120 @@ export class JarvisSpeechEngine {
       return false;
     }
 
+    if (this.isOverheardChatterFragment(clean)) {
+      return false;
+    }
+
     if (this.isBargeInStopPhrase(clean)) return true;
 
-    // During the 5-second active window right after an answer, accept any real command or short follow-up
     return !this.isNoiseOrTtsEcho(clean);
   }
 
   private isNoiseOrTtsEcho(candidate: string): boolean {
-    const lower = candidate.toLowerCase().trim();
-    if (!lower || lower.length < 2) return true;
+    const norm = this.normalizeForEcho(candidate);
+    if (!norm || norm.length < 2) return true;
     if (
       /^(?:hai|hain|h|han|haan|hm+|hmm+|uh+|um+|yeh|ye|matlab|kya|movie hai|song hai|sir|ok|okay|yes|no|the|is|are|a|an|है|हैं|हाँ|यह|वो)$/i.test(
-        lower
+        norm
       )
     ) {
       return true;
     }
-    const sinceTtsEnd = Date.now() - this.lastTtsEndAt;
-    if (this.lastTtsEndAt > 0 && sinceTtsEnd < 1800 && this.lastSpokenTextLower) {
-      if (
-        this.lastSpokenTextLower.includes(lower) &&
-        !this.isBargeInStopPhrase(candidate) &&
-        !this.matchesStrictWakePhrase(candidate)
-      ) {
-        return true;
-      }
+    if (this.isTtsEchoOrAckPhrase(candidate) && !this.isBargeInStopPhrase(candidate) && !this.matchesStrictWakePhrase(candidate)) {
+      return true;
     }
     return false;
   }
 
   private processRecognizedText(finalTranscript: string, interimTranscript: string) {
-    const candidate = (finalTranscript || interimTranscript).trim();
+    const rawCandidate = (finalTranscript || interimTranscript).trim();
+    if (!rawCandidate || rawCandidate.length < 2) return;
+
+    const strippedAckFinal = finalTranscript ? this.stripEchoedWakeAckPrefix(finalTranscript) : '';
+    const strippedAckInterim = interimTranscript ? this.stripEchoedWakeAckPrefix(interimTranscript) : '';
+    const candidate = (strippedAckFinal || strippedAckInterim).trim();
     if (!candidate || candidate.length < 2) return;
     if (this.isNoiseOrTtsEcho(candidate)) return;
 
+    const effectiveFinal = strippedAckFinal;
+    const effectiveInterim = strippedAckInterim;
     const hasStrictWakeWord = this.matchesStrictWakePhrase(candidate);
 
     if (hasStrictWakeWord) {
-      if (finalTranscript) {
-        const strippedFinal = this.stripWakePrefix(finalTranscript);
-        this.scheduleSilenceClose(strippedFinal ? 7500 : 10000, false);
+      if (effectiveFinal) {
+        const strippedFinal = this.stripWakePrefix(effectiveFinal);
+        this.scheduleSilenceClose(strippedFinal ? 9000 : 15000, false);
         const now = Date.now();
         if (!this.isBargeInStopPhrase(strippedFinal) && now - this.lastWakeGlowTime > 800) {
           this.lastWakeGlowTime = now;
           this.onWakeWordTriggered?.();
         }
-        this.emitCommandDeduped(finalTranscript, true);
+        this.emitCommandDeduped(effectiveFinal, true);
         return;
       }
 
       // Confirm stabilized interim wake phrase before glowing or firing audio chimes (prevents sudden phantom glows)
-      const stripped = this.stripWakePrefix(interimTranscript);
+      const stripped = this.stripWakePrefix(effectiveInterim);
       clearTimeout(this.interimCommitTimer);
       clearTimeout(this.wakeAckTimer);
       if (!stripped) {
         this.wakeAckTimer = setTimeout(() => {
           if (!this.isSpeaking) {
-            this.scheduleSilenceClose(10000, false);
+            this.scheduleSilenceClose(15000, false);
             const now = Date.now();
             if (now - this.lastWakeGlowTime > 800) {
               this.lastWakeGlowTime = now;
               this.onWakeWordTriggered?.();
             }
-            this.emitCommandDeduped(interimTranscript, true);
+            this.emitCommandDeduped(effectiveInterim, true);
           }
-        }, 180);
+        }, 260);
       } else {
         const waitMs = this.isBargeInStopPhrase(stripped)
-          ? 110
-          : this.useNativeAndroidSpeech
-          ? Math.max(380, this.computeInterimCommitWaitMs(stripped))
+          ? 140
           : this.computeInterimCommitWaitMs(stripped);
         this.interimCommitTimer = setTimeout(() => {
           if (!this.isSpeaking || this.isWakeAckSpeaking) {
             if (this.isBargeInStopPhrase(stripped)) {
-              this.emitCommandDeduped(interimTranscript, true);
+              this.emitCommandDeduped(effectiveInterim, true);
               return;
             }
-            this.scheduleSilenceClose(7500, false);
+            this.scheduleSilenceClose(9000, false);
             const now = Date.now();
             if (now - this.lastWakeGlowTime > 800) {
               this.lastWakeGlowTime = now;
               this.onWakeWordTriggered?.();
             }
-            this.emitCommandDeduped(interimTranscript, true);
+            this.emitCommandDeduped(effectiveInterim, true);
           }
         }, waitMs);
       }
     } else if (this.isCommandWindowOpen()) {
+      if (this.isOverheardChatterFragment(candidate)) {
+        return;
+      }
       if (this.isPostAnswerFollowUp && !this.isIntentionalFollowUpCommand(candidate)) {
         return;
       }
-      if (interimTranscript && !finalTranscript) {
-        this.scheduleSilenceClose(this.isPostAnswerFollowUp ? 5000 : 7500, this.isPostAnswerFollowUp);
+      if (effectiveInterim && !effectiveFinal) {
+        this.scheduleSilenceClose(this.isPostAnswerFollowUp ? 6500 : 10000, this.isPostAnswerFollowUp);
         clearTimeout(this.interimCommitTimer);
-        if (interimTranscript.trim().length >= 3) {
-          const waitMs = this.isBargeInStopPhrase(interimTranscript)
-            ? 110
-            : this.useNativeAndroidSpeech
-            ? Math.max(380, this.computeInterimCommitWaitMs(interimTranscript))
-            : this.computeInterimCommitWaitMs(interimTranscript);
+        if (effectiveInterim.trim().length >= 3) {
+          const waitMs = this.isBargeInStopPhrase(effectiveInterim)
+            ? 140
+            : this.computeInterimCommitWaitMs(effectiveInterim);
           this.interimCommitTimer = setTimeout(() => {
             if ((!this.isSpeaking || this.isWakeAckSpeaking) && this.isCommandWindowOpen()) {
-              this.emitCommandDeduped(interimTranscript, false);
+              this.emitCommandDeduped(effectiveInterim, false);
             }
           }, waitMs);
         }
         return;
       }
 
-      if (finalTranscript) {
-        this.scheduleSilenceClose(this.isPostAnswerFollowUp ? 5000 : 7000, this.isPostAnswerFollowUp);
-        this.emitCommandDeduped(finalTranscript, false);
+      if (effectiveFinal) {
+        this.scheduleSilenceClose(this.isPostAnswerFollowUp ? 6500 : 10000, this.isPostAnswerFollowUp);
+        this.emitCommandDeduped(effectiveFinal, false);
       }
     }
   }
@@ -618,10 +698,9 @@ export class JarvisSpeechEngine {
               this.stopSpeaking();
               return;
             }
-            const tLow = combined.toLowerCase();
-            const isTtsEcho = Boolean(this.lastSpokenTextLower && this.lastSpokenTextLower.includes(tLow));
+            const isTtsEcho = this.isTtsEchoOrAckPhrase(combined);
             if (this.isWakeAckSpeaking) {
-              if (tLow.length >= 2 && !isTtsEcho) {
+              if (!isTtsEcho && (this.matchesStrictWakePhrase(combined) || (Boolean(finalTranscript) && this.normalizeForEcho(combined).split(' ').length >= 2))) {
                 this.stopSpeaking();
                 this.processRecognizedText(finalTranscript, interimTranscript);
               }
@@ -904,18 +983,21 @@ export class JarvisSpeechEngine {
       this.isSpeaking = false;
       this.isWakeAckSpeaking = false;
       this.lastTtsEndAt = Date.now();
+      if (wasWakeAck) {
+        this.lastWakeAckAt = this.lastTtsEndAt;
+      }
       this.lastProcessedTranscript = '';
       this.lastProcessedTime = 0;
       this.onSpeechEnd?.();
       options.onEnd?.();
 
       if (this.wakeWordActiveUntil > 0) {
-        const nextWindowMs = wasWakeAck ? 10000 : 5000;
+        const nextWindowMs = wasWakeAck ? 15000 : 6500;
         this.scheduleSilenceClose(nextWindowMs, !wasWakeAck);
       }
 
       if (this.isListeningDesired && !this.useNativeAndroidSpeech) {
-        this.ensureRecognitionRestart(120, 0);
+        this.ensureRecognitionRestart(160, 0);
       }
     };
 

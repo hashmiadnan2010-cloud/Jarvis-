@@ -83,6 +83,8 @@ interface JarvisAndroidInterface {
   captureScreenSnapshot?: () => boolean;
   startLiveScreenShare?: (statusLabel: string) => boolean;
   stopLiveScreenShare?: () => boolean;
+  setCustomServerUrl?: (url: string) => boolean;
+  getCustomServerUrl?: () => string;
 }
 
 export interface InstalledPhoneApp {
@@ -321,6 +323,7 @@ export interface AndroidBackgroundStatus {
   screenBreakMinutes: number;
   screenBreakMessage: string;
   customSuggestionsJson: string;
+  customServerUrl?: string;
 }
 
 export interface ScheduledReminderItem {
@@ -433,6 +436,7 @@ export function getAndroidBackgroundStatus(): AndroidBackgroundStatus {
       screenBreakMinutes: Math.max(1, Number(parsed.screenBreakMinutes || 25)),
       screenBreakMessage: String(parsed.screenBreakMessage || webCoach.message),
       customSuggestionsJson: String(parsed.customSuggestionsJson || webCoach.suggestionsJson),
+      customServerUrl: String(parsed.customServerUrl || ''),
     };
   } catch {
     return fallback;
@@ -552,6 +556,24 @@ export function saveDeviceLockPin(pin: string): boolean {
     return window.JarvisAndroid.saveDeviceLockPin(cleanPin);
   } catch {
     return false;
+  }
+}
+
+export function setAndroidCustomServerUrl(url: string): boolean {
+  if (typeof window === 'undefined' || !window.JarvisAndroid?.setCustomServerUrl) return false;
+  try {
+    return Boolean(window.JarvisAndroid.setCustomServerUrl(String(url || '').trim()));
+  } catch {
+    return false;
+  }
+}
+
+export function getAndroidCustomServerUrl(): string {
+  if (typeof window === 'undefined' || !window.JarvisAndroid?.getCustomServerUrl) return '';
+  try {
+    return String(window.JarvisAndroid.getCustomServerUrl() || '').trim();
+  } catch {
+    return '';
   }
 }
 

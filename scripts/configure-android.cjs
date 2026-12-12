@@ -1811,93 +1811,117 @@ public class JarvisKnowledgeEngine {
     }
 
     public static JSONObject queryGeminiStructured(Context ctx, String commandText, String screenContext, String langCode) {
-        HttpURLConnection conn = null;
-        try {
-            URL url = new URL(BACKEND_PROCESS_URL);
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("POST");
-            conn.setConnectTimeout(3500);
-            conn.setReadTimeout(6500);
-            conn.setDoOutput(true);
-            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-            conn.setRequestProperty("Accept", "application/json");
-
-            JSONObject payload = new JSONObject();
-            payload.put("command", commandText);
-            String detectedLang = detectLangFromText(commandText, langCode);
-            boolean isMr = "mr".equals(detectedLang) || (langCode != null && langCode.toLowerCase(Locale.ROOT).startsWith("mr"));
-            boolean isHi = !isMr && ("hi".equals(detectedLang) || (langCode != null && langCode.toLowerCase(Locale.ROOT).startsWith("hi")));
-            payload.put("activeLanguage", isMr ? "Marathi" : isHi ? "Hindi" : "English");
-            payload.put("activeLanguageCode", isMr ? "mr-IN" : (langCode != null && !langCode.trim().isEmpty()) ? langCode : "en-US");
-            payload.put("personalityMode", "friend");
-            if (screenContext != null && !screenContext.trim().isEmpty()) {
-                payload.put("screenContextText", screenContext.trim());
-            }
-            synchronized (BG_CONV_HISTORY) {
-                if (!BG_CONV_HISTORY.isEmpty()) {
-                    payload.put("conversationHistory", new JSONArray(BG_CONV_HISTORY));
+        java.util.List<String> candidateUrls = new java.util.ArrayList<>();
+        if (ctx != null) {
+            try {
+                SharedPreferences prefsUrl = ctx.getSharedPreferences("jarvis_prefs", Context.MODE_PRIVATE);
+                String customUrl = prefsUrl.getString("customServerUrl", "").trim();
+                if (!customUrl.isEmpty()) {
+                    if (!customUrl.startsWith("http://") && !customUrl.startsWith("https://")) {
+                        customUrl = "https://" + customUrl;
+                    }
+                    customUrl = customUrl.replaceAll("/+$", "");
+                    if (!customUrl.endsWith("/api/jarvis/process")) {
+                        customUrl = customUrl + "/api/jarvis/process";
+                    }
+                    candidateUrls.add(customUrl);
                 }
+            } catch (Exception ignored) {
             }
+        }
+        if (!candidateUrls.contains(BACKEND_PROCESS_URL)) {
+            candidateUrls.add(BACKEND_PROCESS_URL);
+        }
 
-            JSONObject devCtx = new JSONObject();
-            devCtx.put("localDate", new java.text.SimpleDateFormat("EEEE, MMMM d, yyyy", Locale.US).format(new java.util.Date()));
-            devCtx.put("localTime", new java.text.SimpleDateFormat("hh:mm a", Locale.US).format(new java.util.Date()));
-            if (ctx != null) {
-                SharedPreferences prefs = ctx.getSharedPreferences("jarvis_prefs", Context.MODE_PRIVATE);
-                String uName = prefs.getString("userName", "").trim();
-                if (!uName.isEmpty()) devCtx.put("userName", uName);
-                String profRaw = prefs.getString("ownerProfileJson", "").trim();
-                if (!profRaw.isEmpty()) {
-                    try {
-                        payload.put("ownerProfile", new JSONObject(profRaw));
-                    } catch (Exception ignored) {
+        for (String targetUrl : candidateUrls) {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(targetUrl);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(4500);
+                conn.setReadTimeout(8500);
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                conn.setRequestProperty("Accept", "application/json");
+
+                JSONObject payload = new JSONObject();
+                payload.put("command", commandText);
+                String detectedLang = detectLangFromText(commandText, langCode);
+                boolean isMr = "mr".equals(detectedLang) || (langCode != null && langCode.toLowerCase(Locale.ROOT).startsWith("mr"));
+                boolean isHi = !isMr && ("hi".equals(detectedLang) || (langCode != null && langCode.toLowerCase(Locale.ROOT).startsWith("hi")));
+                payload.put("activeLanguage", isMr ? "Marathi" : isHi ? "Hindi" : "English");
+                payload.put("activeLanguageCode", isMr ? "mr-IN" : (langCode != null && !langCode.trim().isEmpty()) ? langCode : "en-US");
+                payload.put("personalityMode", "friend");
+                if (screenContext != null && !screenContext.trim().isEmpty()) {
+                    payload.put("screenContextText", screenContext.trim());
+                }
+                synchronized (BG_CONV_HISTORY) {
+                    if (!BG_CONV_HISTORY.isEmpty()) {
+                        payload.put("conversationHistory", new JSONArray(BG_CONV_HISTORY));
                     }
                 }
-            }
-            payload.put("deviceContext", devCtx);
 
-            byte[] outBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(outBytes);
-                os.flush();
-            }
-
-            int status = conn.getResponseCode();
-            if (status >= 200 && status < 300) {
-                InputStream is = conn.getInputStream();
-                BufferedReader reader = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
-                StringBuilder sb = new StringBuilder();
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    sb.append(line);
-                }
-                JSONObject json = new JSONObject(sb.toString());
-                String reply = json.optString("hindiVoiceReply", "").trim();
-                String eng = json.optString("englishActionSummary", "").trim();
-                if (reply.isEmpty()) reply = eng;
-                String replyLow = reply.toLowerCase(Locale.ROOT);
-                if (!reply.isEmpty()
-                    && !replyLow.contains("quota limit")
-                    && !replyLow.contains("offline local mode")
-                    && !replyLow.contains("local mode is active")
-                    && !reply.contains("ऑफलाइन लोकल मोड")
-                    && !reply.contains("फ्री एआई कोटा")) {
-                    synchronized (BG_CONV_HISTORY) {
-                        JSONObject turn = new JSONObject();
-                        turn.put("user", commandText);
-                        turn.put("assistantEnglish", eng.isEmpty() ? reply : eng);
-                        turn.put("assistantHindi", reply);
-                        BG_CONV_HISTORY.add(turn);
-                        while (BG_CONV_HISTORY.size() > 5) {
-                            BG_CONV_HISTORY.remove(0);
+                JSONObject devCtx = new JSONObject();
+                devCtx.put("localDate", new java.text.SimpleDateFormat("EEEE, MMMM d, yyyy", Locale.US).format(new java.util.Date()));
+                devCtx.put("localTime", new java.text.SimpleDateFormat("hh:mm a", Locale.US).format(new java.util.Date()));
+                if (ctx != null) {
+                    SharedPreferences prefs = ctx.getSharedPreferences("jarvis_prefs", Context.MODE_PRIVATE);
+                    String uName = prefs.getString("userName", "").trim();
+                    if (!uName.isEmpty()) devCtx.put("userName", uName);
+                    String profRaw = prefs.getString("ownerProfileJson", "").trim();
+                    if (!profRaw.isEmpty()) {
+                        try {
+                            payload.put("ownerProfile", new JSONObject(profRaw));
+                        } catch (Exception ignored) {
                         }
                     }
-                    return json;
                 }
+                payload.put("deviceContext", devCtx);
+
+                byte[] outBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(outBytes);
+                    os.flush();
+                }
+
+                int status = conn.getResponseCode();
+                if (status >= 200 && status < 300) {
+                    InputStream is = conn.getInputStream();
+                    BufferedReader reader = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
+                    StringBuilder sb = new StringBuilder();
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        sb.append(line);
+                    }
+                    JSONObject json = new JSONObject(sb.toString());
+                    String reply = json.optString("hindiVoiceReply", "").trim();
+                    String eng = json.optString("englishActionSummary", "").trim();
+                    if (reply.isEmpty()) reply = eng;
+                    String replyLow = reply.toLowerCase(Locale.ROOT);
+                    if (!reply.isEmpty()
+                        && !replyLow.contains("quota limit")
+                        && !replyLow.contains("offline local mode")
+                        && !replyLow.contains("local mode is active")
+                        && !reply.contains("ऑफलाइन लोकल मोड")
+                        && !reply.contains("फ्री एआई कोटा")) {
+                        synchronized (BG_CONV_HISTORY) {
+                            JSONObject turn = new JSONObject();
+                            turn.put("user", commandText);
+                            turn.put("assistantEnglish", eng.isEmpty() ? reply : eng);
+                            turn.put("assistantHindi", reply);
+                            BG_CONV_HISTORY.add(turn);
+                            while (BG_CONV_HISTORY.size() > 5) {
+                                BG_CONV_HISTORY.remove(0);
+                            }
+                        }
+                        return json;
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (conn != null) conn.disconnect();
             }
-        } catch (Exception ignored) {
-        } finally {
-            if (conn != null) conn.disconnect();
         }
         return null;
     }
@@ -3119,13 +3143,13 @@ public class JarvisCommandHelper {
     public static boolean runAfterUnlockOrNow(Context ctx, Runnable task, boolean skipVoiceAuthForAutomation, boolean activateTouchShield) {
         if (ctx == null || task == null) return false;
         try {
-            wakeScreenBriefly(ctx, 10000L);
+            wakeScreenBriefly(ctx, 12000L);
             KeyguardManager km = (KeyguardManager) ctx.getSystemService(Context.KEYGUARD_SERVICE);
             if (km != null && km.isKeyguardLocked()) {
                 final String pin = getDeviceLockPin(ctx);
                 boolean a11yReady = JarvisAccessibilityService.isEnabled(ctx);
-                long timeoutMs = skipVoiceAuthForAutomation ? 90000L : 22000L;
-                if (a11yReady && (!km.isKeyguardSecure() || (pin != null && pin.length() >= 4))) {
+                long timeoutMs = skipVoiceAuthForAutomation ? 90000L : 25000L;
+                if (a11yReady) {
                     if (!skipVoiceAuthForAutomation && JarvisVoiceAuth.isOwnerLockActive(ctx)) {
                         JarvisVoiceAuth.verifyOwnerVoiceAsync(ctx, (matched, score, reason) -> {
                             if (matched) {
@@ -3143,12 +3167,6 @@ public class JarvisCommandHelper {
                 }
                 if (skipVoiceAuthForAutomation) {
                     JarvisBackgroundService.setDeferredPostUnlockTask(task);
-                    if (a11yReady) {
-                        JarvisAccessibilityService.armPhoneUnlockAndRun("", task, 90000L);
-                        JarvisAccessibilityService.triggerImmediateUnlock();
-                        return true;
-                    }
-                    // Wait briefly for keyguard unlock rather than firing WhatsApp behind a locked screen
                     new Handler(Looper.getMainLooper()).postDelayed(task, 1200L);
                     return true;
                 }
@@ -3835,14 +3853,25 @@ public class JarvisCommandHelper {
                         JarvisAccessibilityService.armHardSecurityRelockTimeout(28000L);
                     }
                 }
-                if (isOnlineNow && !clean.isEmpty()) {
+                boolean launched = false;
+                if (!clean.isEmpty() && waPkg != null) {
+                    try {
+                        String directUri = "whatsapp://send?phone=" + clean + "&text=" + Uri.encode(safeMsg);
+                        Intent directIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(directUri));
+                        directIntent.setPackage(waPkg);
+                        launched = launchIntentSafely(ctx, directIntent);
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (!launched && isOnlineNow && !clean.isEmpty()) {
                     String url = "https://wa.me/" + clean + "?text=" + Uri.encode(safeMsg);
                     Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
                     if (waPkg != null) {
                         intent.setPackage(waPkg);
                     }
-                    launchIntentSafely(ctx, intent);
-                } else if (waPkg != null) {
+                    launched = launchIntentSafely(ctx, intent);
+                }
+                if (!launched && waPkg != null) {
                     // Offline or name-only path: use local WhatsApp Contact Picker / Chats list so Accessibility picks contact & queues message offline
                     Intent shareIntent = new Intent(Intent.ACTION_SEND);
                     shareIntent.setType("text/plain");
@@ -3852,7 +3881,7 @@ public class JarvisCommandHelper {
                         Intent launchWa = ctx.getPackageManager().getLaunchIntentForPackage(waPkg);
                         launchIntentSafely(ctx, launchWa);
                     }
-                } else if (isOnlineNow) {
+                } else if (!launched && isOnlineNow) {
                     Intent webIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/?text=" + Uri.encode(safeMsg)));
                     launchIntentSafely(ctx, webIntent);
                 }
@@ -3929,24 +3958,34 @@ public class JarvisCommandHelper {
                 if (!q.isEmpty()) {
                     if (hasSpotify) {
                         JarvisAccessibilityService.armSpotifyAutoPlay(q);
+                        boolean openedSpotify = false;
                         try {
                             Intent playIntent = new Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH);
                             playIntent.setPackage("com.spotify.music");
                             playIntent.putExtra(SearchManager.QUERY, q);
                             playIntent.putExtra("android.intent.extra.user_query", q);
                             playIntent.putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*");
-                            if (launchIntentSafely(ctx, playIntent)) {
-                                return;
-                            }
+                            openedSpotify = launchIntentSafely(ctx, playIntent);
                         } catch (Exception ignored) {
                         }
-                        try {
-                            Intent spSearch = new Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:" + Uri.encode(q)));
-                            spSearch.setPackage("com.spotify.music");
-                            if (launchIntentSafely(ctx, spSearch)) {
-                                return;
+                        if (!openedSpotify) {
+                            try {
+                                Intent spSearch = new Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:" + Uri.encode(q)));
+                                spSearch.setPackage("com.spotify.music");
+                                openedSpotify = launchIntentSafely(ctx, spSearch);
+                            } catch (Exception ignored) {
                             }
-                        } catch (Exception ignored) {
+                        }
+                        if (openedSpotify) {
+                            if (am != null) {
+                                new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                                    if (!am.isMusicActive()) sendMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY);
+                                }, 1400L);
+                                new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                                    if (!am.isMusicActive()) sendMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY);
+                                }, 2400L);
+                            }
+                            return;
                         }
                     }
                     String[] fallbackPkgs = new String[]{
@@ -4517,6 +4556,7 @@ public class JarvisBackgroundService extends Service {
     private long lastWakeLaunchMs = 0L;
     private volatile long bgCommandWindowUntil = 0L;
     private volatile long manualWindowUntilMs = 0L;
+    private volatile long manualWindowSetAtMs = 0L;
     private volatile long activeSpeechWindowUntilMs = 0L;
     private volatile long vadGateCooldownUntilMs = 0L;
     private int standbyGateFailCount = 0;
@@ -4538,7 +4578,7 @@ public class JarvisBackgroundService extends Service {
     private volatile boolean wasLockedBeforeBusyCall = false;
     private volatile boolean pendingCallWasAnsweredOffhook = false;
     private volatile boolean activeCallWaDispatched = false;
-    private volatile boolean waRetryScheduledForCall = false;
+    private volatile int waRetryCount = 0;
     private volatile long waSentForCallAtMs = 0L;
     private volatile String waSentForCallKey = "";
     private volatile String notifCallerTitle = "";
@@ -4551,8 +4591,9 @@ public class JarvisBackgroundService extends Service {
     private volatile boolean mediaPlaybackActive = false;
     private volatile long vadTriggeredAtMs = 0L;
     private volatile boolean vadWakeMatchedInWindow = false;
-    private volatile boolean vadHotRetryUsed = false;
+    private volatile int vadHotRetryCount = 0;
     private volatile long postFalseMediaCooldownUntilMs = 0L;
+    private volatile long lastWakePromptEndMs = 0L;
     private boolean lastForegroundWithMicType = false;
     private AudioFocusRequest bgFocusRequest = null;
     private AudioFocusRequest bgCallFocusRequest = null;
@@ -4924,14 +4965,14 @@ public class JarvisBackgroundService extends Service {
                 }
             }
             if (num.isEmpty() && name.isEmpty()) {
-                // Samsung / Android 14+ sometimes writes the CallLog row 500-900ms after IDLE broadcast
-                if (!waRetryScheduledForCall && mainHandler != null) {
-                    waRetryScheduledForCall = true;
+                // Samsung / Android 14+ sometimes writes the CallLog row 500-1800ms after IDLE broadcast
+                if (waRetryCount < 3 && mainHandler != null) {
+                    waRetryCount++;
                     mainHandler.postDelayed(() -> {
                         if (!activeCallWaDispatched && wasBusyCallInProgress) {
                             maybeDispatchBusyCallWhatsApp();
                         }
-                    }, 900L);
+                    }, 750L * waRetryCount);
                 }
                 return;
             }
@@ -5000,8 +5041,8 @@ public class JarvisBackgroundService extends Service {
                         wasLockedBeforeBusyCall = false;
                         JarvisAccessibilityService.lockPhoneScreenNow();
                     }
-                }, 400L);
-            }, 240L);
+                }, 480L);
+            }, 950L);
         } else {
             JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, false);
             mainHandler.postDelayed(() -> {
@@ -5011,7 +5052,7 @@ public class JarvisBackgroundService extends Service {
                     wasLockedBeforeBusyCall = false;
                     JarvisAccessibilityService.lockPhoneScreenNow();
                 }
-            }, 340L);
+            }, 420L);
         }
     }
 
@@ -5042,22 +5083,20 @@ public class JarvisBackgroundService extends Service {
             }
         };
         mainHandler.postDelayed(busyCallHardHangupRunnable, 15000L);
+        long[] speakerPulses = new long[]{ 180L, 520L, 1050L, 1850L, 2850L, 3850L };
+        for (long pulseMs : speakerPulses) {
+            mainHandler.postDelayed(() -> {
+                if (isPhoneCallActive && isCallAnnouncementSpeaking) {
+                    JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, true);
+                }
+            }, pulseMs);
+        }
         mainHandler.postDelayed(() -> {
             if (isPhoneCallActive && isCallAnnouncementSpeaking) {
                 JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, true);
+                speakInBackground(activeCallBusyScript, 0.90f, false);
             }
-        }, 200L);
-        mainHandler.postDelayed(() -> {
-            if (isPhoneCallActive && isCallAnnouncementSpeaking) {
-                JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, true);
-                speakInBackground(activeCallBusyScript, 0.98f, false);
-            }
-        }, 380L);
-        mainHandler.postDelayed(() -> {
-            if (isPhoneCallActive && isCallAnnouncementSpeaking) {
-                JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, true);
-            }
-        }, 850L);
+        }, 480L);
     }
 
     private void registerPhoneStateReceiver() {
@@ -5095,7 +5134,7 @@ public class JarvisBackgroundService extends Service {
                         JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, false);
                         if (hadBusy && !activeCallWaDispatched) {
                             if (JarvisCommandHelper.isAutoWhatsAppAfterBusyCall(JarvisBackgroundService.this)) {
-                                mainHandler.postDelayed(() -> maybeDispatchBusyCallWhatsApp(), 320L);
+                                mainHandler.postDelayed(() -> maybeDispatchBusyCallWhatsApp(), 360L);
                             } else if (wasLockedBeforeBusyCall) {
                                 wasLockedBeforeBusyCall = false;
                                 mainHandler.postDelayed(JarvisAccessibilityService::lockPhoneScreenNow, 380L);
@@ -5160,7 +5199,7 @@ public class JarvisBackgroundService extends Service {
                                 }
                                 callAnnouncementFinishedForCall = false;
                                 activeCallWaDispatched = false;
-                                waRetryScheduledForCall = false;
+                                waRetryCount = 0;
                                 if (lastIncomingNumber.isEmpty() && (now - notifCallerAtMs) < 12000L) {
                                     String mergedNotif = (notifCallerTitle + " " + notifCallerText).replaceAll("[^0-9+]", "");
                                     if (mergedNotif.replaceAll("[^0-9]", "").length() >= 7) {
@@ -5445,13 +5484,8 @@ public class JarvisBackgroundService extends Service {
             } catch (Exception ignored) {
             }
         }
+        // Pass notifyJs=false so it emits jarvis-native-tts end WITHOUT firing jarvis-barge-stop and closing the active command window
         MainActivity.stopSpeakingFromService(false);
-        if (isActivityVisible) {
-            Intent bargeIntent = new Intent(BROADCAST_SPEECH_EVENT);
-            bargeIntent.setPackage(getPackageName());
-            bargeIntent.putExtra("type", "barge_stop");
-            sendBroadcast(bargeIntent);
-        }
     }
 
     private void stopAllSpeechAndActions(boolean restartMic, boolean notifyUi) {
@@ -5560,16 +5594,22 @@ public class JarvisBackgroundService extends Service {
                             serviceAwareOfTts = false;
                             releaseTempWakeLock();
                             boolean isWakeDone = "jarvis-wake-prompt".equals(utteranceId);
+                            if (isWakeDone) {
+                                lastWakePromptEndMs = lastTtsEndMs;
+                            }
                             boolean openFollowUp = !isWakeDone && reopenFollowUpAfterTts && !isActivityVisible && alwaysOnWakeWord && listeningDesired;
                             reopenFollowUpAfterTts = false;
                             if (isWakeDone) {
+                                abandonBgAudioFocus();
                                 isFollowUpWindow = false;
-                                bgCommandWindowUntil = lastTtsEndMs + 10000L;
-                                activeSpeechWindowUntilMs = lastTtsEndMs + 10000L;
+                                bgCommandWindowUntil = lastTtsEndMs + 15000L;
+                                activeSpeechWindowUntilMs = lastTtsEndMs + 15000L;
+                                speechRecognizerFailFallbackUntilMs = 0L;
+                                bgSpeechFailStreak = 0;
                             } else if (openFollowUp) {
                                 isFollowUpWindow = true;
-                                bgCommandWindowUntil = lastTtsEndMs + 5000L;
-                                activeSpeechWindowUntilMs = lastTtsEndMs + 5000L;
+                                bgCommandWindowUntil = lastTtsEndMs + 6500L;
+                                activeSpeechWindowUntilMs = lastTtsEndMs + 6500L;
                             } else {
                                 abandonBgAudioFocus();
                                 isFollowUpWindow = false;
@@ -5579,7 +5619,7 @@ public class JarvisBackgroundService extends Service {
                             }
                             boolean isHi = recognitionLang != null && recognitionLang.toLowerCase(Locale.ROOT).startsWith("hi");
                             if (isWakeDone) {
-                                String orbDoneLabel = isHi ? "सुन रहा हूँ..." : "Hi, how can I help...";
+                                String orbDoneLabel = isHi ? "सुन रहा हूँ..." : "Listening...";
                                 showOrbIfChanged(orbDoneLabel, true);
                             } else if (openFollowUp) {
                                 showOrbIfChanged(isHi ? "कोई और सवाल? (5s)..." : "Listening (5s)...", true);
@@ -5588,7 +5628,12 @@ public class JarvisBackgroundService extends Service {
                                 lastShownOrbPulse = false;
                                 JarvisFloatingOrb.scheduleAutoHide(900L);
                             }
-                            mainHandler.post(() -> syncListeningPipeline());
+                            mainHandler.post(() -> {
+                                syncListeningPipeline();
+                                if (isWakeDone && shouldListenNow() && !recognizerActive && !recognizerStarting) {
+                                    startRecognizerIfNeeded();
+                                }
+                            });
                         }
 
                         @Override
@@ -5640,7 +5685,7 @@ public class JarvisBackgroundService extends Service {
                     if (bgCallFocusRequest == null) {
                         bgCallFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                             .setAudioAttributes(new AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_ALARM)
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
                                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                                 .build())
                             .setOnAudioFocusChangeListener(bgFocusListener)
@@ -5648,7 +5693,7 @@ public class JarvisBackgroundService extends Service {
                     }
                     am.requestAudioFocus(bgCallFocusRequest);
                 } else {
-                    am.requestAudioFocus(bgFocusListener, AudioManager.STREAM_ALARM, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT);
+                    am.requestAudioFocus(bgFocusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT);
                 }
                 return;
             }
@@ -5755,7 +5800,7 @@ public class JarvisBackgroundService extends Service {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         try {
                             bgTts.setAudioAttributes(new AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_ALARM)
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
                                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                                 .build());
                         } catch (Throwable ignored) {
@@ -5785,7 +5830,7 @@ public class JarvisBackgroundService extends Service {
                 selectBestVoiceForLocale(bgTts, targetLoc);
                 boolean isHiLoc = targetLoc != null && "hi".equalsIgnoreCase(targetLoc.getLanguage());
                 bgTts.setPitch(isHiLoc ? 1.00f : 1.02f);
-                bgTts.setSpeechRate(Math.max(0.88f, Math.min(1.45f, rate)));
+                bgTts.setSpeechRate(Math.max(0.86f, Math.min(1.45f, rate)));
                 isTtsSpeaking = true;
                 isWakePromptSpeaking = isWakePrompt;
                 final boolean allowBargeIn = !isWakePrompt && !isCallAnnouncementSpeaking && cleanText.length() >= 10;
@@ -5796,10 +5841,7 @@ public class JarvisBackgroundService extends Service {
                     pauseRecognizerForTts();
                 }
                 Bundle params = new Bundle();
-                params.putInt(
-                    TextToSpeech.Engine.KEY_PARAM_STREAM,
-                    isCallAnnouncementSpeaking ? AudioManager.STREAM_ALARM : AudioManager.STREAM_MUSIC
-                );
+                params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC);
                 params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f);
                 String uttId = isWakePrompt ? "jarvis-wake-prompt" : ("jarvis-bg-" + System.currentTimeMillis());
                 int speakRes = bgTts.speak(cleanText, TextToSpeech.QUEUE_FLUSH, params, uttId);
@@ -6370,11 +6412,11 @@ public class JarvisBackgroundService extends Service {
                 double prevClarity = 0.0;
                 for (int i = 0; i < read; i++) {
                     double x = frame[i] / 32768.0;
-                    // Extended far-field (3-4m+) 90Hz High-Pass + Pre-Emphasis + 2.55x Soft-Voice Boost + Tanh Limiter
-                    double hp = 0.965 * (prevHp + x - prevIn);
+                    // Extended far-field (3-4m+) 70Hz DC-blocker + 3.8x Soft-Voice Boost preserving vowels + Tanh Limiter
+                    double hp = 0.975 * (prevHp + x - prevIn);
                     prevIn = x;
                     prevHp = hp;
-                    double rawBoost = (hp - 0.92 * prevPre) * 2.55;
+                    double rawBoost = hp * 3.8;
                     double v = Math.abs(rawBoost) > 0.72 ? 0.95 * Math.tanh(rawBoost / 0.95) : rawBoost;
                     prevPre = hp;
                     double absV = v < 0 ? -v : v;
@@ -6411,17 +6453,17 @@ public class JarvisBackgroundService extends Service {
                     speechStreak = 0;
                     noiseFloor = noiseFloor * 0.94 + rms * 0.06;
                 } else {
-                    // Sensitive 3-4m+ far-field vocal trigger with rapid 40ms confirmation
-                    double triggerThresh = Math.max(0.00016, Math.min(0.0042, noiseFloor * 1.18));
-                    boolean validSpeechZcr = zcr >= 0.004 && zcr <= 0.62;
-                    if (validSpeechZcr && (rms > triggerThresh * 1.16 || peakAbs > triggerThresh * 1.75)) {
+                    // Sensitive 3-4m+ far-field vocal trigger with ambient-ceiling protection
+                    double triggerThresh = Math.max(0.00009, Math.min(0.0024, noiseFloor * 1.12));
+                    boolean validSpeechZcr = zcr >= 0.003 && zcr <= 0.65;
+                    if (validSpeechZcr && (rms > triggerThresh * 1.40 || peakAbs > triggerThresh * 2.0)) {
                         speechStreak += 2;
-                        if (speechStreak >= 2) {
+                        if (speechStreak >= 1) {
                             JarvisVoiceAuth.feedRollingStandbyAudio(ringBuf, ringWritePos, ringTotalCollected);
                             voiceTriggered = true;
                             break;
                         }
-                    } else if (validSpeechZcr && rms > triggerThresh) {
+                    } else if (validSpeechZcr && (rms > triggerThresh * 1.10 || peakAbs > triggerThresh * 1.60)) {
                         speechStreak++;
                         if (speechStreak >= 2) {
                             JarvisVoiceAuth.feedRollingStandbyAudio(ringBuf, ringWritePos, ringTotalCollected);
@@ -6430,14 +6472,14 @@ public class JarvisBackgroundService extends Service {
                         }
                     } else {
                         if (speechStreak > 0) speechStreak--;
-                        if (rms > 0.000025 && rms < triggerThresh) {
+                        if (rms > 0.00002 && rms < triggerThresh) {
                             if (rms < noiseFloor) {
                                 noiseFloor = noiseFloor * 0.88 + rms * 0.12;
                             } else {
                                 noiseFloor = noiseFloor * 0.985 + rms * 0.015;
                             }
-                            if (noiseFloor < 0.00010) noiseFloor = 0.00010;
-                            if (noiseFloor > 0.0040) noiseFloor = 0.0040;
+                            if (noiseFloor < 0.00007) noiseFloor = 0.00007;
+                            if (noiseFloor > 0.0022) noiseFloor = 0.0022;
                         }
                     }
                 }
@@ -6477,9 +6519,9 @@ public class JarvisBackgroundService extends Service {
                 long tNow = System.currentTimeMillis();
                 vadTriggeredAtMs = tNow;
                 vadWakeMatchedInWindow = false;
-                vadHotRetryUsed = false;
+                vadHotRetryCount = 0;
                 speechRecognizerFailFallbackUntilMs = 0L;
-                activeSpeechWindowUntilMs = tNow + 12000L;
+                activeSpeechWindowUntilMs = tNow + 14000L;
                 mainHandler.post(this::startRecognizerIfNeeded);
             }
         }
@@ -6581,14 +6623,17 @@ public class JarvisBackgroundService extends Service {
             promoteForegroundNotification();
             return START_STICKY;
         } else if (ACTION_OPEN_COMMAND_WINDOW.equals(action)) {
-            long dur = intent != null ? intent.getLongExtra("durationMs", 10000L) : 10000L;
-            long exp = System.currentTimeMillis() + Math.max(2000L, Math.min(20000L, dur));
+            long dur = intent != null ? intent.getLongExtra("durationMs", 15000L) : 15000L;
+            long nowCmd = System.currentTimeMillis();
+            long exp = nowCmd + Math.max(3000L, Math.min(25000L, dur));
             vadMicBlockedBySystem = false;
             standbyGateFailCount = 0;
             vadGateCooldownUntilMs = 0L;
             isFollowUpWindow = false;
+            manualWindowSetAtMs = nowCmd;
             manualWindowUntilMs = exp;
             activeSpeechWindowUntilMs = exp;
+            silenceRecognizerBeep(false);
         } else if (ACTION_CLOSE_COMMAND_WINDOW.equals(action)) {
             manualWindowUntilMs = 0L;
             activeSpeechWindowUntilMs = 0L;
@@ -6999,9 +7044,9 @@ public class JarvisBackgroundService extends Service {
         recognizerIntent.putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false);
         recognizerIntent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
         recognizerIntent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
-        recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1350L);
-        recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 950L);
-        recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L);
+        recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1950L);
+        recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1300L);
+        recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 2100L);
         if (preferOfflineSpeech || !JarvisCommandHelper.isNetworkAvailable(this)) {
             recognizerIntent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
         } else {
@@ -7077,17 +7122,19 @@ public class JarvisBackgroundService extends Service {
 
                 if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                     bgSpeechFailStreak++;
-                    if (!isActivityVisible && alwaysOnWakeWord && listeningDesired) {
+                    if (alwaysOnWakeWord && listeningDesired && (!isActivityVisible || (hasMicPermission() && bgSpeechFailStreak <= 2))) {
                         if (bgSpeechFailStreak == 1) {
                             useSystemDefaultRecognizer = !useSystemDefaultRecognizer;
                             resetRecognizerInstance();
                             scheduleRecognizerRestart(180L);
                             return;
                         }
-                        speechRecognizerFailFallbackUntilMs = System.currentTimeMillis() + 6000L;
-                        silenceRecognizerBeep(false);
-                        mainHandler.postDelayed(() -> syncListeningPipeline(), 120L);
-                        return;
+                        if (!isActivityVisible) {
+                            speechRecognizerFailFallbackUntilMs = System.currentTimeMillis() + 6000L;
+                            silenceRecognizerBeep(false);
+                            mainHandler.postDelayed(() -> syncListeningPipeline(), 120L);
+                            return;
+                        }
                     }
                     silenceRecognizerBeep(false);
                     broadcastState(false);
@@ -7104,6 +7151,8 @@ public class JarvisBackgroundService extends Service {
                     if (isNetworkSpeechErr) {
                         preferOfflineSpeech = true;
                     }
+                    long now = System.currentTimeMillis();
+                    boolean inActiveCmdWindow = isActivityVisible || (now < manualWindowUntilMs) || (now < bgCommandWindowUntil);
                     boolean needsReset =
                         isNetworkSpeechErr ||
                         error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
@@ -7112,11 +7161,11 @@ public class JarvisBackgroundService extends Service {
                         error == 12 ||
                         error == 11;
                     if (needsReset) {
-                        if (!isNetworkSpeechErr) {
+                        if (!isNetworkSpeechErr && !inActiveCmdWindow) {
                             useSystemDefaultRecognizer = !useSystemDefaultRecognizer;
                         }
                         resetRecognizerInstance();
-                        if (!isActivityVisible && !isNetworkSpeechErr) {
+                        if (!isActivityVisible && !isNetworkSpeechErr && !inActiveCmdWindow) {
                             bgSpeechFailStreak++;
                             if (bgSpeechFailStreak >= 3) {
                                 speechRecognizerFailFallbackUntilMs = System.currentTimeMillis() + 6000L;
@@ -7124,35 +7173,37 @@ public class JarvisBackgroundService extends Service {
                                 mainHandler.postDelayed(() -> syncListeningPipeline(), 180L);
                                 return;
                             }
+                        } else {
+                            bgSpeechFailStreak = 0;
                         }
                     } else {
                         bgSpeechFailStreak = 0;
                     }
-                    long now = System.currentTimeMillis();
                     boolean mediaPlaying = hasExternalMediaPlaybackActive((AudioManager) getSystemService(AUDIO_SERVICE));
                     boolean allowOneHotRetry = isTimeoutOrNoMatch
                         && !mediaPlaying
                         && !vadWakeMatchedInWindow
-                        && !vadHotRetryUsed
-                        && (now - vadTriggeredAtMs) < 6500L;
-                    boolean keepHot = isActivityVisible
-                        || (now < manualWindowUntilMs)
-                        || (now < bgCommandWindowUntil)
+                        && vadHotRetryCount < 2
+                        && (now - vadTriggeredAtMs) < 8500L;
+                    boolean keepHot = inActiveCmdWindow
                         || (isTtsSpeaking && allowBargeInStopDuringTts)
                         || allowOneHotRetry;
                     if (keepHot) {
                         if (allowOneHotRetry) {
-                            vadHotRetryUsed = true;
+                            vadHotRetryCount++;
                         }
-                        if (!isTtsSpeaking && !mediaPlaying) {
+                        if (!isTtsSpeaking && !mediaPlaying && !isActivityVisible && (now - manualWindowSetAtMs) > 2000L) {
                             silenceBeepTemporarily(360L);
                         } else {
                             silenceRecognizerBeep(false);
                         }
-                        if (isTimeoutOrNoMatch) {
+                        if (isTtsSpeaking && !allowBargeInStopDuringTts) {
+                            // Let TTS UtteranceProgressListener.onDone start the command recognizer cleanly after prompt ends
+                            return;
+                        }
+                        if (isTimeoutOrNoMatch || inActiveCmdWindow) {
                             consecutiveErrors = 0;
-                            boolean inActiveCmd = isActivityVisible || (now < bgCommandWindowUntil) || (now < manualWindowUntilMs);
-                            long restartDelay = isTtsSpeaking ? 450L : (inActiveCmd ? 120L : 420L);
+                            long restartDelay = isTtsSpeaking ? 450L : (inActiveCmdWindow ? 120L : 420L);
                             scheduleRecognizerRestart(restartDelay);
                         } else {
                             consecutiveErrors = Math.min(consecutiveErrors + 1, 5);
@@ -7204,13 +7255,18 @@ public class JarvisBackgroundService extends Service {
                         || (now < bgCommandWindowUntil)
                         || (isTtsSpeaking && allowBargeInStopDuringTts);
                     if (keepHot) {
-                        if (!isTtsSpeaking && !mediaPlaying) {
+                        if (isTtsSpeaking && !allowBargeInStopDuringTts) {
+                            silenceRecognizerBeep(false);
+                            // Wait for UtteranceProgressListener.onDone("jarvis-wake-prompt") to launch the command listener
+                            return;
+                        }
+                        if (!isTtsSpeaking && !mediaPlaying && !isActivityVisible && (now - manualWindowSetAtMs) > 2000L) {
                             silenceBeepTemporarily(360L);
                         } else {
                             silenceRecognizerBeep(false);
                         }
                         boolean inActiveCmd = isActivityVisible || (now < bgCommandWindowUntil) || (now < manualWindowUntilMs);
-                        scheduleRecognizerRestart(isTtsSpeaking ? 420L : (inActiveCmd ? 120L : 420L));
+                        scheduleRecognizerRestart(isTtsSpeaking ? 420L : (inActiveCmd ? 140L : 420L));
                     } else {
                         silenceRecognizerBeep(false);
                         if (mediaPlaying && !vadWakeMatchedInWindow) {
@@ -7320,11 +7376,67 @@ public class JarvisBackgroundService extends Service {
         return false;
     }
 
+    private static String normalizeForEcho(String s) {
+        if (s == null) return "";
+        return s.toLowerCase(Locale.ROOT)
+            .replaceAll("[.,!?।\\'~:;()\\"-]+", " ")
+            .replaceAll("\\\\s+", " ")
+            .trim();
+    }
+
+    private boolean isSelfEchoOrAckNoise(String candidate) {
+        String normCand = normalizeForEcho(candidate);
+        if (normCand.length() < 2) return true;
+        if (normCand.matches("^(?:yes\\\\s*sir|ji\\\\s*sir|ok\\\\s*sir|haan\\\\s*sir|sir|जी\\\\s*सर|हाँ\\\\s*सर)(?:\\\\s+(?:yes\\\\s*sir|ji\\\\s*sir|ok\\\\s*sir|haan\\\\s*sir|sir|जी\\\\s*सर|हाँ\\\\s*सर))*$")) {
+            return true;
+        }
+        String normSpoken = normalizeForEcho(lastSpokenTextLower);
+        if (normSpoken.isEmpty()) return false;
+        if (normSpoken.contains(normCand)) return true;
+
+        String[] words = normCand.split(" ");
+        int valid = 0;
+        int matched = 0;
+        for (String w : words) {
+            if (w.length() < 2) continue;
+            valid++;
+            if (normSpoken.matches(".*\\\\b" + Pattern.quote(w) + "\\\\b.*")) {
+                matched++;
+            }
+        }
+        long now = System.currentTimeMillis();
+        return valid > 0 && ((double) matched / valid) >= 0.6 && (isTtsSpeaking || (now - lastTtsEndMs) < 2800L);
+    }
+
+    private String stripEchoedWakeAckPrefix(String text) {
+        if (text == null) return "";
+        String clean = text.trim();
+        long now = System.currentTimeMillis();
+        boolean recentWakeAck = isWakePromptSpeaking || (lastWakePromptEndMs > 0L && (now - lastWakePromptEndMs) < 2600L);
+        if (!recentWakeAck) return clean;
+        return clean.replaceFirst("(?i)^(?:(?:yes[\\\\s,]*sir|ji[\\\\s,]*sir|ok[\\\\s,]*sir|हाँ[\\\\s,]*सर|जी[\\\\s,]*सर)[\\\\s,!.?-]*)+", "").trim();
+    }
+
+    private boolean isOverheardChatterFragment(String text) {
+        String norm = normalizeForEcho(text);
+        if (norm.isEmpty()) return true;
+        String[] words = norm.split(" ");
+        if (words.length <= 4 && !text.trim().endsWith("?") && !text.trim().endsWith("？")) {
+            if (norm.matches("^(?:is|are|was|were|am|it|this|that|there|here)\\\\s+(?:the|a|an|my|this|that)\\\\s+[a-z]{2,14}(?:\\\\s+[a-z]{2,12})?$")) {
+                return true;
+            }
+        }
+        if (words.length <= 3 && words[0].matches("^(?:and|or|but|so|to|for|of|in|on|at|with|from|the|a|an|aur|ki|ka|ke|ko|me|mein|se|hai|hain)$")) {
+            return true;
+        }
+        return false;
+    }
+
     private long computeBgInterimDebounceMs(String cleanCmd) {
-        if (cleanCmd == null || cleanCmd.trim().isEmpty()) return 460L;
+        if (cleanCmd == null || cleanCmd.trim().isEmpty()) return 950L;
         String lower = cleanCmd.toLowerCase(Locale.ROOT).trim();
         if (isBargeInStopPhrase(cleanCmd)) return 180L;
-        if (isIncompleteTrailingPhrase(cleanCmd)) return 780L;
+        if (isIncompleteTrailingPhrase(cleanCmd)) return 1400L;
         String[] words = lower.split("\\\\s+");
         boolean isLongOrMultiClause = words.length >= 4
             || lower.contains("search")
@@ -7351,18 +7463,21 @@ public class JarvisBackgroundService extends Service {
             || cleanCmd.contains("भेजो")
             || cleanCmd.contains("ट्रांसलेट")
             || cleanCmd.contains("डाउनलोड");
-        return isLongOrMultiClause ? 780L : 460L;
+        return isLongOrMultiClause ? 1450L : 950L;
     }
 
     private boolean isIntentionalFollowUpCommand(String cleanCmd) {
         if (cleanCmd == null) return false;
         String trimmed = cleanCmd.trim();
         if (trimmed.length() < 2) return false;
-        String lower = trimmed.toLowerCase(Locale.ROOT).replaceAll("[.,!?।]+", " ").replaceAll("\\\\s+", " ").trim();
+        String lower = normalizeForEcho(trimmed);
         if (lower.length() < 2) return false;
         if (isBargeInStopPhrase(trimmed)) return true;
         if (lower.matches("^(?:haan|ha|han|ok|okay|theek\\\\s+hai|thik\\\\s+hai|acha|accha|achha|hmm+|hm+|oh+|bhai|bro|yaar|arre|arey|haan\\\\s+bhai|ha\\\\s+bhai|haan\\\\s+yaar|theek\\\\s+hai\\\\s+bhai|kya\\\\s+hua|kuch\\\\s+nahi|nothing|never\\\\s+mind|no\\\\s+thanks|chhod|jane\\\\s+do|ruk|ruko\\\\s+ek\\\\s+second|ek\\\\s+minute|wait)$")
             || trimmed.matches("^(?:हाँ|हां|अच्छा|ठीक\\\\s+है|हूँ|भाई|यार|रुक|कुछ\\\\s+नहीं)$")) {
+            return false;
+        }
+        if (isOverheardChatterFragment(trimmed)) {
             return false;
         }
         return !isIncompleteTrailingPhrase(trimmed) || lower.split(" ").length >= 2;
@@ -7371,18 +7486,25 @@ public class JarvisBackgroundService extends Service {
     private void handleRecognizedPhrase(String text, boolean isFinal) {
         if (text == null || text.trim().isEmpty()) return;
 
+        String effectiveText = stripEchoedWakeAckPrefix(text);
+        if (effectiveText.isEmpty()) {
+            return;
+        }
+
         if (isTtsSpeaking) {
-            if (isBargeInStopPhrase(text)) {
+            if (isBargeInStopPhrase(effectiveText)) {
                 stopAllSpeechAndActions(true, true);
                 return;
             }
-            String normCheck = text.toLowerCase(Locale.ROOT).trim();
-            boolean isSelfEcho = !lastSpokenTextLower.isEmpty() && normCheck.length() >= 4 && lastSpokenTextLower.contains(normCheck);
-            if (isWakePromptSpeaking && normCheck.length() >= 2 && !isSelfEcho) {
+            boolean isSelfEcho = isSelfEchoOrAckNoise(effectiveText);
+            if (isSelfEcho) {
+                return;
+            }
+            if (isWakePromptSpeaking && (containsWakeWord(effectiveText) || (isFinal && normalizeForEcho(effectiveText).split(" ").length >= 2))) {
                 stopTtsOnlyForNewCommand();
-            } else if (containsWakeWord(text) && !isSelfEcho) {
+            } else if (containsWakeWord(effectiveText)) {
                 stopTtsOnlyForNewCommand();
-            } else if (allowBargeInStopDuringTts && isFinal && isIntentionalFollowUpCommand(text) && !isSelfEcho) {
+            } else if (allowBargeInStopDuringTts && isFinal && isIntentionalFollowUpCommand(effectiveText)) {
                 stopTtsOnlyForNewCommand();
             } else {
                 return;
@@ -7390,12 +7512,9 @@ public class JarvisBackgroundService extends Service {
         }
 
         long now = System.currentTimeMillis();
-        boolean hasWake = containsWakeWord(text);
-        String normEcho = text.toLowerCase(Locale.ROOT).trim();
-        if (!hasWake && !lastSpokenTextLower.isEmpty() && (now - lastTtsEndMs) < 1800L) {
-            if (normEcho.length() >= 4 && lastSpokenTextLower.contains(normEcho)) {
-                return;
-            }
+        boolean hasWake = containsWakeWord(effectiveText);
+        if (!hasWake && (now - lastTtsEndMs) < 2800L && isSelfEchoOrAckNoise(effectiveText)) {
+            return;
         }
 
         if (isActivityVisible) {
@@ -7403,7 +7522,7 @@ public class JarvisBackgroundService extends Service {
             b.setPackage(getPackageName());
             b.putExtra("type", "result");
             b.putExtra("isFinal", isFinal);
-            b.putExtra("transcript", text);
+            b.putExtra("transcript", effectiveText);
             sendBroadcast(b);
             return;
         }
@@ -7417,7 +7536,14 @@ public class JarvisBackgroundService extends Service {
             vadWakeMatchedInWindow = true;
         }
 
-        String cleanCmd = stripWakeWordsLoop(text);
+        String cleanCmd = stripWakeWordsLoop(effectiveText);
+
+        if (!hasWake && isOverheardChatterFragment(cleanCmd)) {
+            if (isFinal) {
+                lastPartialTranscript = "";
+            }
+            return;
+        }
 
         if (!hasWake && followUpActive && !isIntentionalFollowUpCommand(cleanCmd)) {
             if (isFinal) {
@@ -7427,7 +7553,7 @@ public class JarvisBackgroundService extends Service {
         }
 
         if (cleanCmd.isEmpty() && hasWake) {
-            if (isBargeInStopPhrase(text)) {
+            if (isBargeInStopPhrase(effectiveText)) {
                 stopAllSpeechAndActions(true, true);
                 return;
             }
@@ -7438,7 +7564,7 @@ public class JarvisBackgroundService extends Service {
             isFollowUpWindow = false;
             boolean isHindiPref = recognitionLang != null && recognitionLang.toLowerCase(Locale.ROOT).startsWith("hi");
             String promptText = isHindiPref ? "जी सर!" : "Yes, sir!";
-            float promptRate = 1.15f;
+            float promptRate = 1.24f;
 
             // Opportunistically prime owner match from standby clarity buffer
             boolean ownerShieldActive = JarvisVoiceAuth.isOwnerCommandShieldActive(this);
@@ -8612,11 +8738,11 @@ public class JarvisBackgroundService extends Service {
             return true;
         }
         // When AudioRecord VAD consumed "Hey", allow clipped short ASR mishears like "arvis" / "service" / "सर्विस" inside the fresh VAD wake window
-        if (isDefaultJarvisWakeConfigured() && (System.currentTimeMillis() - vadTriggeredAtMs) < 4200L) {
+        if (isDefaultJarvisWakeConfigured() && (System.currentTimeMillis() - vadTriggeredAtMs) < 5500L) {
             String[] words = lower.replaceAll("[.,!?।]+", " ").trim().split("\\\\s+");
             if (words.length >= 1 && words.length <= 3) {
-                if (lower.matches(".*\\\\b(?:arvis|darvis|tarvis|service|sarvis|chavis|jarvish|jarvis)\\\\b.*")
-                        || transcript.contains("सर्विस") || transcript.contains("अर्विस")) {
+                if (lower.matches(".*\\\\b(?:arvis|darvis|tarvis|harvis|jarvish|jarves|service|sarvis|chavis|jarvis)\\\\b.*")
+                        || transcript.contains("जार्विस") || transcript.contains("सर्विस") || transcript.contains("अर्विस")) {
                     return true;
                 }
             }
@@ -8665,14 +8791,17 @@ public class JarvisBackgroundService extends Service {
                 } else {
                     recognizerIntent.removeExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE);
                 }
-                boolean inActiveCmd = isActivityVisible || System.currentTimeMillis() < bgCommandWindowUntil;
-                recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, inActiveCmd ? 1150L : 900L);
-                recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, inActiveCmd ? 800L : 650L);
-                recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, inActiveCmd ? 1600L : 1400L);
-                long sinceTts = System.currentTimeMillis() - lastTtsEndMs;
-                if (!isTtsSpeaking && !isWakePromptSpeaking && sinceTts >= 550L
+                long nowRec = System.currentTimeMillis();
+                boolean inActiveCmd = isActivityVisible || nowRec < bgCommandWindowUntil || nowRec < manualWindowUntilMs;
+                recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, inActiveCmd ? 2500L : 1650L);
+                recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, inActiveCmd ? 1650L : 1100L);
+                recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, inActiveCmd ? 2800L : 1800L);
+                long sinceTts = nowRec - lastTtsEndMs;
+                if (!isTtsSpeaking && !isWakePromptSpeaking && !isActivityVisible && (nowRec - manualWindowSetAtMs) > 2000L && sinceTts >= 550L
                         && !hasExternalMediaPlaybackActive((AudioManager) getSystemService(AUDIO_SERVICE))) {
                     silenceBeepTemporarily(650L);
+                } else {
+                    silenceRecognizerBeep(false);
                 }
                 speechRecognizer.startListening(recognizerIntent);
             }
@@ -8891,6 +9020,15 @@ public class JarvisFloatingOrb {
     private static WindowManager livePillWm = null;
     private static LinearLayout livePillView = null;
     private static WindowManager.LayoutParams livePillLp = null;
+    private static volatile boolean programmaticTapActive = false;
+
+    public static void setProgrammaticTapActive(boolean active) {
+        programmaticTapActive = active;
+    }
+
+    public static boolean isProgrammaticTapActive() {
+        return programmaticTapActive;
+    }
 
     private static int dp(Context ctx, int val) {
         return Math.round(TypedValue.applyDimension(
@@ -9239,7 +9377,13 @@ public class JarvisFloatingOrb {
 
         @Override
         public boolean onTouchEvent(MotionEvent event) {
-            // Absorb ALL physical human screen touches while automated busy-call WhatsApp dispatch executes
+            if (event != null && event.getActionMasked() == MotionEvent.ACTION_DOWN && !programmaticTapActive) {
+                try {
+                    Toast.makeText(getContext().getApplicationContext(), "Screen touched — Aborting & Locking Phone", Toast.LENGTH_SHORT).show();
+                } catch (Exception ignored) {
+                }
+                JarvisAccessibilityService.forceAbortAndRelockPhone();
+            }
             return true;
         }
 
@@ -10340,7 +10484,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 if ("com.whatsapp".equals(pkgLower) || "com.whatsapp.w4b".equals(pkgLower)) {
                     hasSeenWhatsAppDuringSecureDispatch = true;
                 }
-                boolean withinInitialGrace = (now - secureDispatchArmedAtMs) < 2600L;
+                boolean withinInitialGrace = (now - secureDispatchArmedAtMs) < 4500L;
                 boolean withinLaunchTransitionWindow = !hasSeenWhatsAppComposer && (now - secureDispatchArmedAtMs) < 12500L;
                 boolean isTransientLaunchHost =
                     pkgLower.contains("launcher")
@@ -10637,13 +10781,15 @@ public class JarvisAccessibilityService extends AccessibilityService {
                             boolean uiSaysSpeakerOn = btn.isChecked() || btn.isSelected() || label.contains("turn off") || label.contains("speaker on");
                             if (!uiSaysSpeakerOn || (am != null && !am.isSpeakerphoneOn() && !label.contains("turn off"))) {
                                 lastCallActionMs = now;
-                                pendingEnsureSpeaker = false;
                                 if (!btn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                                     tapNodePhysically(btn);
                                 }
+                                if (am != null && am.isSpeakerphoneOn()) {
+                                    pendingEnsureSpeaker = false;
+                                }
                                 return;
                             }
-                            if (uiSaysSpeakerOn) {
+                            if (uiSaysSpeakerOn && (am == null || am.isSpeakerphoneOn())) {
                                 pendingEnsureSpeaker = false;
                                 return;
                             }
@@ -10660,9 +10806,11 @@ public class JarvisAccessibilityService extends AccessibilityService {
                                 String label = ((descCs != null ? descCs : "") + " " + (txtCs != null ? txtCs : "")).toLowerCase(Locale.ROOT);
                                 if (!btn.isChecked() && !btn.isSelected() && !label.contains("turn off") && !label.contains("speaker on") && !label.contains("bluetooth") && !label.contains("earpiece")) {
                                     lastCallActionMs = now;
-                                    pendingEnsureSpeaker = false;
                                     if (!btn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                                         tapNodePhysically(btn);
+                                    }
+                                    if (am != null && am.isSpeakerphoneOn()) {
+                                        pendingEnsureSpeaker = false;
                                     }
                                     return;
                                 }
@@ -11322,20 +11470,20 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 }
             }
 
-            // Swipe up on lock screen cover to unlock (swipe-only) or reveal keypad (fast Samsung One UI swipe)
+            // Swipe up on lock screen cover to unlock (swipe-only) or reveal keypad (reliable Samsung One UI swipe)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 lastUnlockActionMs = now;
                 DisplayMetrics dm = getResources().getDisplayMetrics();
                 float cx = dm.widthPixels * 0.5f;
-                float startY = dm.heightPixels * 0.78f;
-                float endY = dm.heightPixels * 0.22f;
+                float startY = dm.heightPixels * 0.85f;
+                float endY = dm.heightPixels * 0.20f;
                 Path swipePath = new Path();
                 swipePath.moveTo(cx, startY);
                 swipePath.lineTo(cx, endY);
-                GestureDescription.StrokeDescription stroke = new GestureDescription.StrokeDescription(swipePath, 0L, 120L);
+                GestureDescription.StrokeDescription stroke = new GestureDescription.StrokeDescription(swipePath, 0L, 280L);
                 dispatchGesture(new GestureDescription.Builder().addStroke(stroke).build(), null, null);
-                handler.postDelayed(this::tryUnlockKeyguard, 380L);
-                handler.postDelayed(this::tryUnlockKeyguard, 900L);
+                handler.postDelayed(this::tryUnlockKeyguard, 460L);
+                handler.postDelayed(this::tryUnlockKeyguard, 1050L);
             }
         } catch (Exception ignored) {
         }
@@ -11376,15 +11524,18 @@ public class JarvisAccessibilityService extends AccessibilityService {
         String[] enterIds = new String[]{
             "com.android.systemui:id/key_enter",
             "com.android.systemui:id/btn_confirm",
-            "com.samsung.android.systemui:id/key_enter"
+            "com.samsung.android.systemui:id/key_enter",
+            "com.samsung.android.systemui:id/btn_confirm"
         };
         for (String id : enterIds) {
             AccessibilityNodeInfo byId = findClickableById(root, id);
             if (byId != null) return byId;
         }
-        AccessibilityNodeInfo ok = findClickableByTextOrDesc(root, "ok", "enter");
+        AccessibilityNodeInfo ok = findClickableByTextOrDesc(root, "ok", "enter", "confirm", "next");
         if (ok != null) return ok;
-        return findClickableByTextOrDescContains(root, "done");
+        AccessibilityNodeInfo done = findClickableByTextOrDescContains(root, "done");
+        if (done != null) return done;
+        return findClickableByTextOrDescContains(root, "unlock");
     }
 
     private void tapNodePhysically(AccessibilityNodeInfo node) {
@@ -11473,22 +11624,29 @@ public class JarvisAccessibilityService extends AccessibilityService {
                     hasPickedWhatsAppShare = false;
                     boolean clicked = sendBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK);
                     if (!clicked) {
+                        JarvisFloatingOrb.setProgrammaticTapActive(true);
                         if (JarvisFloatingOrb.isSecureTouchShieldActive()) {
                             JarvisFloatingOrb.setSecureTouchShieldTouchable(false);
                             tapNodePhysically(sendBtn);
-                            handler.postDelayed(() -> JarvisFloatingOrb.setSecureTouchShieldTouchable(true), 220L);
+                            handler.postDelayed(() -> {
+                                JarvisFloatingOrb.setSecureTouchShieldTouchable(true);
+                                JarvisFloatingOrb.setProgrammaticTapActive(false);
+                            }, 240L);
                         } else {
                             tapNodePhysically(sendBtn);
+                            handler.postDelayed(() -> JarvisFloatingOrb.setProgrammaticTapActive(false), 240L);
                         }
                     }
                     if (relockAfterSend) {
                         handler.removeCallbacks(hardSecurityRelockRunnable);
                         handler.postDelayed(() -> {
                             try {
+                                JarvisFloatingOrb.setProgrammaticTapActive(false);
                                 JarvisFloatingOrb.hideSecureTouchShield();
                                 JarvisFloatingOrb.hideNow();
                                 performGlobalAction(GLOBAL_ACTION_HOME);
-                                handler.postDelayed(JarvisAccessibilityService::lockPhoneScreenNow, 300L);
+                                handler.postDelayed(JarvisAccessibilityService::lockPhoneScreenNow, 260L);
+                                handler.postDelayed(JarvisAccessibilityService::lockPhoneScreenNow, 850L);
                             } catch (Exception ignored) {
                             }
                         }, 1350L);
@@ -13158,9 +13316,33 @@ public class MainActivity extends BridgeActivity {
                 obj.put("screenBreakMinutes", JarvisCommandHelper.getScreenBreakMinutes(MainActivity.this));
                 obj.put("screenBreakMessage", JarvisCommandHelper.getScreenBreakMessage(MainActivity.this));
                 obj.put("customSuggestionsJson", JarvisCommandHelper.getCustomSuggestionsJson(MainActivity.this));
+                obj.put("customServerUrl", getSharedPreferences("jarvis_prefs", MODE_PRIVATE).getString("customServerUrl", ""));
             } catch (Exception ignored) {
             }
             return obj.toString();
+        }
+
+        @JavascriptInterface
+        public boolean setCustomServerUrl(String url) {
+            try {
+                String clean = url != null ? url.trim().replaceAll("/+$", "") : "";
+                getSharedPreferences("jarvis_prefs", MODE_PRIVATE)
+                    .edit()
+                    .putString("customServerUrl", clean)
+                    .apply();
+                return true;
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public String getCustomServerUrl() {
+            try {
+                return getSharedPreferences("jarvis_prefs", MODE_PRIVATE).getString("customServerUrl", "");
+            } catch (Exception ignored) {
+                return "";
+            }
         }
 
         @JavascriptInterface
@@ -13591,17 +13773,17 @@ public class MainActivity extends BridgeActivity {
                         try {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                 tts.setAudioAttributes(new AudioAttributes.Builder()
-                                    .setUsage(AudioAttributes.USAGE_ALARM)
+                                    .setUsage(AudioAttributes.USAGE_MEDIA)
                                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                                     .build());
                             }
                             Locale callLoc = new Locale("hi", "IN");
                             tts.setLanguage(callLoc);
                             selectBestMainVoiceForLocale(tts, callLoc);
-                            tts.setSpeechRate(0.95f);
+                            tts.setSpeechRate(0.90f);
                             tts.setPitch(1.0f);
                             Bundle callParams = new Bundle();
-                            callParams.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_ALARM);
+                            callParams.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC);
                             callParams.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f);
                             JarvisBackgroundService.isTtsSpeaking = true;
                             notifyServiceTtsState(true, false, false, msg);

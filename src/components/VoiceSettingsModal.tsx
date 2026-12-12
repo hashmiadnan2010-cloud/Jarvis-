@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { Settings, Volume2, Mic, Sparkles, Check, X, Play, Radio, ShieldCheck, Smartphone, BatteryCharging, Layers, Lock, PhoneCall, User, Users, ImagePlus, Trash2, Bell } from 'lucide-react';
+import { Settings, Volume2, Mic, Sparkles, Check, X, Play, Radio, ShieldCheck, Smartphone, BatteryCharging, Layers, Lock, PhoneCall, User, Users, ImagePlus, Trash2, Bell, Globe } from 'lucide-react';
 import { OwnerPhoto, OwnerProfile, PersonalityMode, VoiceSettings } from '../types/jarvis';
 import { JarvisSpeechEngine, VoiceOption } from '../utils/speech';
 import { jarvisAudio } from '../utils/audioFx';
+import { getCustomBackendServerUrl, setCustomBackendServerUrl } from '../utils/localCommandParser';
 import {
   AndroidBackgroundStatus,
   clearOwnerVoiceProfile,
@@ -85,6 +86,8 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
     status: 'idle',
     message: '',
   });
+  const [serverUrlInput, setServerUrlInput] = useState<string>(() => getCustomBackendServerUrl());
+  const [serverUrlSavedMsg, setServerUrlSavedMsg] = useState<string>('');
 
   useEffect(() => {
     if (isOpen) {
@@ -108,6 +111,8 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
       setOwnerProfile(getStoredOwnerProfile());
       setVaultSavedMsg('');
       setVoiceAuthState({ status: 'idle', message: '' });
+      setServerUrlInput(getCustomBackendServerUrl() || nextStatus.customServerUrl || '');
+      setServerUrlSavedMsg('');
     }
   }, [isOpen, settings]);
 
@@ -143,6 +148,7 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
   if (!isOpen) return null;
 
   const handleSave = () => {
+    setCustomBackendServerUrl(serverUrlInput);
     saveStoredOwnerProfile(ownerProfile);
     onSaveSettings({
       wakeWord: wakeWord.trim() || 'Jarvis',
@@ -1164,6 +1170,46 @@ export const VoiceSettingsModal: React.FC<VoiceSettingsModalProps> = ({
               </div>
 
               {vaultSavedMsg && <div className="text-[10px] font-mono text-emerald-300">{vaultSavedMsg}</div>}
+            </div>
+
+            {/* Cloud AI Backend URL Override (Useful if AI Studio Share URL rotates) */}
+            <div className="p-3 rounded-lg border border-sky-500/35 bg-sky-950/15 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold font-mono text-sky-300 flex items-center gap-1.5">
+                  <Globe className="w-3.5 h-3.5 text-sky-400" />
+                  CLOUD AI &amp; LENS SERVER URL (OPTIONAL)
+                </span>
+              </div>
+              <p className="text-[10px] text-slate-400 leading-tight">
+                If Lens or Search shows server unavailable on your APK, paste your active Share URL (`https://...run.app`) here without rebuilding the APK.
+              </p>
+              <div className="flex gap-2">
+                <input
+                  type="url"
+                  value={serverUrlInput}
+                  onChange={(e) => {
+                    setServerUrlInput(e.target.value);
+                    setServerUrlSavedMsg('');
+                  }}
+                  placeholder="https://ais-pre-....run.app"
+                  className="flex-1 bg-slate-900 border border-sky-900/60 text-xs text-sky-100 px-2.5 py-1.5 rounded-lg font-mono focus:outline-none focus:border-sky-400"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const savedUrl = setCustomBackendServerUrl(serverUrlInput);
+                    setServerUrlInput(savedUrl);
+                    setServerUrlSavedMsg(savedUrl ? 'Cloud server URL saved!' : 'Reset to built-in default URL.');
+                    jarvisAudio.playTaskSuccess();
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-black text-xs font-mono font-bold transition-colors cursor-pointer"
+                >
+                  SAVE
+                </button>
+              </div>
+              {serverUrlSavedMsg && (
+                <div className="text-[10px] font-mono text-emerald-300">{serverUrlSavedMsg}</div>
+              )}
             </div>
           </div>
 
