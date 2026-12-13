@@ -11106,17 +11106,19 @@ public class JarvisAccessibilityService extends AccessibilityService {
         return null;
     }
 
-    private AccessibilityNodeInfo findClickableByTextOrDesc(AccessibilityNodeInfo node, String kw1, String kw2) {
-        if (node == null) return null;
+    private AccessibilityNodeInfo findClickableByTextOrDesc(AccessibilityNodeInfo node, String... keywords) {
+        if (node == null || keywords == null || keywords.length == 0) return null;
         if (node.isVisibleToUser() && node.isEnabled() && node.isClickable()) {
             String d = node.getContentDescription() != null ? node.getContentDescription().toString().trim().toLowerCase(Locale.ROOT) : "";
             String t = node.getText() != null ? node.getText().toString().trim().toLowerCase(Locale.ROOT) : "";
-            if (kw1.equals(d) || kw1.equals(t) || kw2.equals(d) || kw2.equals(t)) {
-                return node;
+            for (String kw : keywords) {
+                if (kw != null && (kw.equals(d) || kw.equals(t))) {
+                    return node;
+                }
             }
         }
         for (int i = 0; i < node.getChildCount(); i++) {
-            AccessibilityNodeInfo hit = findClickableByTextOrDesc(node.getChild(i), kw1, kw2);
+            AccessibilityNodeInfo hit = findClickableByTextOrDesc(node.getChild(i), keywords);
             if (hit != null) return hit;
         }
         return null;
