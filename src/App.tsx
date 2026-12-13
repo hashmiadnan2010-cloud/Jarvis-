@@ -540,6 +540,8 @@ export default function App() {
 
   // Speak aloud in active language (English by default, or switched language)
   const lastWakeAckAtRef = useRef<number>(0);
+  const voiceSettingsRef = useRef(voiceSettings);
+  voiceSettingsRef.current = voiceSettings;
 
   const speakHindiVoice = useCallback(
     (
@@ -1024,7 +1026,15 @@ export default function App() {
       setIsSpeaking(false);
       return;
     }
-    if (isCancellingRef.current) return;
+    if (isCancellingRef.current) {
+      if (!fromNative) {
+        jarvisSpeech.stopSpeaking(false);
+        cancelAllNativeTasks();
+        setIsSpeaking(false);
+        setIsProcessing(false);
+      }
+      return;
+    }
     isCancellingRef.current = true;
     window.setTimeout(() => {
       isCancellingRef.current = false;
@@ -1886,10 +1896,22 @@ export default function App() {
     cancelAllRef.current(false);
   }, []);
 
-  // Setup Always-On Mic Standby + Fast Wake-Word Reaction
+  // Sync wake word updates without restarting active speech recognition
   useEffect(() => {
     jarvisSpeech.setWakeWord(voiceSettings.wakeWord);
     const primaryWakeDisplay = getPrimaryWakeDisplay(voiceSettings.wakeWord);
+    setHudStatus((prev) =>
+      prev.startsWith('Always-On Standby')
+        ? `Always-On Standby // Say "${primaryWakeDisplay}"`
+        : prev
+    );
+  }, [voiceSettings.wakeWord]);
+
+  // Setup Always-On Mic Standby + Fast Wake-Word Reaction (mount once so mic never toggles on language/wake updates)
+  useEffect(() => {
+    const initialWake = voiceSettingsRef.current.wakeWord;
+    jarvisSpeech.setWakeWord(initialWake);
+    const initialWakeDisplay = getPrimaryWakeDisplay(initialWake);
 
     jarvisSpeech.setCallbacks({
       onWakeWordTriggered: () => {
@@ -1898,15 +1920,16 @@ export default function App() {
         setHudStatus('Active // Listening now...');
       },
       onCommandHeard: (command: string, wakeMatched: boolean) => {
-        const cleanCommand = stripWakeWordPrefixes(command, voiceSettings.wakeWord);
+        const currentSettings = voiceSettingsRef.current;
+        const cleanCommand = stripWakeWordPrefixes(command, currentSettings.wakeWord);
 
         // If the user ONLY said "Hey Jarvis" / "Hello Jarvis" without a task: crisp "Yes, sir!" / "जी सर!" + fast-command window
         if (!cleanCommand) {
           const now = Date.now();
           if (now - lastWakeAckAtRef.current < 1000) return;
           lastWakeAckAtRef.current = now;
-          const isHindi = (voiceSettings.language || 'English') === 'Hindi' || /हे|हेलो|नमस्ते|जार्विस/.test(command);
-          const helloWake = isHelloJarvisWake(command, voiceSettings.wakeWord);
+          const isHindi = (currentSettings.language || 'English') === 'Hindi' || /हे|हेलो|नमस्ते|जार्विस/.test(command);
+          const helloWake = isHelloJarvisWake(command, currentSettings.wakeWord);
           const ackSpeech = isHindi ? 'जी सर!' : 'Yes, sir!';
           setWakeWordDetected(true);
           jarvisAudio.playWakeWordDetected();
@@ -1917,13 +1940,13 @@ export default function App() {
           speakHindiVoiceRef.current(
             ackSpeech,
             isHindi ? 'hi-IN' : 'en-US',
-            helloWake ? Math.max(voiceSettings.speechRate || 1, 1.05) : Math.max(voiceSettings.speechRate || 1, 1.25)
+            helloWake ? Math.max(currentSettings.speechRate || 1, 1.05) : Math.max(currentSettings.speechRate || 1, 1.25)
           );
           return;
         }
 
         // Immediate stop-speaking & task interrupt
-        if (isStopSpeakingCommandClient(cleanCommand, voiceSettings.wakeWord)) {
+        if (isStopSpeakingCommandClient(cleanCommand, currentSettings.wakeWord)) {
           cancelAllRef.current();
           return;
         }
@@ -1933,8 +1956,9 @@ export default function App() {
       },
       onCommandWindowClosed: () => {
         setWakeWordDetected(false);
+        const wakeDisplay = getPrimaryWakeDisplay(voiceSettingsRef.current.wakeWord);
         // Never turn off standby mic — stay permanently ready for custom wake name
-        setHudStatus(`Always-On Standby // Say "${primaryWakeDisplay}"`);
+        setHudStatus(`Always-On Standby // Say "${wakeDisplay}"`);
         jarvisSpeech.ensureStandbyActive();
       },
       onListeningStateChanged: (listening: boolean) => {
@@ -1946,7 +1970,7 @@ export default function App() {
     });
 
     jarvisSpeech.startListening(true);
-    setHudStatus(`Always-On Standby // Say "${primaryWakeDisplay}"`);
+    setHudStatus(`Always-On Standby // Say "${initialWakeDisplay}"`);
 
     const kickMicOnGesture = (ev: Event) => {
       const target = ev.target as HTMLElement | null;
@@ -2044,7 +2068,7 @@ export default function App() {
       window.removeEventListener('jarvis-launch-action', onNativeLaunchAction);
       jarvisSpeech.stopListening();
     };
-  }, [voiceSettings.wakeWord, voiceSettings.language]);
+  }, []);
 
   // Web/non-native proactive screen-time coach & scheduled reminders ticker
   useEffect(() => {
@@ -2121,7 +2145,7 @@ export default function App() {
       const ok = jarvisSpeech.startListening(true);
       if (ok) {
         setIsListening(true);
-        jarvisSpeech.openCommandWindow(15000, true);
+        jarvisSpeech.openCommandWindow(20000, true);
         setWakeWordDetected(true);
         setHudStatus('Active // Listening now...');
       } else {
@@ -2131,7 +2155,7 @@ export default function App() {
     }
 
     jarvisSpeech.ensureStandbyActive();
-    jarvisSpeech.openCommandWindow(15000, true);
+    jarvisSpeech.openCommandWindow(20000, true);
     setWakeWordDetected(true);
     setHudStatus('Active // Listening now...');
   };
@@ -2445,6 +2469,8 @@ export default function App() {
 
           {/* Hands-Free Mic Quick Toggle */}
           <button
+            type="button"
+            data-no-mic-kick="true"
             onClick={toggleListening}
             className={`flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-mono font-bold transition-all ${
               isListening
@@ -2918,6 +2944,7 @@ export default function App() {
           {/* Quick Voice Trigger Button */}
           <button
             type="button"
+            data-no-mic-kick="true"
             onClick={toggleListening}
             className={`min-w-[44px] min-h-[44px] p-3 rounded-xl border font-bold flex items-center justify-center transition-all ${
               wakeWordDetected

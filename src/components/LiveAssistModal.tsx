@@ -31,6 +31,7 @@ import {
   stopNativeLiveScreenShare,
 } from '../utils/androidBridge';
 import { jarvisAudio } from '../utils/audioFx';
+import { jarvisSpeech } from '../utils/speech';
 import { getJarvisApiBaseUrls } from '../utils/localCommandParser';
 
 export type LiveAssistInitialMode = 'assist' | 'live_screen' | 'circle_screen';
@@ -126,6 +127,7 @@ export const LiveAssistModal: React.FC<LiveAssistModalProps> = ({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const recognitionRef = useRef<any>(null);
   const activeAbortRef = useRef<AbortController | null>(null);
+  const wasOpenRef = useRef<boolean>(false);
 
   const [visionResult, setVisionResult] = useState<{
     extractedText: string;
@@ -148,6 +150,7 @@ export const LiveAssistModal: React.FC<LiveAssistModalProps> = ({
       recognitionRef.current = null;
     }
     setIsMicActive(false);
+    jarvisSpeech.resumeAfterExternalMic();
   }, []);
 
   const onStopSpeakingRef = useRef(onStopSpeaking);
@@ -245,6 +248,8 @@ export const LiveAssistModal: React.FC<LiveAssistModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) {
+      if (!wasOpenRef.current) return;
+      wasOpenRef.current = false;
       stopAll();
       setScreenDataUrl('');
       setVisionResult(null);
@@ -256,6 +261,7 @@ export const LiveAssistModal: React.FC<LiveAssistModalProps> = ({
       return;
     }
 
+    wasOpenRef.current = true;
     setViewMode(initialMode);
     jarvisAudio.playTerminalTick();
 
@@ -463,6 +469,7 @@ export const LiveAssistModal: React.FC<LiveAssistModalProps> = ({
     if (!SpeechRec) return;
 
     try {
+      jarvisSpeech.pauseForExternalMic();
       const rec = new SpeechRec();
       rec.continuous = false;
       rec.interimResults = true;
@@ -482,7 +489,11 @@ export const LiveAssistModal: React.FC<LiveAssistModalProps> = ({
         }
       };
       rec.onerror = () => stopMic();
-      rec.onend = () => setIsMicActive(false);
+      rec.onend = () => {
+        setIsMicActive(false);
+        recognitionRef.current = null;
+        jarvisSpeech.resumeAfterExternalMic();
+      };
       rec.start();
     } catch {
       stopMic();
@@ -533,6 +544,7 @@ export const LiveAssistModal: React.FC<LiveAssistModalProps> = ({
               {isSpeaking && (
                 <button
                   type="button"
+                  data-no-mic-kick="true"
                   onClick={() => onStopSpeaking?.()}
                   className="min-h-[40px] px-3 rounded-full bg-red-600 hover:bg-red-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                 >
@@ -906,7 +918,11 @@ export const LiveAssistModal: React.FC<LiveAssistModalProps> = ({
                   <button
                     type="button"
                     data-no-mic-kick="true"
-                    onClick={() => onSpeakReply(visionResult.spokenReply, visionResult.detectedLangCode)}
+                    onClick={() => {
+                      if (!isSpeaking) {
+                        onSpeakReply(visionResult.spokenReply, visionResult.detectedLangCode);
+                      }
+                    }}
                     className={`min-h-[36px] px-2.5 rounded-full border text-xs flex items-center gap-1 cursor-pointer transition-colors ${
                       isSpeaking
                         ? 'bg-cyan-500/35 border-cyan-300 text-white shadow-[0_0_12px_rgba(34,211,238,0.4)]'
@@ -1036,6 +1052,7 @@ export const LiveAssistModal: React.FC<LiveAssistModalProps> = ({
 
           <button
             type="button"
+            data-no-mic-kick="true"
             onClick={toggleScreenVoiceQuestion}
             className={`min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center cursor-pointer shrink-0 ${
               isMicActive

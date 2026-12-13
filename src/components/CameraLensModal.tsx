@@ -128,6 +128,7 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
   const [copiedText, setCopiedText] = useState<boolean>(false);
+  const [justStopped, setJustStopped] = useState<boolean>(false);
   const [result, setResult] = useState<{
     extractedText: string;
     finalAnswer?: string;
@@ -147,6 +148,8 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const activeAbortRef = useRef<AbortController | null>(null);
+  const wasOpenRef = useRef<boolean>(false);
+  const stoppedTimerRef = useRef<number | null>(null);
   const imageStageRef = useRef<HTMLDivElement | null>(null);
   const dragStateRef = useRef<{
     kind: 'move' | 'tl' | 'tr' | 'bl' | 'br';
@@ -241,26 +244,63 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
     onStopSpeakingRef.current?.();
   }, []);
 
+  const handleStopClick = useCallback(() => {
+    stopEverything();
+    setJustStopped(true);
+    if (stoppedTimerRef.current !== null) {
+      window.clearTimeout(stoppedTimerRef.current);
+    }
+    stoppedTimerRef.current = window.setTimeout(() => {
+      setJustStopped(false);
+      stoppedTimerRef.current = null;
+    }, 1500);
+  }, [stopEverything]);
+
+  const handleListenClick = useCallback(() => {
+    if (!result?.spokenReply) return;
+    if (stoppedTimerRef.current !== null) {
+      window.clearTimeout(stoppedTimerRef.current);
+      stoppedTimerRef.current = null;
+    }
+    setJustStopped(false);
+    if (isSpeaking) return;
+    onSpeakReply(result.spokenReply, result.detectedLangCode);
+  }, [result, isSpeaking, onSpeakReply]);
+
   useEffect(() => {
     if (isOpen && !capturedDataUrl) {
       startCameraStream(facingMode);
-    } else if (!isOpen) {
-      stopEverything();
+    } else {
       stopCameraStream();
-      setCapturedDataUrl('');
-      setCropBox(DEFAULT_CROP_BOX);
-      setCropDirty(false);
-      setResult(null);
-      setResultTab('all');
-      setPromptInput('');
-      setFollowUpInput('');
-      setShowNoteBar(false);
-      setCopiedText(false);
     }
     return () => {
       stopCameraStream();
     };
-  }, [isOpen, capturedDataUrl, facingMode, startCameraStream, stopCameraStream, stopEverything]);
+  }, [isOpen, capturedDataUrl, facingMode, startCameraStream, stopCameraStream]);
+
+  useEffect(() => {
+    if (isOpen) {
+      wasOpenRef.current = true;
+      return;
+    }
+    if (!wasOpenRef.current) return;
+    wasOpenRef.current = false;
+    if (stoppedTimerRef.current !== null) {
+      window.clearTimeout(stoppedTimerRef.current);
+      stoppedTimerRef.current = null;
+    }
+    setJustStopped(false);
+    stopEverything();
+    setCapturedDataUrl('');
+    setCropBox(DEFAULT_CROP_BOX);
+    setCropDirty(false);
+    setResult(null);
+    setResultTab('all');
+    setPromptInput('');
+    setFollowUpInput('');
+    setShowNoteBar(false);
+    setCopiedText(false);
+  }, [isOpen, stopEverything]);
 
   const startCropDrag = (
     e: React.PointerEvent,
@@ -374,6 +414,7 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
       activeAbortRef.current?.abort();
     } catch {}
     setIsAnalyzing(true);
+    setJustStopped(false);
     setResult(null);
     setResultTab(chosenMode === 'math' ? 'homework' : chosenMode === 'translate' ? 'translate' : 'all');
     setCopiedText(false);
@@ -748,13 +789,14 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
             {(isSpeaking || isAnalyzing) && (
               <button
                 type="button"
-                onClick={stopEverything}
+                data-no-mic-kick="true"
+                onClick={handleStopClick}
                 className="min-h-[40px] px-3 rounded-full bg-red-600/90 hover:bg-red-500 text-white text-xs font-semibold flex items-center gap-1.5 shadow-lg cursor-pointer"
                 title="Stop speaking or scanning"
                 aria-label="Stop"
               >
                 <Square className="w-3.5 h-3.5 fill-current" />
-                <span>Stop</span>
+                <span>{justStopped ? 'Stopped' : 'Stop'}</span>
               </button>
             )}
             {!capturedDataUrl ? (
@@ -806,10 +848,11 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
             <span className="text-xs font-medium text-white whitespace-nowrap">Solving with Lens...</span>
             <button
               type="button"
-              onClick={stopEverything}
+              data-no-mic-kick="true"
+              onClick={handleStopClick}
               className="min-h-[32px] px-2.5 rounded-full bg-red-600/85 hover:bg-red-500 text-white text-[11px] font-semibold cursor-pointer"
             >
-              Stop
+              {justStopped ? 'Stopped' : 'Stop'}
             </button>
           </div>
         )}
@@ -879,7 +922,7 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
                   <button
                     type="button"
                     data-no-mic-kick="true"
-                    onClick={() => onSpeakReply(result.spokenReply, result.detectedLangCode)}
+                    onClick={handleListenClick}
                     className={`min-h-[40px] px-3 py-1.5 rounded-full border text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
                       isSpeaking
                         ? 'bg-cyan-500/35 border-cyan-300 text-white shadow-[0_0_14px_rgba(34,211,238,0.4)]'
@@ -893,17 +936,19 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
                 <button
                   type="button"
                   data-no-mic-kick="true"
-                  onClick={stopEverything}
+                  onClick={handleStopClick}
                   className={`min-h-[40px] px-3 py-1.5 rounded-full border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
                     isSpeaking
                       ? 'bg-red-600 hover:bg-red-500 border-red-400 text-white shadow-[0_0_16px_rgba(239,68,68,0.45)]'
+                      : justStopped
+                      ? 'bg-emerald-950/70 border-emerald-400/60 text-emerald-300'
                       : 'bg-[#28292D] hover:bg-red-600/30 border-red-400/40 text-red-300'
                   }`}
                   title="Stop voice reading"
                   aria-label="Stop voice"
                 >
                   <Square className="w-3.5 h-3.5 fill-current" />
-                  <span>Stop</span>
+                  <span>{justStopped ? 'Stopped' : 'Stop'}</span>
                 </button>
                 <button
                   type="button"

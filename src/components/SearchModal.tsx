@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { jarvisAudio } from '../utils/audioFx';
+import { jarvisSpeech } from '../utils/speech';
 import { openAnyPhoneApp, openExternalWebOrApp, searchInsidePhoneApp } from '../utils/androidBridge';
 import { getJarvisApiBaseUrls } from '../utils/localCommandParser';
 import { resolveInstantKnowledgeAnswer, resolveLiveKnowledgeAnswer } from '../utils/knowledgeEngine';
@@ -133,6 +134,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
           recognitionRef.current.stop();
         } catch {}
         recognitionRef.current = null;
+        jarvisSpeech.resumeAfterExternalMic();
       }
       setIsMicActive(false);
       setShowLangDrawer(false);
@@ -352,6 +354,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
       } catch {}
       recognitionRef.current = null;
       setIsMicActive(false);
+      jarvisSpeech.resumeAfterExternalMic();
       return;
     }
 
@@ -360,6 +363,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
     if (!SpeechRec) return;
 
     try {
+      jarvisSpeech.pauseForExternalMic();
       const rec = new SpeechRec();
       rec.continuous = false;
       rec.interimResults = true;
@@ -380,6 +384,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
         if (res.isFinal && transcript) {
           setIsMicActive(false);
           recognitionRef.current = null;
+          jarvisSpeech.resumeAfterExternalMic();
           runSearch(transcript, true);
         }
       };
@@ -387,11 +392,13 @@ export const SearchModal: React.FC<SearchModalProps> = ({
       rec.onerror = () => {
         setIsMicActive(false);
         recognitionRef.current = null;
+        jarvisSpeech.resumeAfterExternalMic();
       };
 
       rec.onend = () => {
         setIsMicActive(false);
         recognitionRef.current = null;
+        jarvisSpeech.resumeAfterExternalMic();
         if (latestTranscript && !submittedQuery) {
           setQuery(latestTranscript);
         }
@@ -401,6 +408,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
     } catch {
       setIsMicActive(false);
       recognitionRef.current = null;
+      jarvisSpeech.resumeAfterExternalMic();
     }
   };
 
@@ -592,7 +600,9 @@ export const SearchModal: React.FC<SearchModalProps> = ({
                         } catch {}
                         recognitionRef.current = null;
                         setIsMicActive(false);
+                        jarvisSpeech.resumeAfterExternalMic();
                       }
+                      if (isSpeaking) return;
                       onSpeakReply(
                         answerResult.spokenText,
                         detectQueryLangCode(submittedQuery, selectedLangCode, activeLanguageCode)
@@ -945,6 +955,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
+                data-no-mic-kick="true"
                 onClick={toggleVoiceSearch}
                 className={`min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center transition-colors cursor-pointer ${
                   isMicActive

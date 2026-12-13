@@ -186,6 +186,8 @@ export const ArcReactorHUD: React.FC<ArcReactorHUDProps> = ({
 
         {/* Pulsating Arc Reactor Core */}
         <button
+          type="button"
+          data-no-mic-kick="true"
           onClick={onToggleMic}
           title={
             wakeWordDetected
