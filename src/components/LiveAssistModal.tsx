@@ -66,6 +66,14 @@ interface NormBox {
 async function cropImageByBox(dataUrl: string, box: NormBox): Promise<string> {
   if (!dataUrl) return '';
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val: string) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(val);
+    };
+    const timer = window.setTimeout(() => finish(dataUrl), 3000);
     const img = new window.Image();
     img.onload = () => {
       try {
@@ -73,23 +81,25 @@ async function cropImageByBox(dataUrl: string, box: NormBox): Promise<string> {
         const sy = Math.max(0, Math.round(box.y * img.naturalHeight));
         const sw = Math.max(28, Math.min(img.naturalWidth - sx, Math.round(box.w * img.naturalWidth)));
         const sh = Math.max(28, Math.min(img.naturalHeight - sy, Math.round(box.h * img.naturalHeight)));
-        const maxDim = 1400;
+        const maxDim = 1440;
         const scale = Math.min(1, maxDim / Math.max(sw, sh));
         const canvas = document.createElement('canvas');
         canvas.width = Math.max(1, Math.round(sw * scale));
         canvas.height = Math.max(1, Math.round(sh * scale));
         const ctx = canvas.getContext('2d');
         if (!ctx) {
-          resolve(dataUrl);
+          finish(dataUrl);
           return;
         }
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL('image/jpeg', 0.92));
+        finish(canvas.toDataURL('image/jpeg', 0.88));
       } catch {
-        resolve(dataUrl);
+        finish(dataUrl);
       }
     };
-    img.onerror = () => resolve(dataUrl);
+    img.onerror = () => finish(dataUrl);
     img.src = dataUrl;
   });
 }
@@ -127,6 +137,7 @@ export const LiveAssistModal: React.FC<LiveAssistModalProps> = ({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const recognitionRef = useRef<any>(null);
   const activeAbortRef = useRef<AbortController | null>(null);
+  const analysisSeqRef = useRef<number>(0);
   const wasOpenRef = useRef<boolean>(false);
 
   const [visionResult, setVisionResult] = useState<{
@@ -157,6 +168,7 @@ export const LiveAssistModal: React.FC<LiveAssistModalProps> = ({
   onStopSpeakingRef.current = onStopSpeaking;
 
   const stopAll = useCallback(() => {
+    analysisSeqRef.current += 1;
     try {
       activeAbortRef.current?.abort();
     } catch {}
@@ -277,6 +289,7 @@ export const LiveAssistModal: React.FC<LiveAssistModalProps> = ({
     const activeUrl = screenDataUrl;
     if (!activeUrl) return;
     onStopSpeaking?.();
+    const mySeq = ++analysisSeqRef.current;
     try {
       activeAbortRef.current?.abort();
     } catch {}
@@ -301,6 +314,7 @@ export const LiveAssistModal: React.FC<LiveAssistModalProps> = ({
 
     try {
       const imageForVision = boxToUse ? await cropImageByBox(activeUrl, boxToUse) : activeUrl;
+      if (mySeq !== analysisSeqRef.current) return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         setVisionResult({
           extractedText: screenTextContext,
@@ -309,7 +323,6 @@ export const LiveAssistModal: React.FC<LiveAssistModalProps> = ({
           spokenReply: 'Please connect Wi-Fi or Mobile Data to analyze this screen.',
           englishSummary: 'Offline — connect internet to analyze screen.',
         });
-        setIsAnalyzing(false);
         return;
       }
 
@@ -317,37 +330,54 @@ export const LiveAssistModal: React.FC<LiveAssistModalProps> = ({
       let payload: any = null;
       let serverBusyMsg = '';
       for (const apiBase of bases) {
-        const controller = new AbortController();
-        activeAbortRef.current = controller;
-        const tid = window.setTimeout(() => controller.abort(), 24000);
-        try {
-          const res = await fetch(`${apiBase}/api/jarvis/vision`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            signal: controller.signal,
-            body: JSON.stringify({
-              imageBase64: imageForVision,
-              mimeType: 'image/jpeg',
-              mode: isCircleMode ? 'circle_search' : 'screen_live',
-              prompt: combinedPrompt,
-              activeLanguage,
-              activeLanguageCode,
-            }),
-          });
-          window.clearTimeout(tid);
-          const data = await res.json().catch(() => null);
-          if (res.ok && data) {
-            payload = data;
+        let wasAborted = false;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if (mySeq !== analysisSeqRef.current) return;
+          const controller = new AbortController();
+          activeAbortRef.current = controller;
+          const tid = window.setTimeout(() => controller.abort(), 22000);
+          try {
+            const res = await fetch(`${apiBase}/api/jarvis/vision`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              signal: controller.signal,
+              body: JSON.stringify({
+                imageBase64: imageForVision,
+                mimeType: 'image/jpeg',
+                mode: isCircleMode ? 'circle_search' : 'screen_live',
+                prompt: combinedPrompt,
+                activeLanguage,
+                activeLanguageCode,
+              }),
+            });
+            window.clearTimeout(tid);
+            if (mySeq !== analysisSeqRef.current) return;
+            const data = await res.json().catch(() => null);
+            if (res.ok && data) {
+              payload = data;
+              break;
+            }
+            if (data?.spokenReply || data?.error) {
+              serverBusyMsg = String(data.spokenReply || data.error);
+            }
+            if (res.status === 503 && attempt === 0) {
+              await new Promise((resolve) => window.setTimeout(resolve, 450));
+              continue;
+            }
+            break;
+          } catch (err: any) {
+            window.clearTimeout(tid);
+            if (err?.name === 'AbortError') {
+              wasAborted = true;
+              break;
+            }
             break;
           }
-          if (data?.spokenReply || data?.error) {
-            serverBusyMsg = String(data.spokenReply || data.error);
-          }
-        } catch (err: any) {
-          window.clearTimeout(tid);
-          if (err?.name === 'AbortError') return;
         }
+        if (payload || wasAborted || mySeq !== analysisSeqRef.current) break;
       }
+
+      if (mySeq !== analysisSeqRef.current) return;
 
       if (payload) {
         const spoken = String(
@@ -389,8 +419,10 @@ export const LiveAssistModal: React.FC<LiveAssistModalProps> = ({
         });
       }
     } finally {
-      activeAbortRef.current = null;
-      setIsAnalyzing(false);
+      if (mySeq === analysisSeqRef.current) {
+        activeAbortRef.current = null;
+        setIsAnalyzing(false);
+      }
     }
   };
 
@@ -444,19 +476,83 @@ export const LiveAssistModal: React.FC<LiveAssistModalProps> = ({
 
   const handleScreenshotUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setScreenDataUrl(reader.result);
-        setCaptureError('');
-        setVisionResult(null);
-        setLassoPoints([]);
-        setCircleBox(null);
+    const isVideo = file.type.startsWith('video/') || /\.(mp4|mov|webm|mkv|avi)$/i.test(file.name || '');
+    const objUrl = URL.createObjectURL(file);
+
+    if (isVideo) {
+      const vid = document.createElement('video');
+      vid.muted = true;
+      vid.playsInline = true;
+      vid.preload = 'metadata';
+      const finishVid = (ok: boolean) => {
+        if (ok && vid.videoWidth && vid.videoHeight) {
+          const maxDim = 1440;
+          const scale = Math.min(1, maxDim / Math.max(vid.videoWidth, vid.videoHeight));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(vid.videoWidth * scale));
+          canvas.height = Math.max(1, Math.round(vid.videoHeight * scale));
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
+            setScreenDataUrl(canvas.toDataURL('image/jpeg', 0.88));
+            setCaptureError('');
+            setVisionResult(null);
+            setLassoPoints([]);
+            setCircleBox(null);
+          }
+        } else {
+          setCaptureError('Could not load video frame. Please upload a screenshot.');
+        }
+        URL.revokeObjectURL(objUrl);
+      };
+      vid.onloadeddata = () => {
+        if (vid.duration && Number.isFinite(vid.duration) && vid.duration > 0.5) {
+          vid.currentTime = Math.min(0.5, vid.duration * 0.25);
+        } else {
+          finishVid(true);
+        }
+      };
+      vid.onseeked = () => finishVid(true);
+      vid.onerror = () => finishVid(false);
+      vid.src = objUrl;
+      return;
+    }
+
+    const img = new window.Image();
+    img.onload = () => {
+      try {
+        const maxDim = 1440;
+        const scale = Math.min(1, maxDim / Math.max(1, img.naturalWidth, img.naturalHeight));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+        const ctx = canvas.getContext('2d');
+        const out = ctx
+          ? ((ctx.imageSmoothingEnabled = true),
+            (ctx.imageSmoothingQuality = 'high'),
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height),
+            canvas.toDataURL('image/jpeg', 0.88))
+          : '';
+        if (out) {
+          setScreenDataUrl(out);
+          setCaptureError('');
+          setVisionResult(null);
+          setLassoPoints([]);
+          setCircleBox(null);
+        }
+      } finally {
+        URL.revokeObjectURL(objUrl);
       }
     };
-    reader.readAsDataURL(file);
-    e.target.value = '';
+    img.onerror = () => {
+      URL.revokeObjectURL(objUrl);
+      setCaptureError('Unsupported file. Please upload a valid screenshot.');
+    };
+    img.src = objUrl;
   };
 
   const toggleScreenVoiceQuestion = () => {
@@ -869,8 +965,8 @@ export const LiveAssistModal: React.FC<LiveAssistModalProps> = ({
               </button>
               <label className="min-h-[44px] px-4 rounded-full bg-[#28292D] hover:bg-[#33353A] text-white text-xs inline-flex items-center gap-2 cursor-pointer">
                 <ImagePlus className="w-4 h-4" />
-                <span>Upload Screenshot</span>
-                <input type="file" accept="image/*" onChange={handleScreenshotUpload} className="hidden" />
+                <span>Upload Screenshot / Video</span>
+                <input type="file" accept="image/*,video/*" onChange={handleScreenshotUpload} className="hidden" />
               </label>
             </div>
           </div>

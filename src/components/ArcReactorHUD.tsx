@@ -1,14 +1,27 @@
 import React, { useEffect, useRef } from 'react';
-import { Mic, MicOff, Volume2, Shield, Activity, Radio, PhoneCall, Bell, Sparkles, Square, X } from 'lucide-react';
+import {
+  AudioLines,
+  ExternalLink,
+  ListVideo,
+  MessageCircle,
+  Music,
+  Phone,
+  Play,
+  Scan,
+  Sparkles,
+  Square,
+  Volume2,
+  Globe,
+} from 'lucide-react';
+import { CommandLog } from '../types/jarvis';
 import { jarvisAudio } from '../utils/audioFx';
-import { getPrimaryWakeDisplay } from '../utils/wakeWord';
 
 export interface ProactiveHudTip {
   id: string;
   title: string;
   detail: string;
-  actionLabel?: string;
-  onAction?: () => void;
+  actionLabel: string;
+  onAction: () => void;
 }
 
 interface ArcReactorHUDProps {
@@ -19,17 +32,53 @@ interface ArcReactorHUDProps {
   wakeWordDetected: boolean;
   onToggleMic: () => void;
   statusText: string;
-  hindiSpeechText?: string;
-  englishActionText?: string;
+  hindiSpeechText: string;
+  englishActionText: string;
+  latestUserQuery?: string;
+  latestLog?: CommandLog | null;
   activeLanguage?: string;
+  onStopSpeaking?: () => void;
+  onReplaySpeech?: (text: string) => void;
+  onRunQuickCommand?: (cmd: string) => void;
+  onOpenSearchPage?: () => void;
+  onOpenExternalUrl?: (url: string) => void;
+  onSearchInApp?: (appId: string, query: string, autoPlay?: boolean) => void;
+  // Kept optional for backwards prop compatibility with any callers
   busyCallAutoEnabled?: boolean;
   onToggleBusyCallMode?: () => void;
   unreadNotificationsCount?: number;
   onReadNotifications?: () => void;
   proactiveTip?: ProactiveHudTip | null;
   onDismissProactiveTip?: () => void;
-  onStopSpeaking?: () => void;
 }
+
+interface SpherePoint {
+  ox: number;
+  oy: number;
+  oz: number;
+  phase: number;
+  size: number;
+}
+
+function buildFibonacciSphere(count: number): SpherePoint[] {
+  const pts: SpherePoint[] = [];
+  const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+  for (let i = 0; i < count; i++) {
+    const y = 1 - (i / (count - 1)) * 2;
+    const r = Math.sqrt(Math.max(0, 1 - y * y));
+    const theta = goldenAngle * i;
+    pts.push({
+      ox: Math.cos(theta) * r,
+      oy: y,
+      oz: Math.sin(theta) * r,
+      phase: (i * 0.37) % (Math.PI * 2),
+      size: i % 7 === 0 ? 1.7 : i % 3 === 0 ? 1.25 : 0.9,
+    });
+  }
+  return pts;
+}
+
+const SPHERE_POINTS = buildFibonacciSphere(640);
 
 export const ArcReactorHUD: React.FC<ArcReactorHUDProps> = ({
   isListening,
@@ -38,343 +87,487 @@ export const ArcReactorHUD: React.FC<ArcReactorHUDProps> = ({
   wakeWord,
   wakeWordDetected,
   onToggleMic,
-  statusText,
   hindiSpeechText,
   englishActionText,
-  activeLanguage = 'English',
-  busyCallAutoEnabled = false,
-  onToggleBusyCallMode,
-  unreadNotificationsCount = 0,
-  onReadNotifications,
+  latestUserQuery,
+  latestLog,
+  onStopSpeaking,
+  onReplaySpeech,
+  onRunQuickCommand,
+  onSearchInApp,
+  onOpenExternalUrl,
   proactiveTip,
   onDismissProactiveTip,
-  onStopSpeaking,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const stateRef = useRef({
+    isListening,
+    isSpeaking,
+    isProcessing,
+    wakeWordDetected,
+  });
+  stateRef.current = { isListening, isSpeaking, isProcessing, wakeWordDetected };
 
-  // Audio wave visualization on canvas (throttled to ~24fps, cached gradients, paused when hidden)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const amberGrad = ctx.createLinearGradient(0, 0, 0, canvas.height);
-    amberGrad.addColorStop(0, '#f59e0b');
-    amberGrad.addColorStop(0.5, '#fbbf24');
-    amberGrad.addColorStop(1, '#f59e0b');
-
-    const speakingGrad = ctx.createLinearGradient(0, 0, 0, canvas.height);
-    speakingGrad.addColorStop(0, '#38bdf8');
-    speakingGrad.addColorStop(0.5, '#00f0ff');
-    speakingGrad.addColorStop(1, '#0284c7');
-
-    const idleGrad = ctx.createLinearGradient(0, 0, 0, canvas.height);
-    idleGrad.addColorStop(0, '#0284c7');
-    idleGrad.addColorStop(0.5, '#00f0ff');
-    idleGrad.addColorStop(1, 'rgba(0, 240, 255, 0.25)');
-
-    let animationFrameId: number;
-    let phase = 0;
-    let lastDrawMs = 0;
-
-    const drawFrame = () => {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-      const width = canvas.width;
-      const height = canvas.height;
-      const centerY = height / 2;
-
-      // Draw horizontal baseline
-      ctx.beginPath();
-      ctx.strokeStyle = 'rgba(0, 240, 255, 0.15)';
-      ctx.lineWidth = 1;
-      ctx.moveTo(0, centerY);
-      ctx.lineTo(width, centerY);
-      ctx.stroke();
-
-      const bars = 28;
-      const barWidth = width / bars;
-      ctx.fillStyle = wakeWordDetected || isProcessing ? amberGrad : isSpeaking ? speakingGrad : idleGrad;
-
-      for (let i = 0; i < bars; i++) {
-        const x = i * barWidth;
-        const normalizedX = (i - bars / 2) / (bars / 2);
-        const bellCurve = Math.exp(-Math.pow(normalizedX * 1.8, 2));
-
-        let amplitude = isListening ? 5 * bellCurve + 3 : 3;
-        if (isSpeaking) {
-          amplitude = (Math.sin(phase * 4 + i * 0.4) * 0.5 + 0.5) * 38 * bellCurve + 7;
-        } else if (wakeWordDetected) {
-          amplitude = (Math.sin(phase * 2.4 + i * 0.3) * 0.5 + 0.5) * 24 * bellCurve + 7;
-        } else if (isProcessing) {
-          amplitude = (Math.sin(phase * 6 + i * 0.6) * 0.5 + 0.5) * 30 * bellCurve + 7;
-        }
-
-        const barHeight = Math.max(3, amplitude);
-        ctx.fillRect(x + 2, centerY - barHeight / 2, barWidth - 4, barHeight);
-      }
-
-      phase += 0.12;
-    };
-
-    drawFrame();
-
-    const shouldAnimate = isSpeaking || isProcessing || wakeWordDetected;
-    if (!shouldAnimate) {
-      return;
-    }
+    let rafId = 0;
+    let rotY = 0;
+    let rotX = 0.18;
+    let lastTime = performance.now();
 
     const render = (now: number) => {
-      animationFrameId = requestAnimationFrame(render);
-      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-      if (now - lastDrawMs < 85) return;
-      lastDrawMs = now;
-      drawFrame();
+      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      lastTime = now;
+
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const cssSize = canvas.clientWidth || 260;
+      const targetPx = Math.round(cssSize * dpr);
+      if (canvas.width !== targetPx || canvas.height !== targetPx) {
+        canvas.width = targetPx;
+        canvas.height = targetPx;
+      }
+
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, cssSize, cssSize);
+
+      const {
+        isListening: activeMic,
+        isSpeaking: speakingNow,
+        isProcessing: processingNow,
+        wakeWordDetected: wakeHot,
+      } = stateRef.current;
+
+      const cx = cssSize / 2;
+      const cy = cssSize / 2;
+      const baseRadius = cssSize * 0.31;
+      const t = now * 0.001;
+
+      const energy = speakingNow
+        ? 1.0
+        : processingNow
+        ? 0.82
+        : wakeHot
+        ? 0.68
+        : activeMic
+        ? 0.36
+        : 0.18;
+
+      rotY += dt * (0.28 + energy * 0.62);
+      rotX = 0.22 + Math.sin(t * 0.45) * 0.12;
+
+      const cosY = Math.cos(rotY);
+      const sinY = Math.sin(rotY);
+      const cosX = Math.cos(rotX);
+      const sinX = Math.sin(rotX);
+
+      // Soft atmospheric sphere halo
+      const halo = ctx.createRadialGradient(cx, cy, baseRadius * 0.15, cx, cy, baseRadius * 1.48);
+      halo.addColorStop(0, `rgba(241, 245, 249, ${0.12 + energy * 0.09})`);
+      halo.addColorStop(0.58, `rgba(203, 213, 225, ${0.05 + energy * 0.04})`);
+      halo.addColorStop(1, 'rgba(5, 7, 11, 0)');
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(cx, cy, baseRadius * 1.48, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Tilted glowing orbital rings (matching reference screenshot)
+      const drawOrbit = (rx: number, ry: number, angle: number, alpha: number, width: number) => {
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(angle);
+        ctx.strokeStyle = `rgba(226, 232, 240, ${alpha})`;
+        ctx.lineWidth = width;
+        ctx.shadowColor = 'rgba(248, 250, 252, 0.5)';
+        ctx.shadowBlur = 10;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      };
+
+      drawOrbit(
+        baseRadius * 1.38,
+        baseRadius * 0.54,
+        -0.28 + Math.sin(t * 0.35) * 0.06,
+        0.22 + energy * 0.22,
+        1.15
+      );
+      drawOrbit(
+        baseRadius * 1.34,
+        baseRadius * 0.56,
+        0.48 + Math.cos(t * 0.3) * 0.06,
+        0.16 + energy * 0.18,
+        1.0
+      );
+      drawOrbit(
+        baseRadius * 1.24,
+        baseRadius * 1.18,
+        t * 0.12,
+        0.09 + energy * 0.08,
+        0.8
+      );
+
+      // Project 3D particle cloud with organic wave morphing
+      const projected: Array<{ x: number; y: number; z: number; alpha: number; r: number }> = [];
+      for (let i = 0; i < SPHERE_POINTS.length; i++) {
+        const p = SPHERE_POINTS[i];
+        const wave =
+          Math.sin(p.oy * 5.2 + t * (2.2 + energy * 3.4) + p.phase) *
+          Math.cos(p.ox * 4.4 - t * (1.7 + energy * 2.2)) *
+          (0.055 + energy * 0.11);
+        const rad = baseRadius * (1 + wave);
+
+        // Rotate Y then X
+        const x1 = p.ox * cosY - p.oz * sinY;
+        const z1 = p.ox * sinY + p.oz * cosY;
+        const y2 = p.oy * cosX - z1 * sinX;
+        const z2 = p.oy * sinX + z1 * cosX;
+
+        const perspective = 3.1 / (3.1 - z2 * 0.85);
+        const sx = cx + x1 * rad * perspective;
+        const sy = cy + y2 * rad * perspective;
+        const depthNorm = (z2 + 1) * 0.5; // 0 (back) .. 1 (front)
+        const alpha = Math.min(0.98, 0.14 + depthNorm * (0.68 + energy * 0.22));
+        const dotRadius = p.size * (0.62 + depthNorm * 0.72) * perspective;
+
+        projected.push({ x: sx, y: sy, z: z2, alpha, r: dotRadius });
+      }
+
+      projected.sort((a, b) => a.z - b.z);
+
+      for (let i = 0; i < projected.length; i++) {
+        const pt = projected[i];
+        ctx.fillStyle = `rgba(241, 245, 249, ${pt.alpha.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, pt.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      rafId = window.requestAnimationFrame(render);
     };
 
-    animationFrameId = requestAnimationFrame(render);
+    rafId = window.requestAnimationFrame(render);
+    return () => window.cancelAnimationFrame(rafId);
+  }, []);
 
-    return () => {
-      cancelAnimationFrame(animationFrameId);
-    };
-  }, [isListening, isSpeaking, isProcessing, wakeWordDetected]);
+  const primaryWake = wakeWord.split(/[,/|\n]/)[0].trim() || 'Jarvis';
+
+  const statusHeadline = isSpeaking
+    ? 'Jarvis is speaking...'
+    : isProcessing
+    ? 'Jarvis is thinking...'
+    : wakeWordDetected
+    ? 'Jarvis is listening...'
+    : isListening
+    ? 'Jarvis is standing by...'
+    : 'Tap mic to talk to Jarvis';
+
+  const replyText =
+    hindiSpeechText?.trim() ||
+    englishActionText?.trim() ||
+    `Ready whenever you are, Sir. Say "${primaryWake}" or tap the mic below.`;
+
+  const userPromptText =
+    latestUserQuery?.trim() || `Say "Hey ${primaryWake}" or tap the mic below...`;
+
+  // Infer contextual right-side icon & primary action buttons from latestLog
+  const intent = latestLog?.intent || '';
+  const payload = latestLog?.actionPayload || {};
+  const appId = String(payload.appId || '').toLowerCase();
+  const isYouTube =
+    appId === 'youtube' ||
+    /\byoutube\b/i.test(`${payload.target || ''} ${latestUserQuery || ''} ${englishActionText || ''}`);
+  const isWhatsApp =
+    intent === 'WHATSAPP_SEND' ||
+    appId === 'whatsapp' ||
+    /\bwhatsapp\b/i.test(`${payload.target || ''} ${latestUserQuery || ''}`);
+  const isCall = intent === 'CALL_CONTACT' || intent === 'CALL_CONTROL';
+  const isSpotify = appId === 'spotify' || intent === 'PLAY_MUSIC';
+  const searchQuery = String(payload.searchQuery || '').trim();
+
+  const renderContextAppIcon = () => {
+    if (isYouTube) {
+      return (
+        <div
+          className="w-8 h-8 rounded-lg bg-red-600/95 flex items-center justify-center shadow-[0_0_14px_rgba(220,38,38,0.45)] shrink-0"
+          title="YouTube"
+        >
+          <Play className="w-4 h-4 text-white fill-white ml-0.5" />
+        </div>
+      );
+    }
+    if (isWhatsApp) {
+      return (
+        <div
+          className="w-8 h-8 rounded-lg bg-emerald-500/20 border border-emerald-400/50 flex items-center justify-center text-emerald-300 shrink-0"
+          title="WhatsApp"
+        >
+          <MessageCircle className="w-4 h-4" />
+        </div>
+      );
+    }
+    if (isCall) {
+      return (
+        <div
+          className="w-8 h-8 rounded-lg bg-sky-500/20 border border-sky-400/50 flex items-center justify-center text-sky-300 shrink-0"
+          title="Phone Call"
+        >
+          <Phone className="w-4 h-4" />
+        </div>
+      );
+    }
+    if (isSpotify) {
+      return (
+        <div
+          className="w-8 h-8 rounded-lg bg-emerald-500/20 border border-emerald-400/50 flex items-center justify-center text-emerald-300 shrink-0"
+          title="Music"
+        >
+          <Music className="w-4 h-4" />
+        </div>
+      );
+    }
+    if (appId === 'google' || intent === 'SEARCH_WEB') {
+      return (
+        <div
+          className="w-8 h-8 rounded-lg bg-slate-200/10 border border-slate-300/30 flex items-center justify-center text-slate-200 shrink-0"
+          title="Web Search"
+        >
+          <Globe className="w-4 h-4" />
+        </div>
+      );
+    }
+    return null;
+  };
+
+  const renderReplyActions = () => {
+    if (isYouTube && searchQuery) {
+      return (
+        <div className="flex flex-wrap items-center gap-2 pt-2.5 border-t border-white/10">
+          <button
+            type="button"
+            onClick={() => {
+              jarvisAudio.playTerminalTick();
+              onSearchInApp?.('youtube', searchQuery, true);
+            }}
+            className="min-h-[34px] px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-medium text-white flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <Play className="w-3 h-3 fill-white" />
+            <span>Play First Video</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              jarvisAudio.playTerminalTick();
+              onSearchInApp?.('youtube', searchQuery, false);
+            }}
+            className="min-h-[34px] px-3 py-1 rounded-lg bg-white/5 hover:bg-white/15 border border-white/15 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <ListVideo className="w-3.5 h-3.5" />
+            <span>Show More</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              jarvisAudio.playTerminalTick();
+              onOpenExternalUrl?.(`https://www.youtube.com/results?search_query=${encodeURIComponent(searchQuery)}`);
+            }}
+            className="min-h-[34px] px-3 py-1 rounded-lg bg-white/5 hover:bg-white/15 border border-white/15 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <span>Open YouTube</span>
+            <ExternalLink className="w-3 h-3" />
+          </button>
+        </div>
+      );
+    }
+
+    if (isWhatsApp) {
+      return (
+        <div className="flex flex-wrap items-center gap-2 pt-2.5 border-t border-white/10">
+          <button
+            type="button"
+            onClick={() => {
+              jarvisAudio.playTerminalTick();
+              onRunQuickCommand?.('Open WhatsApp');
+            }}
+            className="min-h-[34px] px-3 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-xs font-medium text-emerald-200 flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <MessageCircle className="w-3.5 h-3.5" />
+            <span>Open WhatsApp</span>
+          </button>
+          {replyText && (
+            <button
+              type="button"
+              data-no-mic-kick="true"
+              onClick={() => (isSpeaking ? onStopSpeaking?.() : onReplaySpeech?.(replyText))}
+              className="min-h-[34px] px-3 py-1 rounded-lg bg-white/5 hover:bg-white/15 border border-white/15 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              {isSpeaking ? <Square className="w-3 h-3 fill-current" /> : <Volume2 className="w-3.5 h-3.5" />}
+              <span>{isSpeaking ? 'Stop' : 'Listen'}</span>
+            </button>
+          )}
+        </div>
+      );
+    }
+
+    const followUps = (latestLog?.quickFollowUps || []).slice(0, 2);
+    return (
+      <div className="flex flex-wrap items-center gap-2 pt-2.5 border-t border-white/10">
+        {replyText && (
+          <button
+            type="button"
+            data-no-mic-kick="true"
+            onClick={() => (isSpeaking ? onStopSpeaking?.() : onReplaySpeech?.(replyText))}
+            className="min-h-[34px] px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-medium text-white flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            {isSpeaking ? <Square className="w-3 h-3 fill-current" /> : <Volume2 className="w-3.5 h-3.5" />}
+            <span>{isSpeaking ? 'Stop' : 'Listen'}</span>
+          </button>
+        )}
+        {followUps.map((chip, idx) => (
+          <button
+            key={`${chip}-${idx}`}
+            type="button"
+            onClick={() => onRunQuickCommand?.(chip)}
+            className="min-h-[34px] px-3 py-1 rounded-lg bg-white/5 hover:bg-white/15 border border-white/15 text-xs font-medium text-slate-200 transition-colors cursor-pointer"
+          >
+            {chip}
+          </button>
+        ))}
+        {followUps.length === 0 && (
+          <button
+            type="button"
+            onClick={() => onRunQuickCommand?.('Open Camera Lens')}
+            className="min-h-[34px] px-3 py-1 rounded-lg bg-white/5 hover:bg-white/15 border border-white/15 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <Scan className="w-3.5 h-3.5" />
+            <span>Open Lens</span>
+          </button>
+        )}
+      </div>
+    );
+  };
 
   return (
-    <div className="relative w-full max-w-full min-w-0 flex flex-col items-center justify-center p-4 sm:p-6 border border-cyan-500/20 bg-gradient-to-b from-cyan-950/25 via-black/80 to-black/95 rounded-2xl shadow-[0_0_32px_rgba(0,240,255,0.08)] overflow-hidden">
-      {/* Corner Sci-Fi Tech Accents */}
-      <div className="absolute top-3 left-3 w-4 h-4 border-t-2 border-l-2 border-cyan-400" />
-      <div className="absolute top-3 right-3 w-4 h-4 border-t-2 border-r-2 border-cyan-400" />
-      <div className="absolute bottom-3 left-3 w-4 h-4 border-b-2 border-l-2 border-cyan-400" />
-      <div className="absolute bottom-3 right-3 w-4 h-4 border-b-2 border-r-2 border-cyan-400" />
-
-      {/* Top telemetry ticker */}
-      <div className="w-full flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-cyan-400/70 border-b border-cyan-900/40 pb-2 mb-6">
-        <div className="flex items-center gap-2 min-w-0">
-          <Activity className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-          <span className="truncate">CORE // MK-85 ARC REACTOR</span>
-        </div>
-        <div className="flex items-center gap-3 min-w-0">
-          <span className="flex items-center gap-1 truncate">
-            <Radio className={`w-3.5 h-3.5 shrink-0 ${isListening ? 'text-emerald-400' : 'text-slate-500'}`} />
-            <span className="truncate">WAKE WORD: <strong className="text-cyan-300 font-bold uppercase tracking-wider">"{wakeWord}"</strong></span>
-          </span>
-          <span className="hidden sm:inline text-slate-500">|</span>
-          <span className="hidden sm:inline text-slate-400">OUTPUT: {activeLanguage.toUpperCase()} VOICE / ENGLISH LOGS</span>
-        </div>
-      </div>
-
-      {/* Central Interactive Arc Reactor */}
-      <div className="relative my-2 flex items-center justify-center max-w-full">
-        {/* Outer Rotating Calibration Ring */}
-        <div
-          className={`w-48 h-48 sm:w-64 sm:h-64 rounded-full border border-dashed border-cyan-500/40 absolute flex items-center justify-center transition-all duration-700 ${
-            isSpeaking ? 'animate-spin-reverse-slow border-cyan-400' : 'animate-spin-slow'
-          } ${wakeWordDetected ? 'border-amber-400 shadow-[0_0_30px_rgba(245,158,11,0.5)]' : ''}`}
-        >
-          {/* Segment marks */}
-          <div className="absolute top-0 w-2 h-2 bg-cyan-400 -translate-y-1 shadow-[0_0_8px_#00f0ff]" />
-          <div className="absolute bottom-0 w-2 h-2 bg-cyan-400 translate-y-1 shadow-[0_0_8px_#00f0ff]" />
-          <div className="absolute left-0 w-2 h-2 bg-cyan-400 -translate-x-1 shadow-[0_0_8px_#00f0ff]" />
-          <div className="absolute right-0 w-2 h-2 bg-cyan-400 translate-x-1 shadow-[0_0_8px_#00f0ff]" />
+    <div className="w-full max-w-md mx-auto flex flex-col items-center justify-between gap-3 sm:gap-4 px-1">
+      {/* Flanked Listening Status Capsule */}
+      <div className="w-full flex items-center justify-center gap-2.5 pt-1">
+        <div className="flex items-center gap-0.5 h-4 opacity-70" aria-hidden="true">
+          {[0.4, 0.75, 1, 0.65, 0.45].map((h, idx) => (
+            <span
+              key={idx}
+              style={{
+                height: `${Math.round(h * 14)}px`,
+                animationDelay: `${idx * 0.14}s`,
+              }}
+              className={`w-[2px] rounded-full bg-slate-300 ${
+                isListening || isSpeaking || isProcessing ? 'animate-eq-bar' : 'opacity-45'
+              }`}
+            />
+          ))}
         </div>
 
-        {/* Secondary Inner Ring with Triangular Segments */}
-        <div className="w-40 h-40 sm:w-52 sm:h-52 rounded-full border-2 border-cyan-500/30 absolute flex items-center justify-center animate-spin-reverse-slow">
-          <div className="w-full h-full rounded-full border-t-2 border-b-2 border-cyan-400/60" />
-        </div>
-
-        {/* Pulsating Arc Reactor Core */}
-        <button
-          type="button"
-          data-no-mic-kick="true"
-          onClick={onToggleMic}
-          title={
-            wakeWordDetected
-              ? 'Active listening open (tap to return to standby)'
-              : isListening
-              ? `Always-On Standby for "${getPrimaryWakeDisplay(wakeWord)}" (tap to speak immediately)`
-              : 'Tap to enable Always-On Mic Standby'
-          }
-          className={`group relative w-32 h-32 sm:w-36 sm:h-36 rounded-full flex flex-col items-center justify-center cursor-pointer transition-all duration-500 z-10 ${
-            wakeWordDetected
-              ? 'bg-gradient-to-tr from-amber-600/40 via-amber-400/20 to-black shadow-[0_0_50px_rgba(245,158,11,0.7)] border-2 border-amber-400 animate-pulse-glow'
-              : isSpeaking
-              ? 'bg-gradient-to-tr from-cyan-600/40 via-sky-400/20 to-black shadow-[0_0_50px_rgba(0,240,255,0.7)] border-2 border-cyan-300'
-              : isListening
-              ? 'bg-slate-950/90 border border-emerald-500/45 hover:border-cyan-400/70'
-              : 'bg-black/80 border border-slate-700 hover:border-cyan-500/60'
-          }`}
-        >
-          {/* Inner Core Glow */}
-          <div
-            className={`w-20 h-20 rounded-full flex items-center justify-center transition-all duration-300 ${
-              wakeWordDetected
-                ? 'bg-amber-400/30'
-                : isSpeaking
-                ? 'bg-cyan-400/30'
-                : isListening
-                ? 'bg-emerald-950/50'
-                : 'bg-slate-800/40'
-            }`}
-          >
-            {isSpeaking ? (
-              <Volume2 className="w-8 h-8 text-cyan-300 animate-bounce" />
-            ) : isListening ? (
-              <Mic
-                className={`w-8 h-8 group-hover:scale-110 transition-transform ${
-                  wakeWordDetected ? 'text-amber-300' : 'text-emerald-400'
-                }`}
-              />
-            ) : (
-              <MicOff className="w-8 h-8 text-slate-500 group-hover:text-cyan-400 transition-colors" />
-            )}
-          </div>
-
-          <span className="text-[10px] font-orbitron font-bold tracking-widest mt-1 uppercase text-cyan-300/90">
-            {wakeWordDetected ? 'ACTIVE' : isSpeaking ? 'VOICE OUT' : isListening ? 'STANDBY ON' : 'OFFLINE'}
-          </span>
-        </button>
-      </div>
-
-      {/* Real-time Audio Frequency Spectrum Visualizer */}
-      <div className="w-full max-w-lg mt-6 px-4">
-        <canvas
-          ref={canvasRef}
-          width={400}
-          height={40}
-          className="w-full h-10 rounded border border-cyan-900/40 bg-black/50"
-        />
-      </div>
-
-      {/* Voice Status & Subtitle Cards */}
-      <div className="w-full max-w-xl mt-4 flex flex-col items-center text-center space-y-2">
-        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-mono bg-cyan-950/60 border border-cyan-500/30 text-cyan-300">
+        <div className="glass-silver-pill px-4 py-1.5 rounded-full flex items-center gap-2 max-w-[72%]">
           <span
-            className={`w-2 h-2 rounded-full ${
-              wakeWordDetected
-                ? 'bg-amber-400 animate-pulse'
-                : isSpeaking || isProcessing
-                ? 'bg-cyan-400 animate-pulse'
+            className={`w-2 h-2 rounded-full shrink-0 ${
+              isSpeaking || wakeWordDetected || isProcessing
+                ? 'bg-white shadow-[0_0_10px_#ffffff] animate-pulse'
                 : isListening
-                ? 'bg-emerald-400'
+                ? 'bg-slate-200 shadow-[0_0_8px_rgba(226,232,240,0.85)]'
                 : 'bg-slate-500'
             }`}
           />
-          <span>STATUS: {statusText.toUpperCase()}</span>
+          <span className="text-xs sm:text-[13px] font-medium text-slate-100 truncate tracking-wide">
+            {statusHeadline}
+          </span>
         </div>
 
-        {/* Quick 1-Tap Controls Row (Stop, Auto Call & Unread Alerts) */}
-        {(onStopSpeaking || onToggleBusyCallMode || onReadNotifications) && (
-          <div className="w-full flex flex-wrap items-center justify-center gap-2 pt-1">
-            {onStopSpeaking && (isSpeaking || isProcessing || wakeWordDetected) && (
+        <div className="flex items-center gap-0.5 h-4 opacity-70" aria-hidden="true">
+          {[0.45, 0.65, 1, 0.75, 0.4].map((h, idx) => (
+            <span
+              key={idx}
+              style={{
+                height: `${Math.round(h * 14)}px`,
+                animationDelay: `${idx * 0.16}s`,
+              }}
+              className={`w-[2px] rounded-full bg-slate-300 ${
+                isListening || isSpeaking || isProcessing ? 'animate-eq-bar' : 'opacity-45'
+              }`}
+            />
+          ))}
+        </div>
+      </div>
+
+      {/* Centerpiece: 3D Rotating Particle Sphere */}
+      <button
+        type="button"
+        data-no-mic-kick="true"
+        onClick={onToggleMic}
+        aria-label="Activate Jarvis Listening"
+        className="relative w-52 h-52 sm:w-64 sm:h-64 flex items-center justify-center rounded-full focus:outline-none cursor-pointer group my-0.5"
+      >
+        <canvas
+          ref={canvasRef}
+          className="w-full h-full block transition-transform duration-300 group-active:scale-95"
+        />
+      </button>
+
+      {/* Optional Critical Power / Urgent Alert (only if low battery or urgent tip) */}
+      {proactiveTip && proactiveTip.id === 'low-bat' && (
+        <div className="w-full glass-silver-card rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+          <span className="text-slate-200 truncate">{proactiveTip.detail}</span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={proactiveTip.onAction}
+              className="px-2.5 py-1 rounded-lg bg-white text-black font-semibold text-[11px] cursor-pointer"
+            >
+              {proactiveTip.actionLabel}
+            </button>
+            {onDismissProactiveTip && (
               <button
                 type="button"
-                data-no-mic-kick="true"
-                onClick={onStopSpeaking}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-red-400 bg-red-600/85 hover:bg-red-500 text-white text-[11px] font-mono font-bold transition-colors cursor-pointer shadow-[0_0_15px_rgba(239,68,68,0.45)]"
-                title="Stop speaking and cancel current task"
+                onClick={onDismissProactiveTip}
+                className="px-1.5 py-1 text-slate-400 hover:text-white cursor-pointer"
               >
-                <Square className="w-3 h-3 fill-current" />
-                <span>STOP</span>
-              </button>
-            )}
-            {onToggleBusyCallMode && (
-              <button
-                type="button"
-                onClick={onToggleBusyCallMode}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[11px] font-mono font-bold transition-colors cursor-pointer ${
-                  busyCallAutoEnabled
-                    ? 'border-amber-400/70 bg-amber-950/60 text-amber-200 hover:bg-amber-900/60'
-                    : 'border-slate-800 bg-slate-900/70 text-slate-300 hover:border-cyan-500/50 hover:text-cyan-200'
-                }`}
-              >
-                <PhoneCall className={`w-3.5 h-3.5 ${busyCallAutoEnabled ? 'text-amber-400' : 'text-slate-400'}`} />
-                <span>AUTO CALL: {busyCallAutoEnabled ? 'ON' : 'OFF'}</span>
-              </button>
-            )}
-            {onReadNotifications && (
-              <button
-                type="button"
-                onClick={onReadNotifications}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[11px] font-mono font-bold transition-colors cursor-pointer ${
-                  unreadNotificationsCount > 0
-                    ? 'border-cyan-400/70 bg-cyan-950/60 text-cyan-200 hover:bg-cyan-900/60'
-                    : 'border-slate-800 bg-slate-900/70 text-slate-300 hover:border-cyan-500/50 hover:text-cyan-200'
-                }`}
-              >
-                <Bell className={`w-3.5 h-3.5 ${unreadNotificationsCount > 0 ? 'text-cyan-300' : 'text-slate-400'}`} />
-                <span>ALERTS{unreadNotificationsCount > 0 ? ` (${unreadNotificationsCount})` : ''}</span>
+                ×
               </button>
             )}
           </div>
-        )}
+        </div>
+      )}
 
-        {/* Proactive Advisor Card ("Sir, Do This") */}
-        {proactiveTip && (
-          <div className="w-full p-3 rounded-lg bg-amber-950/20 border border-amber-500/40 text-left flex items-start justify-between gap-3">
-            <div className="flex items-start gap-2 min-w-0">
-              <Sparkles className="w-4 h-4 text-amber-400 mt-0.5 shrink-0" />
-              <div className="min-w-0">
-                <div className="text-[10px] font-mono uppercase tracking-wider text-amber-300 font-bold">
-                  {proactiveTip.title}
-                </div>
-                <div className="text-xs text-slate-200 leading-snug mt-0.5">
-                  {proactiveTip.detail}
-                </div>
-              </div>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              {proactiveTip.actionLabel && proactiveTip.onAction && (
-                <button
-                  type="button"
-                  onClick={proactiveTip.onAction}
-                  className="px-2.5 py-1 rounded-md bg-amber-500 hover:bg-amber-400 text-black text-[10px] font-mono font-bold transition-colors cursor-pointer"
-                >
-                  {proactiveTip.actionLabel}
-                </button>
-              )}
-              {onDismissProactiveTip && (
-                <button
-                  type="button"
-                  onClick={onDismissProactiveTip}
-                  className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
-                  title="Dismiss"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
+      {/* Clean 2-Card Conversation Stack (User Prompt + Jarvis Reply) */}
+      <div className="w-full space-y-2.5">
+        {/* Card 1: User Prompt */}
+        <div className="glass-silver-card rounded-2xl px-3.5 py-3 flex items-center gap-3">
+          <div className="w-9 h-9 rounded-xl bg-white/5 border border-white/15 flex items-center justify-center text-slate-200 shrink-0">
+            <AudioLines className="w-4 h-4" />
           </div>
-        )}
+          <p className="text-[13px] sm:text-sm text-slate-100 leading-snug line-clamp-2 flex-1">
+            {userPromptText}
+          </p>
+        </div>
 
-        {/* Hindi Speech Voice Bubble */}
-        {hindiSpeechText && (
-          <div className="w-full p-3 rounded-lg bg-cyan-900/20 border border-cyan-500/40 text-cyan-200 text-sm font-medium shadow-[0_0_20px_rgba(0,240,255,0.1)] flex items-start gap-2 text-left">
-            <Volume2 className="w-4 h-4 text-cyan-400 mt-0.5 shrink-0 animate-pulse" />
-            <div>
-              <div className="text-[10px] font-mono uppercase tracking-wider text-cyan-400/70 mb-0.5">
-                JARVIS VOICE RESPONSE ({activeLanguage.toUpperCase()}):
-              </div>
-              <div className="text-base text-cyan-100 font-sans leading-relaxed">
-                "{hindiSpeechText}"
-              </div>
+        {/* Card 2: Jarvis Reply + App Icon + Contextual Action Row */}
+        <div className="glass-silver-card rounded-2xl px-3.5 py-3 space-y-2.5">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-xl bg-white/8 border border-white/20 flex items-center justify-center text-white shrink-0 mt-0.5">
+              <Sparkles className="w-4 h-4" />
             </div>
+            <div className="flex-1 min-w-0">
+              <p className="text-[13px] sm:text-sm text-slate-100 leading-relaxed break-words">
+                {replyText}
+              </p>
+            </div>
+            {renderContextAppIcon()}
           </div>
-        )}
 
-        {/* English Execution Telemetry */}
-        {englishActionText && (
-          <div className="w-full p-2.5 rounded-lg bg-slate-900/60 border border-slate-700/60 text-slate-300 text-xs font-mono flex items-center justify-between text-left">
-            <div className="flex items-center gap-2">
-              <Shield className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              <span>EXECUTION: <strong className="text-slate-100">{englishActionText}</strong></span>
-            </div>
-            <span className="text-[10px] text-emerald-400 bg-emerald-950/80 px-2 py-0.5 rounded border border-emerald-500/30">
-              CONFIRMED
-            </span>
-          </div>
-        )}
+          {renderReplyActions()}
+        </div>
       </div>
     </div>
   );

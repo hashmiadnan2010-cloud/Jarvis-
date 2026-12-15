@@ -3,7 +3,6 @@ import {
   Bell,
   CalendarClock,
   Check,
-  ImagePlus,
   LayoutGrid,
   Lock,
   MessageSquare,
@@ -13,10 +12,7 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
-  User,
-  Users,
 } from 'lucide-react';
-import { OwnerPhoto, OwnerProfile } from '../types/jarvis';
 import { jarvisAudio } from '../utils/audioFx';
 import {
   AndroidBackgroundStatus,
@@ -25,13 +21,11 @@ import {
   deleteNativeReminder,
   enrollOwnerVoiceProfile,
   getNativeScheduledReminders,
-  getStoredOwnerProfile,
   lockDeviceScreen,
   pinJarvisHomeWidget,
   requestAccessibilityAutoSendPermission,
   requestNotificationListenerPermission,
   saveDeviceLockPin,
-  saveStoredOwnerProfile,
   scheduleNativeReminder,
   setAutoHangupBusyCall,
   setAutoReadNotifications,
@@ -46,12 +40,12 @@ import {
 } from '../utils/androidBridge';
 
 interface BossControlPanelProps {
-  ownerProfile: OwnerProfile;
-  onUpdateOwnerProfile: (profile: OwnerProfile) => void;
   bgStatus: AndroidBackgroundStatus;
   onRefreshBgStatus: () => void;
   onLockScreenUi?: () => void;
 }
+
+type BossSectionTab = 'voice_vault' | 'call_lock' | 'coach_routines';
 
 const VOICE_MATCH_STEPS: Array<{
   stepKey: 'step1' | 'step2' | 'step3';
@@ -65,13 +59,12 @@ const VOICE_MATCH_STEPS: Array<{
 ];
 
 export const BossControlPanel: React.FC<BossControlPanelProps> = ({
-  ownerProfile,
-  onUpdateOwnerProfile,
   bgStatus,
   onRefreshBgStatus,
   onLockScreenUi,
 }) => {
-  const [profileDraft, setProfileDraft] = useState<OwnerProfile>(ownerProfile);
+  const [activeSubTab, setActiveSubTab] = useState<BossSectionTab>('voice_vault');
+
   const [busyReasonInput, setBusyReasonInput] = useState<string>(
     bgStatus.busyCallReason || 'Hello, boss is busy right now. Boss is outside the home.'
   );
@@ -82,10 +75,8 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
   const [pinSavedMsg, setPinSavedMsg] = useState<string>('');
   const [lockActionMsg, setLockActionMsg] = useState<string>('');
   const [callSavedMsg, setCallSavedMsg] = useState<string>('');
-  const [vaultSavedMsg, setVaultSavedMsg] = useState<string>('');
-  const [photoLabelInput, setPhotoLabelInput] = useState<string>('');
 
-  // Guided 3-step Voice Match Wizard state + live audio level
+  // Guided 3-step Owner Voice Vault state + live audio level
   const [wizardStep, setWizardStep] = useState<number>(() => {
     const cnt = bgStatus.ownerVoiceSampleCount || 0;
     if (cnt >= 3) return 3;
@@ -107,7 +98,8 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
   const [coachEnabled, setCoachEnabled] = useState<boolean>(bgStatus.proactiveCoachEnabled !== false);
   const [breakMinutes, setBreakMinutes] = useState<number>(bgStatus.screenBreakMinutes || 25);
   const [breakMessage, setBreakMessage] = useState<string>(
-    bgStatus.screenBreakMessage || 'Sir, aapka screen time badh gaya hai. Thoda aankhon ko aaram dein aur paani pi lijiye.'
+    bgStatus.screenBreakMessage ||
+      'Sir, aapka screen time badh gaya hai. Thoda aankhon ko aaram dein aur paani pi lijiye.'
   );
   const [customSuggestions, setCustomSuggestions] = useState<string[]>(() => {
     try {
@@ -130,10 +122,6 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
   const refreshReminders = useCallback(() => {
     setReminders(getNativeScheduledReminders());
   }, []);
-
-  useEffect(() => {
-    setProfileDraft(ownerProfile);
-  }, [ownerProfile]);
 
   useEffect(() => {
     if (bgStatus.busyCallReason) {
@@ -201,119 +189,313 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
     };
   }, [onRefreshBgStatus, refreshReminders]);
 
-  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const maxDim = 520;
-        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-        const w = Math.max(1, Math.round(img.width * scale));
-        const h = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, w, h);
-          const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
-          const newPhoto: OwnerPhoto = {
-            id: `ph-${Date.now()}`,
-            label: photoLabelInput.trim() || file.name.replace(/\.[^.]+$/, '') || 'Adnan Photo',
-            dataUrl,
-            addedAt: new Date().toLocaleDateString(),
-          };
-          const saved = saveStoredOwnerProfile({
-            ...profileDraft,
-            photos: [newPhoto, ...(profileDraft.photos || [])].slice(0, 8),
-          });
-          setProfileDraft(saved);
-          onUpdateOwnerProfile(saved);
-          setPhotoLabelInput('');
-          setVaultSavedMsg('Photo saved to Boss Profile Vault!');
-          jarvisAudio.playTaskSuccess();
-        }
-      };
-      if (typeof reader.result === 'string') {
-        img.src = reader.result;
-      }
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
-  };
-
   const activeStepDef = VOICE_MATCH_STEPS[Math.max(0, Math.min(2, wizardStep - 1))];
 
   return (
-    <div className="space-y-5">
-      {/* Top Panel Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-cyan-900/50 pb-3">
+    <div className="space-y-4">
+      {/* Header */}
+      <div className="glass-silver-card rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-xl bg-cyan-950 border border-cyan-500/40 flex items-center justify-center shrink-0">
-            <ShieldCheck className="w-5 h-5 text-cyan-400" />
+          <div className="w-10 h-10 rounded-xl bg-white/10 border border-white/20 flex items-center justify-center shrink-0">
+            <ShieldCheck className="w-5 h-5 text-slate-100" />
           </div>
           <div>
-            <h2 className="font-orbitron font-bold text-sm sm:text-base tracking-wide text-white flex items-center gap-2">
-              BOSS CONTROL, CALL REASON &amp; VOICE SECURITY
-            </h2>
-            <p className="text-xs text-slate-400 font-mono">
-              WhatsApp voice messaging active (&quot;Hey Jarvis WhatsApp Mom: ...&quot;) + Automatic Call &amp; Study Coach
+            <h2 className="text-base font-bold tracking-tight text-white">Boss Vault &amp; Security Centre</h2>
+            <p className="text-xs text-slate-400">
+              Owner Voice Biometrics, Auto Call Handler, Screen Lock PIN &amp; Daily Coach
             </p>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
-          <button
-            type="button"
-            onClick={() => {
-              jarvisAudio.playTerminalTick();
-              const res = pinJarvisHomeWidget();
-              if (!res.supported) {
-                setWidgetPinMsg('Available on Android home screen (Widgets > J.A.R.V.I.S.).');
-              } else if (res.ok) {
-                setWidgetPinMsg('Widget pin prompt opened! Confirm "Add" on your home screen.');
-                jarvisAudio.playTaskSuccess();
-              } else {
-                setWidgetPinMsg('Long-press home screen > Widgets > drag J.A.R.V.I.S. Search Bar.');
-              }
-            }}
-            className="min-h-[44px] px-3 py-1.5 rounded-lg border border-cyan-500/50 bg-cyan-950/60 hover:bg-cyan-900/60 text-cyan-200 font-bold flex items-center gap-1.5 cursor-pointer"
-          >
-            <LayoutGrid className="w-4 h-4 text-cyan-300" />
-            <span>ADD HOME WIDGET</span>
-          </button>
+        <div className="flex flex-wrap items-center gap-2 text-xs">
           <span
-            className={`min-h-[44px] px-2.5 py-1.5 rounded-lg border flex items-center ${
+            className={`min-h-[38px] px-3 rounded-xl border flex items-center font-medium ${
               bgStatus.hasOwnerVoiceProfile
                 ? 'border-emerald-500/40 bg-emerald-950/50 text-emerald-300'
-                : 'border-amber-500/40 bg-amber-950/30 text-amber-300'
+                : 'border-amber-500/40 bg-amber-950/30 text-amber-200'
             }`}
           >
             {bgStatus.hasOwnerVoiceProfile
-              ? `VOICE MATCH ARMED (${bgStatus.ownerVoiceSampleCount || 1})`
-              : 'VOICE MATCH NOT SET'}
+              ? `Owner Voice Armed (${bgStatus.ownerVoiceSampleCount || 1})`
+              : 'Owner Voice Not Set'}
+          </span>
+          <span
+            className={`min-h-[38px] px-3 rounded-xl border flex items-center font-medium ${
+              bgStatus.busyCallAutoEnabled
+                ? 'border-emerald-500/40 bg-emerald-950/50 text-emerald-300'
+                : 'border-white/15 bg-white/5 text-slate-300'
+            }`}
+          >
+            Auto Call: {bgStatus.busyCallAutoEnabled ? 'ON' : 'OFF'}
           </span>
         </div>
       </div>
-      {widgetPinMsg && (
-        <div className="text-[11px] font-mono text-emerald-300 -mt-2">{widgetPinMsg}</div>
+
+      {/* Separated Section Tabs inside Boss Vault */}
+      <div className="grid grid-cols-3 gap-2">
+        {[
+          { id: 'voice_vault' as const, label: 'Owner Voice Vault', icon: Mic },
+          { id: 'call_lock' as const, label: 'Auto Call & Lock', icon: PhoneCall },
+          { id: 'coach_routines' as const, label: 'Coach & Routines', icon: CalendarClock },
+        ].map((tab) => {
+          const Icon = tab.icon;
+          const active = activeSubTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                jarvisAudio.playTerminalTick();
+                setActiveSubTab(tab.id);
+              }}
+              className={`min-h-[46px] px-3 py-2 rounded-xl border flex items-center justify-center gap-2 text-xs font-semibold transition-all cursor-pointer ${
+                active
+                  ? 'bg-white text-black border-white shadow-[0_0_20px_rgba(255,255,255,0.2)]'
+                  : 'glass-silver-card text-slate-300 hover:text-white border-white/15'
+              }`}
+            >
+              <Icon className="w-4 h-4 shrink-0" />
+              <span className="truncate">{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* SUB-TAB 1: OWNER VOICE VAULT */}
+      {activeSubTab === 'voice_vault' && (
+        <div className="glass-silver-card rounded-2xl p-4 sm:p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/10">
+            <div>
+              <h3 className="text-sm font-bold text-white">Owner Voice Vault (Biometric Match)</h3>
+              <p className="text-xs text-slate-400">
+                Enroll normal + low/sleepy vocal tones so only your voice can unlock or command Jarvis
+              </p>
+            </div>
+            <span
+              className={`text-xs px-2.5 py-1 rounded-lg border font-medium ${
+                bgStatus.hasOwnerVoiceProfile
+                  ? 'border-emerald-500/40 bg-emerald-950/60 text-emerald-300'
+                  : 'border-amber-500/40 bg-amber-950/30 text-amber-200'
+              }`}
+            >
+              {bgStatus.hasOwnerVoiceProfile
+                ? `${bgStatus.ownerVoiceSampleCount || 1} Samples${bgStatus.hasSleepyToneSample ? ' + Low Tone' : ''}`
+                : 'Setup Required'}
+            </span>
+          </div>
+
+          {/* 3-Step Guided Phrase Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            {VOICE_MATCH_STEPS.map((st) => {
+              const isActive = wizardStep === st.stepNum;
+              const isDone =
+                Boolean(completedSteps[st.stepKey]) || (bgStatus.ownerVoiceSampleCount || 0) >= st.stepNum;
+              return (
+                <button
+                  key={st.stepKey}
+                  type="button"
+                  disabled={voiceAuthState.status === 'listening'}
+                  onClick={() => setWizardStep(st.stepNum)}
+                  className={`min-h-[54px] p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                    isActive
+                      ? 'border-white/60 bg-white/10'
+                      : isDone
+                      ? 'border-emerald-500/40 bg-emerald-950/25'
+                      : 'border-white/10 bg-black/40 hover:border-white/25'
+                  }`}
+                >
+                  <div className="flex items-center justify-between text-[11px] font-mono">
+                    <span className={isActive ? 'text-white font-bold' : 'text-slate-400'}>
+                      STEP {st.stepNum}
+                    </span>
+                    {isDone && <Check className="w-3.5 h-3.5 text-emerald-400" />}
+                  </div>
+                  <div className="text-xs text-slate-200 mt-1 truncate">&quot;{st.phrase}&quot;</div>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Active Step Record Box + Live Level Bar */}
+          <div className="p-4 rounded-xl border border-white/15 bg-black/50 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-semibold text-slate-300">{activeStepDef.title}</div>
+                <div className="text-sm text-white font-medium mt-0.5">
+                  Tap Record &amp; say: <span className="text-emerald-300">&quot;{activeStepDef.phrase}&quot;</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={voiceAuthState.status === 'listening'}
+                onClick={() => {
+                  if (!bgStatus.isNativeAndroid) {
+                    setVoiceAuthState({
+                      status: 'error',
+                      message: 'Voice Match biometric enrollment requires the Android APK.',
+                    });
+                    return;
+                  }
+                  setVoiceAuthState({
+                    status: 'listening',
+                    message: `Speak naturally: "${activeStepDef.phrase}"`,
+                  });
+                  enrollOwnerVoiceProfile(activeStepDef.stepKey);
+                }}
+                className="min-h-[44px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-black text-xs font-bold flex items-center justify-center gap-2 shrink-0 cursor-pointer"
+              >
+                <Mic className="w-4 h-4" />
+                <span>
+                  {voiceAuthState.status === 'listening' ? 'Listening...' : `Record Step ${activeStepDef.stepNum}`}
+                </span>
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] font-mono text-slate-400">
+                <span>
+                  MIC LEVEL (
+                  {voiceLevel.phase === 'capturing'
+                    ? 'VOICE DETECTED'
+                    : voiceLevel.phase === 'waiting'
+                    ? 'WAITING...'
+                    : 'IDLE'}
+                  )
+                </span>
+                <span>{voiceLevel.level}%</span>
+              </div>
+              <div className="w-full h-2 rounded-full bg-slate-900 overflow-hidden border border-white/10">
+                <div
+                  className={`h-full transition-all duration-100 ${
+                    voiceLevel.phase === 'capturing' ? 'bg-emerald-400' : 'bg-slate-300'
+                  }`}
+                  style={{ width: `${Math.min(100, Math.max(0, voiceLevel.level))}%` }}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={voiceAuthState.status === 'listening'}
+              onClick={() => {
+                if (!bgStatus.isNativeAndroid) {
+                  setVoiceAuthState({
+                    status: 'error',
+                    message: 'Low/sleepy tone calibration requires the Android APK.',
+                  });
+                  return;
+                }
+                setVoiceAuthState({
+                  status: 'listening',
+                  message: 'Speak softly in your low / sleepy voice...',
+                });
+                enrollOwnerVoiceProfile('sleepy');
+              }}
+              className="min-h-[44px] px-3.5 rounded-xl border border-white/20 bg-white/8 hover:bg-white/14 disabled:opacity-50 text-slate-100 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Sparkles className="w-4 h-4" />
+              <span>{bgStatus.hasSleepyToneSample ? 'Update Low / Sleepy Tone' : 'Add Low / Sleepy Tone'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={voiceAuthState.status === 'listening'}
+              onClick={() => {
+                if (!bgStatus.isNativeAndroid) {
+                  setVoiceAuthState({
+                    status: 'error',
+                    message: 'Owner voice match verification requires the Android APK.',
+                  });
+                  return;
+                }
+                setVoiceAuthState({
+                  status: 'listening',
+                  message: 'Speak to verify Owner Match vs Stranger...',
+                });
+                testOwnerVoiceMatch();
+              }}
+              className="min-h-[44px] px-3.5 rounded-xl border border-amber-500/40 bg-amber-950/35 hover:bg-amber-900/45 disabled:opacity-50 text-amber-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              <span>Test Match</span>
+            </button>
+
+            {bgStatus.hasOwnerVoiceProfile && (
+              <button
+                type="button"
+                onClick={() => {
+                  clearOwnerVoiceProfile();
+                  setCompletedSteps({});
+                  setWizardStep(1);
+                  onRefreshBgStatus();
+                  setVoiceAuthState({ status: 'cleared', message: 'Owner voice profile cleared.' });
+                }}
+                className="min-h-[44px] px-3.5 rounded-xl border border-red-500/40 bg-red-950/35 hover:bg-red-900/45 text-red-200 text-xs font-semibold cursor-pointer"
+              >
+                Reset Voice Profile
+              </button>
+            )}
+          </div>
+
+          <div className="space-y-2.5 pt-2 border-t border-white/10">
+            <label className="min-h-[44px] flex items-center justify-between gap-3 cursor-pointer text-xs text-slate-200">
+              <span>Owner Voice Required to Lock &amp; Unlock Phone</span>
+              <input
+                type="checkbox"
+                checked={Boolean(bgStatus.ownerVoiceLockEnabled)}
+                disabled={!bgStatus.hasOwnerVoiceProfile && bgStatus.isNativeAndroid}
+                onChange={(e) => {
+                  setOwnerVoiceLockEnabled(e.target.checked);
+                  onRefreshBgStatus();
+                }}
+                className="w-5 h-5 accent-emerald-400 cursor-pointer shrink-0"
+              />
+            </label>
+            <label className="min-h-[44px] flex items-center justify-between gap-3 cursor-pointer text-xs text-slate-200">
+              <span>Strict Owner Shield (Others get &quot;Owner did not match&quot;)</span>
+              <input
+                type="checkbox"
+                checked={Boolean(bgStatus.ownerCommandShieldEnabled)}
+                disabled={!bgStatus.hasOwnerVoiceProfile && bgStatus.isNativeAndroid}
+                onChange={(e) => {
+                  setOwnerCommandShieldEnabled(e.target.checked);
+                  onRefreshBgStatus();
+                }}
+                className="w-5 h-5 accent-white cursor-pointer shrink-0"
+              />
+            </label>
+          </div>
+
+          {voiceAuthState.message && (
+            <div
+              className={`text-xs font-medium ${
+                voiceAuthState.status === 'error' ||
+                voiceAuthState.status === 'failed' ||
+                voiceAuthState.status === 'mismatch'
+                  ? 'text-red-300'
+                  : voiceAuthState.status === 'listening'
+                  ? 'text-amber-300'
+                  : 'text-emerald-300'
+              }`}
+            >
+              {voiceAuthState.message}
+            </div>
+          )}
+        </div>
       )}
 
-      {/* Main Two-Column Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        {/* Column 1: Auto-Call + WhatsApp Follow-Up + Lock Screen + Google/Siri 3-Step Voice Match */}
-        <div className="space-y-4">
-          {/* 1. Auto Call Handler & WhatsApp Follow-Up */}
-          <div className="p-4 rounded-xl border border-amber-500/40 bg-amber-950/10 space-y-3">
-            <div className="flex items-center justify-between">
+      {/* SUB-TAB 2: AUTO CALL HANDLER & LOCK SCREEN */}
+      {activeSubTab === 'call_lock' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* Auto Call Handler & WhatsApp Follow-Up */}
+          <div className="glass-silver-card rounded-2xl p-4 sm:p-5 space-y-3.5">
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/10">
               <div className="flex items-center gap-2">
-                <PhoneCall className="w-4 h-4 text-amber-400" />
-                <span className="font-orbitron font-bold text-xs text-amber-300 tracking-wide">
-                  AUTO CALL HANDLER &amp; WHATSAPP FOLLOW-UP
-                </span>
+                <PhoneCall className="w-4 h-4 text-amber-300" />
+                <h3 className="text-sm font-bold text-white">Auto Call &amp; WhatsApp Handler</h3>
               </div>
-              <label className="flex items-center gap-2 cursor-pointer text-xs font-mono text-amber-200">
+              <label className="min-h-[44px] flex items-center gap-2 cursor-pointer text-xs font-semibold text-amber-200">
                 <span>{bgStatus.busyCallAutoEnabled ? 'ON' : 'OFF'}</span>
                 <input
                   type="checkbox"
@@ -325,14 +507,16 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
                     setCallSavedMsg(checked ? 'Auto-Call Handler ARMED!' : 'Auto-Call Handler turned OFF.');
                     if (checked) jarvisAudio.playTaskSuccess();
                   }}
-                  className="w-4 h-4 accent-amber-400 cursor-pointer"
+                  className="w-5 h-5 accent-amber-400 cursor-pointer"
                 />
               </label>
             </div>
-            <p className="text-xs text-slate-300">
-              When active, JARVIS answers incoming calls on loudspeaker, speaks your busy reason clearly, hangs up, and automatically sends your WhatsApp follow-up to the caller.
+
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Automatically answers incoming calls on loudspeaker, speaks your busy reason, hangs up cleanly, and dispatches your WhatsApp follow-up to the caller.
             </p>
-            <div className="flex flex-wrap gap-1.5">
+
+            <div className="flex flex-wrap gap-2">
               {[
                 { label: 'Outside Home', full: 'Hello, boss is busy right now. Boss is outside the home.' },
                 { label: 'Taking a Bath', full: 'Hello, boss is busy right now. Boss is taking a bath.' },
@@ -349,40 +533,44 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
                     setCallSavedMsg(`Reason set: "${preset.label}"`);
                     jarvisAudio.playTaskSuccess();
                   }}
-                  className="px-2.5 py-1 rounded-lg bg-amber-900/35 hover:bg-amber-800/50 border border-amber-600/40 text-[11px] font-mono text-amber-200 cursor-pointer"
+                  className="min-h-[38px] px-3 rounded-xl bg-white/5 hover:bg-white/12 border border-white/15 text-xs text-slate-200 cursor-pointer"
                 >
                   {preset.label}
                 </button>
               ))}
             </div>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={busyReasonInput}
-                onChange={(e) => {
-                  setBusyReasonInput(e.target.value);
-                  setCallSavedMsg('');
-                }}
-                placeholder="Type call busy message for callers..."
-                className="flex-1 bg-slate-900 border border-amber-900/60 text-xs text-amber-100 px-3 py-2 rounded-lg font-mono focus:outline-none focus:border-amber-400"
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  setBusyCallAutoMode(Boolean(bgStatus.busyCallAutoEnabled), busyReasonInput);
-                  onRefreshBgStatus();
-                  setCallSavedMsg('Call reason saved!');
-                  jarvisAudio.playTaskSuccess();
-                }}
-                className="px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-black text-xs font-mono font-bold transition-colors cursor-pointer"
-              >
-                SAVE
-              </button>
+
+            <div className="space-y-1.5">
+              <label className="text-xs text-slate-400 block">Caller Spoken Busy Message</label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={busyReasonInput}
+                  onChange={(e) => {
+                    setBusyReasonInput(e.target.value);
+                    setCallSavedMsg('');
+                  }}
+                  placeholder="Type call busy message for callers..."
+                  className="flex-1 min-h-[44px] bg-black/55 border border-white/15 text-xs text-white px-3 rounded-xl focus:outline-none focus:border-white/40"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBusyCallAutoMode(Boolean(bgStatus.busyCallAutoEnabled), busyReasonInput);
+                    onRefreshBgStatus();
+                    setCallSavedMsg('Call reason saved!');
+                    jarvisAudio.playTaskSuccess();
+                  }}
+                  className="min-h-[44px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-black text-xs font-bold cursor-pointer"
+                >
+                  Save
+                </button>
+              </div>
             </div>
 
-            <div className="pt-2 space-y-2 border-t border-amber-900/30">
-              <label className="flex items-center justify-between cursor-pointer text-xs font-mono text-slate-300">
-                <span>Auto Hang-Up After Speaking Busy Reason</span>
+            <div className="pt-2 space-y-2.5 border-t border-white/10">
+              <label className="min-h-[40px] flex items-center justify-between cursor-pointer text-xs text-slate-200">
+                <span>Auto Hang-Up After Speaking Reason</span>
                 <input
                   type="checkbox"
                   checked={Boolean(bgStatus.autoHangupAfterBusyCall)}
@@ -390,13 +578,13 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
                     setAutoHangupBusyCall(e.target.checked);
                     onRefreshBgStatus();
                   }}
-                  className="w-4 h-4 accent-amber-400 cursor-pointer"
+                  className="w-5 h-5 accent-amber-400 cursor-pointer"
                 />
               </label>
 
-              <label className="flex items-center justify-between cursor-pointer text-xs font-mono text-emerald-200">
+              <label className="min-h-[40px] flex items-center justify-between cursor-pointer text-xs text-emerald-200">
                 <span className="flex items-center gap-1.5">
-                  <MessageSquare className="w-3.5 h-3.5 text-emerald-400" />
+                  <MessageSquare className="w-4 h-4 text-emerald-400" />
                   Auto-Send WhatsApp After Busy Call
                 </span>
                 <input
@@ -406,7 +594,7 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
                     setAutoWhatsAppBusyCall(e.target.checked);
                     onRefreshBgStatus();
                   }}
-                  className="w-4 h-4 accent-emerald-400 cursor-pointer"
+                  className="w-5 h-5 accent-emerald-400 cursor-pointer"
                 />
               </label>
 
@@ -419,23 +607,24 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
                     setCallSavedMsg('');
                   }}
                   placeholder="WhatsApp message sent automatically to caller..."
-                  className="flex-1 bg-slate-900 border border-emerald-900/60 text-xs text-emerald-100 px-3 py-1.5 rounded-lg font-mono focus:outline-none focus:border-emerald-400"
+                  className="flex-1 min-h-[44px] bg-black/55 border border-white/15 text-xs text-white px-3 rounded-xl focus:outline-none focus:border-emerald-400/60"
                 />
                 <button
                   type="button"
                   onClick={() => {
                     setBusyCallWhatsAppMessage(waFollowUpMsg);
+                    setAutoWhatsAppBusyCall(true);
                     onRefreshBgStatus();
                     setCallSavedMsg('WhatsApp follow-up message saved!');
                     jarvisAudio.playTaskSuccess();
                   }}
-                  className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-mono font-bold transition-colors cursor-pointer"
+                  className="min-h-[44px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-bold cursor-pointer"
                 >
-                  SAVE WA
+                  Save WA
                 </button>
               </div>
 
-              <label className="flex items-center justify-between cursor-pointer text-xs font-mono text-slate-300">
+              <label className="min-h-[40px] flex items-center justify-between cursor-pointer text-xs text-slate-300">
                 <span>Auto-Read Important Notifications (Filter OTP/Spam)</span>
                 <input
                   type="checkbox"
@@ -444,75 +633,74 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
                     setAutoReadNotifications(e.target.checked);
                     onRefreshBgStatus();
                   }}
-                  className="w-4 h-4 accent-cyan-400 cursor-pointer"
+                  className="w-5 h-5 accent-white cursor-pointer"
                 />
               </label>
 
-              <div className="flex flex-wrap gap-2 pt-1 text-[10px] font-mono">
+              <div className="flex flex-wrap gap-2 pt-1 text-[11px]">
                 <button
                   type="button"
                   onClick={() => {
                     jarvisAudio.playTerminalTick();
                     requestNotificationListenerPermission();
                   }}
-                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border cursor-pointer ${
+                  className={`min-h-[40px] flex items-center gap-1.5 px-3 rounded-xl border cursor-pointer ${
                     bgStatus.hasNotificationListenerPermission
                       ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-300'
-                      : 'border-amber-500/40 bg-slate-900 text-amber-200 hover:border-amber-400'
+                      : 'border-amber-500/40 bg-black/50 text-amber-200'
                   }`}
                 >
                   <Bell className="w-3.5 h-3.5" />
                   <span>
-                    Smart Notifications:{' '}
-                    {bgStatus.isNativeAndroid ? (bgStatus.hasNotificationListenerPermission ? 'GRANTED' : 'ENABLE') : 'APK'}
+                    Notifications:{' '}
+                    {bgStatus.isNativeAndroid ? (bgStatus.hasNotificationListenerPermission ? 'Granted' : 'Enable') : 'APK'}
                   </span>
                 </button>
                 <span
-                  className={`px-2.5 py-1.5 rounded-lg border ${
+                  className={`min-h-[40px] px-3 rounded-xl border flex items-center ${
                     bgStatus.hasAnswerCallsPermission
                       ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-300'
-                      : 'border-slate-700 bg-slate-900 text-slate-400'
+                      : 'border-white/15 bg-black/40 text-slate-400'
                   }`}
                 >
-                  Answer Calls: {bgStatus.hasAnswerCallsPermission ? 'READY' : 'APK'}
+                  Answer Calls: {bgStatus.hasAnswerCallsPermission ? 'Ready' : 'APK'}
                 </span>
                 <span
-                  className={`px-2.5 py-1.5 rounded-lg border ${
+                  className={`min-h-[40px] px-3 rounded-xl border flex items-center ${
                     bgStatus.hasCallLogPermission
                       ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-300'
-                      : 'border-slate-700 bg-slate-900 text-slate-400'
+                      : 'border-white/15 bg-black/40 text-slate-400'
                   }`}
                 >
-                  Caller ID Log: {bgStatus.hasCallLogPermission ? 'READY' : 'APK'}
+                  Caller ID: {bgStatus.hasCallLogPermission ? 'Ready' : 'APK'}
                 </span>
               </div>
             </div>
-            {callSavedMsg && <div className="text-[11px] font-mono text-emerald-300">{callSavedMsg}</div>}
+            {callSavedMsg && <div className="text-xs text-emerald-300 font-medium">{callSavedMsg}</div>}
           </div>
 
-          {/* 2. Phone Lock Screen & Voice Lock/Unlock */}
-          <div className="p-4 rounded-xl border border-cyan-500/35 bg-black/60 space-y-3">
-            <div className="flex items-center justify-between">
+          {/* Phone Lock Screen & PIN */}
+          <div className="glass-silver-card rounded-2xl p-4 sm:p-5 space-y-3.5">
+            <div className="flex items-center justify-between pb-2 border-b border-white/10">
               <div className="flex items-center gap-2">
-                <Lock className="w-4 h-4 text-cyan-400" />
-                <span className="font-orbitron font-bold text-xs text-cyan-300 tracking-wide">
-                  LOCK SCREEN &amp; VOICE LOCK / UNLOCK
-                </span>
+                <Lock className="w-4 h-4 text-slate-200" />
+                <h3 className="text-sm font-bold text-white">Device Lock &amp; Security PIN</h3>
               </div>
               <span
-                className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
+                className={`text-xs px-2.5 py-1 rounded-lg border ${
                   bgStatus.hasDeviceLockPin
-                    ? 'border-emerald-500/40 bg-emerald-950/70 text-emerald-300'
-                    : 'border-amber-500/40 bg-slate-900 text-amber-300'
+                    ? 'border-emerald-500/40 bg-emerald-950/60 text-emerald-300'
+                    : 'border-amber-500/40 bg-black/50 text-amber-200'
                 }`}
               >
-                {bgStatus.hasDeviceLockPin ? 'PIN SAVED ON DEVICE' : 'PIN NOT SET'}
+                {bgStatus.hasDeviceLockPin ? 'PIN Saved' : 'PIN Not Set'}
               </span>
             </div>
-            <p className="text-xs text-slate-400">
-              Say <span className="text-cyan-300 font-mono">&quot;Phone lock ho jao&quot;</span> or{' '}
-              <span className="text-cyan-300 font-mono">&quot;Unlock phone&quot;</span> to lock/unlock with your voice + PIN.
+
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Saved locally inside your device for hands-free Voice Unlock and unattended Auto-WhatsApp follow-up when your phone is locked.
             </p>
+
             <div className="flex gap-2">
               <input
                 type="password"
@@ -524,7 +712,7 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
                   setPinSavedMsg('');
                 }}
                 placeholder="Enter device lock PIN (4-8 digits)"
-                className="flex-1 bg-slate-900 border border-cyan-900 text-xs text-cyan-200 px-3 py-2 rounded-lg font-mono focus:outline-none focus:border-cyan-400"
+                className="flex-1 min-h-[44px] bg-black/55 border border-white/15 text-xs text-white px-3 rounded-xl font-mono focus:outline-none focus:border-white/40"
               />
               <button
                 type="button"
@@ -540,14 +728,14 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
                   setPinSavedMsg('Lock PIN saved securely on device!');
                   jarvisAudio.playTaskSuccess();
                 }}
-                className="px-3.5 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-black text-xs font-mono font-bold transition-colors cursor-pointer"
+                className="min-h-[44px] px-4 rounded-xl bg-white hover:bg-slate-200 text-black text-xs font-bold cursor-pointer"
               >
-                SAVE PIN
+                Save PIN
               </button>
             </div>
-            {pinSavedMsg && <div className="text-[11px] font-mono text-emerald-300">{pinSavedMsg}</div>}
+            {pinSavedMsg && <div className="text-xs text-emerald-300 font-medium">{pinSavedMsg}</div>}
 
-            <div className="flex flex-wrap gap-2 pt-1">
+            <div className="flex flex-wrap gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => {
@@ -563,10 +751,10 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
                     setLockActionMsg('Phone screen locked!');
                   }
                 }}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-950/60 hover:bg-red-900/70 border border-red-500/40 text-red-200 text-xs font-mono font-bold cursor-pointer"
+                className="min-h-[44px] flex items-center gap-2 px-4 rounded-xl bg-red-950/60 hover:bg-red-900/70 border border-red-500/40 text-red-200 text-xs font-semibold cursor-pointer"
               >
-                <Lock className="w-3.5 h-3.5" />
-                <span>LOCK PHONE NOW</span>
+                <Lock className="w-4 h-4" />
+                <span>Lock Phone Now</span>
               </button>
               <button
                 type="button"
@@ -574,265 +762,35 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
                   jarvisAudio.playTerminalTick();
                   requestAccessibilityAutoSendPermission();
                 }}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-mono cursor-pointer ${
+                className={`min-h-[44px] flex items-center gap-2 px-4 rounded-xl border text-xs font-semibold cursor-pointer ${
                   bgStatus.accessibilityEnabled
                     ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-300'
-                    : 'border-amber-500/40 bg-slate-900 text-amber-200 hover:border-amber-400'
+                    : 'border-amber-500/40 bg-black/50 text-amber-200'
                 }`}
               >
-                <Sparkles className="w-3.5 h-3.5" />
+                <Sparkles className="w-4 h-4" />
                 <span>
-                  Accessibility Lock &amp; Auto-Send:{' '}
-                  {bgStatus.isNativeAndroid ? (bgStatus.accessibilityEnabled ? 'ACTIVE' : 'ENABLE') : 'APK'}
+                  Auto-Send &amp; Lock Accessibility:{' '}
+                  {bgStatus.isNativeAndroid ? (bgStatus.accessibilityEnabled ? 'Active' : 'Enable') : 'APK'}
                 </span>
               </button>
             </div>
-            {lockActionMsg && <div className="text-[11px] font-mono text-cyan-300">{lockActionMsg}</div>}
-          </div>
-
-          {/* 3. Google / Siri 3-Step Guided Owner Voice Match */}
-          <div className="p-4 rounded-xl border border-emerald-500/35 bg-emerald-950/10 space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                <span className="font-orbitron font-bold text-xs text-emerald-300 tracking-wide">
-                  VOICE MATCH WIZARD (GOOGLE / SIRI STYLE)
-                </span>
-              </div>
-              <span
-                className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
-                  bgStatus.hasOwnerVoiceProfile
-                    ? 'border-emerald-500/40 bg-emerald-950/80 text-emerald-300'
-                    : 'border-amber-500/40 bg-slate-900 text-amber-300'
-                }`}
-              >
-                {bgStatus.hasOwnerVoiceProfile
-                  ? `${bgStatus.ownerVoiceSampleCount || 1} SAMPLES${bgStatus.hasSleepyToneSample ? ' + LOW' : ''}`
-                  : 'SETUP REQUIRED'}
-              </span>
-            </div>
-
-            {/* 3-Step Guided Phrase Cards */}
-            <div className="grid grid-cols-3 gap-2">
-              {VOICE_MATCH_STEPS.map((st) => {
-                const isActive = wizardStep === st.stepNum;
-                const isDone = Boolean(completedSteps[st.stepKey]) || (bgStatus.ownerVoiceSampleCount || 0) >= st.stepNum;
-                return (
-                  <button
-                    key={st.stepKey}
-                    type="button"
-                    disabled={voiceAuthState.status === 'listening'}
-                    onClick={() => setWizardStep(st.stepNum)}
-                    className={`p-2 rounded-lg border text-left transition-all cursor-pointer ${
-                      isActive
-                        ? 'border-emerald-400 bg-emerald-950/70'
-                        : isDone
-                        ? 'border-emerald-600/40 bg-emerald-950/30'
-                        : 'border-slate-800 bg-slate-900/70 hover:border-slate-600'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between text-[10px] font-mono">
-                      <span className={isActive ? 'text-emerald-300 font-bold' : 'text-slate-400'}>
-                        STEP {st.stepNum}
-                      </span>
-                      {isDone && <Check className="w-3 h-3 text-emerald-400" />}
-                    </div>
-                    <div className="text-[11px] font-mono text-white mt-0.5 truncate">&quot;{st.phrase}&quot;</div>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Active Guided Phrase Prompt + Live Audio Meter */}
-            <div className="p-3 rounded-lg border border-emerald-500/30 bg-black/60 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <div className="text-[11px] font-mono text-emerald-300 font-bold">{activeStepDef.title}</div>
-                  <div className="text-xs text-white font-semibold mt-0.5">
-                    Tap Record &amp; say: <span className="text-cyan-300">&quot;{activeStepDef.phrase}&quot;</span>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  disabled={voiceAuthState.status === 'listening'}
-                  onClick={() => {
-                    if (!bgStatus.isNativeAndroid) {
-                      setVoiceAuthState({
-                        status: 'error',
-                        message: 'Guided Voice Match enrollment requires the Android APK.',
-                      });
-                      return;
-                    }
-                    setVoiceAuthState({
-                      status: 'listening',
-                      message: `Speak naturally: "${activeStepDef.phrase}"`,
-                    });
-                    enrollOwnerVoiceProfile(activeStepDef.stepKey);
-                  }}
-                  className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-black text-xs font-mono font-bold shrink-0 cursor-pointer"
-                >
-                  <Mic className="w-3.5 h-3.5" />
-                  <span>{voiceAuthState.status === 'listening' ? 'LISTENING...' : `RECORD STEP ${activeStepDef.stepNum}`}</span>
-                </button>
-              </div>
-
-              {/* Live Mic Audio Level Bar */}
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
-                  <span>
-                    MIC LEVEL ({voiceLevel.phase === 'capturing' ? 'VOICE DETECTED' : voiceLevel.phase === 'waiting' ? 'WAITING FOR VOICE...' : 'IDLE'})
-                  </span>
-                  <span>{voiceLevel.level}%</span>
-                </div>
-                <div className="w-full h-2 rounded-full bg-slate-900 overflow-hidden border border-emerald-900/50">
-                  <div
-                    className={`h-full transition-all duration-100 ${
-                      voiceLevel.phase === 'capturing' ? 'bg-emerald-400' : 'bg-cyan-400'
-                    } ${
-                      voiceLevel.level <= 2
-                        ? 'w-0'
-                        : voiceLevel.level < 15
-                        ? 'w-1/12'
-                        : voiceLevel.level < 25
-                        ? 'w-2/12'
-                        : voiceLevel.level < 35
-                        ? 'w-3/12'
-                        : voiceLevel.level < 45
-                        ? 'w-5/12'
-                        : voiceLevel.level < 58
-                        ? 'w-6/12'
-                        : voiceLevel.level < 70
-                        ? 'w-8/12'
-                        : voiceLevel.level < 85
-                        ? 'w-10/12'
-                        : 'w-full'
-                    }`}
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={voiceAuthState.status === 'listening'}
-                onClick={() => {
-                  if (!bgStatus.isNativeAndroid) {
-                    setVoiceAuthState({
-                      status: 'error',
-                      message: 'Sleepy/low-tone calibration requires the Android APK.',
-                    });
-                    return;
-                  }
-                  setVoiceAuthState({
-                    status: 'listening',
-                    message: 'Speak softly in your low / sleepy voice...',
-                  });
-                  enrollOwnerVoiceProfile('sleepy');
-                }}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-cyan-500/50 bg-cyan-950/60 hover:bg-cyan-900/60 disabled:opacity-50 text-cyan-200 text-xs font-mono font-bold cursor-pointer"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>{bgStatus.hasSleepyToneSample ? 'UPDATE LOW TONE' : 'ADD LOW / SLEEPY TONE'}</span>
-              </button>
-              <button
-                type="button"
-                disabled={voiceAuthState.status === 'listening'}
-                onClick={() => {
-                  if (!bgStatus.isNativeAndroid) {
-                    setVoiceAuthState({
-                      status: 'error',
-                      message: 'Owner voice match test requires the Android APK.',
-                    });
-                    return;
-                  }
-                  setVoiceAuthState({
-                    status: 'listening',
-                    message: 'Speak to verify Owner Match vs Stranger...',
-                  });
-                  testOwnerVoiceMatch();
-                }}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-500/50 bg-amber-950/40 hover:bg-amber-900/50 disabled:opacity-50 text-amber-200 text-xs font-mono font-bold cursor-pointer"
-              >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>TEST MATCH</span>
-              </button>
-              {bgStatus.hasOwnerVoiceProfile && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    clearOwnerVoiceProfile();
-                    setCompletedSteps({});
-                    setWizardStep(1);
-                    onRefreshBgStatus();
-                    setVoiceAuthState({ status: 'cleared', message: 'Owner voice profile cleared.' });
-                  }}
-                  className="px-2.5 py-1.5 rounded-lg border border-red-500/40 bg-red-950/40 hover:bg-red-900/50 text-red-300 text-xs font-mono cursor-pointer"
-                >
-                  Reset
-                </button>
-              )}
-            </div>
-
-            <div className="space-y-2 pt-1 border-t border-emerald-900/30">
-              <label className="flex items-center justify-between cursor-pointer text-xs font-mono text-slate-200">
-                <span>Owner Voice Required to Lock &amp; Unlock Phone</span>
-                <input
-                  type="checkbox"
-                  checked={Boolean(bgStatus.ownerVoiceLockEnabled)}
-                  disabled={!bgStatus.hasOwnerVoiceProfile && bgStatus.isNativeAndroid}
-                  onChange={(e) => {
-                    setOwnerVoiceLockEnabled(e.target.checked);
-                    onRefreshBgStatus();
-                  }}
-                  className="w-4 h-4 accent-emerald-400 cursor-pointer"
-                />
-              </label>
-              <label className="flex items-center justify-between cursor-pointer text-xs font-mono text-slate-200">
-                <span>Strict Owner Shield (Others get &quot;Owner did not match&quot;)</span>
-                <input
-                  type="checkbox"
-                  checked={Boolean(bgStatus.ownerCommandShieldEnabled)}
-                  disabled={!bgStatus.hasOwnerVoiceProfile && bgStatus.isNativeAndroid}
-                  onChange={(e) => {
-                    setOwnerCommandShieldEnabled(e.target.checked);
-                    onRefreshBgStatus();
-                  }}
-                  className="w-4 h-4 accent-cyan-400 cursor-pointer"
-                />
-              </label>
-            </div>
-
-            {voiceAuthState.message && (
-              <div
-                className={`text-[11px] font-mono ${
-                  voiceAuthState.status === 'error' ||
-                  voiceAuthState.status === 'failed' ||
-                  voiceAuthState.status === 'mismatch'
-                    ? 'text-red-300'
-                    : voiceAuthState.status === 'listening'
-                    ? 'text-amber-300'
-                    : 'text-emerald-300'
-                }`}
-              >
-                {voiceAuthState.message}
-              </div>
-            )}
+            {lockActionMsg && <div className="text-xs text-slate-200">{lockActionMsg}</div>}
           </div>
         </div>
+      )}
 
-        {/* Column 2: Personal Vault + Proactive Screen-Time Coach + Scheduled Reminders & Routines */}
-        <div className="space-y-4">
-          {/* 4. Proactive Screen-Time & Study Coach + Custom Self-Suggestions */}
-          <div className="p-4 rounded-xl border border-cyan-500/40 bg-cyan-950/15 space-y-3">
-            <div className="flex items-center justify-between">
+      {/* SUB-TAB 3: COACH & SCHEDULED ROUTINES */}
+      {activeSubTab === 'coach_routines' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* Proactive Screen-Time & Study Coach */}
+          <div className="glass-silver-card rounded-2xl p-4 sm:p-5 space-y-3.5">
+            <div className="flex items-center justify-between pb-2 border-b border-white/10">
               <div className="flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-cyan-400" />
-                <span className="font-orbitron font-bold text-xs text-cyan-300 tracking-wide">
-                  PROACTIVE SCREEN-TIME &amp; STUDY COACH
-                </span>
+                <Sparkles className="w-4 h-4 text-slate-200" />
+                <h3 className="text-sm font-bold text-white">Proactive Study &amp; Wellness Coach</h3>
               </div>
-              <label className="flex items-center gap-2 cursor-pointer text-xs font-mono text-cyan-200">
+              <label className="min-h-[40px] flex items-center gap-2 cursor-pointer text-xs font-semibold text-slate-200">
                 <span>{coachEnabled ? 'ON' : 'OFF'}</span>
                 <input
                   type="checkbox"
@@ -844,17 +802,14 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
                     onRefreshBgStatus();
                     setCoachSavedMsg(next ? 'Proactive Coach enabled!' : 'Proactive Coach paused.');
                   }}
-                  className="w-4 h-4 accent-cyan-400 cursor-pointer"
+                  className="w-5 h-5 accent-white cursor-pointer"
                 />
               </label>
             </div>
-            <p className="text-xs text-slate-300">
-              Tracks continuous screen usage automatically and speaks your break alert or personal self-suggestions out loud.
-            </p>
 
             <div>
-              <label className="text-[11px] font-mono text-slate-400 block mb-1">
-                Alert After Continuous Screen Time (Minutes)
+              <label className="text-xs text-slate-400 block mb-1.5">
+                Break Alert After Continuous Screen Time (Minutes)
               </label>
               <div className="flex flex-wrap gap-1.5">
                 {[1, 10, 20, 25, 30, 45, 60].map((mins) => (
@@ -865,10 +820,10 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
                       setBreakMinutes(mins);
                       setCoachSavedMsg('');
                     }}
-                    className={`px-2.5 py-1 rounded-lg border text-[11px] font-mono cursor-pointer ${
+                    className={`min-h-[38px] px-3 rounded-xl border text-xs font-medium cursor-pointer ${
                       breakMinutes === mins
-                        ? 'border-cyan-400 bg-cyan-500 text-black font-bold'
-                        : 'border-cyan-900/60 bg-slate-900 text-cyan-200 hover:border-cyan-500/50'
+                        ? 'border-white bg-white text-black font-bold'
+                        : 'border-white/15 bg-black/45 text-slate-300 hover:border-white/35'
                     }`}
                   >
                     {mins} min
@@ -878,8 +833,8 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
             </div>
 
             <div>
-              <label className="text-[11px] font-mono text-slate-400 block mb-1">
-                Screen-Break Alert Voice Line (Hindi / English)
+              <label className="text-xs text-slate-400 block mb-1.5">
+                Spoken Break Alert Line (Hindi / English)
               </label>
               <input
                 type="text"
@@ -888,13 +843,13 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
                   setBreakMessage(e.target.value);
                   setCoachSavedMsg('');
                 }}
-                className="w-full bg-slate-900 border border-cyan-900 text-xs text-cyan-100 px-3 py-2 rounded-lg font-mono focus:outline-none focus:border-cyan-400"
+                className="w-full min-h-[44px] bg-black/55 border border-white/15 text-xs text-white px-3 rounded-xl focus:outline-none focus:border-white/40"
               />
             </div>
 
             <div className="space-y-2">
-              <label className="text-[11px] font-mono text-slate-400 block">
-                Your Custom Self-Suggestions (Routine Advice JARVIS Speaks to You)
+              <label className="text-xs text-slate-400 block">
+                Custom Routine Suggestions
               </label>
               <div className="flex gap-2">
                 <input
@@ -902,7 +857,7 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
                   value={newSuggestionInput}
                   onChange={(e) => setNewSuggestionInput(e.target.value)}
                   placeholder='e.g. "Padhai par dhyaan do, mobile rakho"'
-                  className="flex-1 bg-slate-900 border border-cyan-900 text-xs text-cyan-100 px-3 py-1.5 rounded-lg font-mono focus:outline-none focus:border-cyan-400"
+                  className="flex-1 min-h-[44px] bg-black/55 border border-white/15 text-xs text-white px-3 rounded-xl focus:outline-none focus:border-white/40"
                 />
                 <button
                   type="button"
@@ -917,18 +872,18 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
                     setCoachSavedMsg('Suggestion added & saved!');
                     jarvisAudio.playTaskSuccess();
                   }}
-                  className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/50 text-cyan-200 text-xs font-mono font-bold cursor-pointer"
+                  className="min-h-[44px] flex items-center gap-1 px-3.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs font-semibold cursor-pointer"
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>ADD</span>
+                  <Plus className="w-4 h-4" />
+                  <span>Add</span>
                 </button>
               </div>
               {customSuggestions.length > 0 && (
-                <div className="space-y-1 max-h-28 overflow-y-auto pr-1">
+                <div className="space-y-1.5 max-h-32 overflow-y-auto pr-1">
                   {customSuggestions.map((sugg, idx) => (
                     <div
                       key={`${idx}-${sugg.slice(0, 12)}`}
-                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-black/50 border border-cyan-900/40 text-[11px] font-mono text-cyan-100"
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-black/45 border border-white/10 text-xs text-slate-200"
                     >
                       <span className="truncate">{sugg}</span>
                       <button
@@ -939,10 +894,10 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
                           setProactiveCoachConfig(coachEnabled, breakMinutes, breakMessage, updated);
                           onRefreshBgStatus();
                         }}
-                        className="text-red-400 hover:text-red-300 shrink-0 cursor-pointer"
+                        className="text-red-400 hover:text-red-300 shrink-0 cursor-pointer p-1"
                         title="Remove suggestion"
                       >
-                        <Trash2 className="w-3 h-3" />
+                        <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   ))}
@@ -959,10 +914,10 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
                   setCoachSavedMsg('Proactive Screen Coach saved!');
                   jarvisAudio.playTaskSuccess();
                 }}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-black text-xs font-mono font-bold cursor-pointer"
+                className="min-h-[44px] flex items-center gap-1.5 px-4 rounded-xl bg-white hover:bg-slate-200 text-black text-xs font-bold cursor-pointer"
               >
-                <Check className="w-3.5 h-3.5" />
-                <span>SAVE COACH</span>
+                <Check className="w-4 h-4" />
+                <span>Save Coach</span>
               </button>
               <button
                 type="button"
@@ -970,29 +925,28 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
                   testProactiveCoachNow();
                   setCoachSavedMsg('Triggered Proactive Coach speech test!');
                 }}
-                className="px-3 py-1.5 rounded-lg border border-amber-500/40 bg-amber-950/40 hover:bg-amber-900/50 text-amber-200 text-xs font-mono font-bold cursor-pointer"
+                className="min-h-[44px] px-4 rounded-xl border border-amber-500/40 bg-amber-950/35 hover:bg-amber-900/45 text-amber-200 text-xs font-semibold cursor-pointer"
               >
-                TEST COACH ALERT NOW
+                Test Alert Now
               </button>
             </div>
-            {coachSavedMsg && <div className="text-[11px] font-mono text-emerald-300">{coachSavedMsg}</div>}
+            {coachSavedMsg && <div className="text-xs text-emerald-300 font-medium">{coachSavedMsg}</div>}
           </div>
 
-          {/* 5. Scheduled Reminders & Daily Routines */}
-          <div className="p-4 rounded-xl border border-indigo-500/35 bg-indigo-950/10 space-y-3">
-            <div className="flex items-center justify-between">
+          {/* Scheduled Reminders + Home Widget */}
+          <div className="glass-silver-card rounded-2xl p-4 sm:p-5 space-y-3.5">
+            <div className="flex items-center justify-between pb-2 border-b border-white/10">
               <div className="flex items-center gap-2">
-                <CalendarClock className="w-4 h-4 text-indigo-400" />
-                <span className="font-orbitron font-bold text-xs text-indigo-300 tracking-wide">
-                  SCHEDULED REMINDERS &amp; DAILY ROUTINES
-                </span>
+                <CalendarClock className="w-4 h-4 text-slate-200" />
+                <h3 className="text-sm font-bold text-white">Scheduled Reminders &amp; Routines</h3>
               </div>
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-indigo-950 text-indigo-200 border border-indigo-500/30">
-                {reminders.length} ACTIVE
+              <span className="text-xs px-2.5 py-1 rounded-lg bg-white/8 text-slate-200 border border-white/15">
+                {reminders.length} Active
               </span>
             </div>
+
             <p className="text-xs text-slate-300">
-              Speak <span className="text-indigo-200 font-mono">&quot;Shaam ko 6 baje padhai ki yaad dila dena&quot;</span> or add below. JARVIS speaks your reminder even if closed.
+              Say &quot;Shaam ko 6 baje padhai ki yaad dila dena&quot; or schedule below. Jarvis speaks reminders automatically.
             </p>
 
             <div className="flex flex-wrap gap-2">
@@ -1004,20 +958,20 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
                   setRemSavedMsg('');
                 }}
                 placeholder="Reminder (e.g. Padhai karo / Paani piyo)"
-                className="flex-1 min-w-[160px] bg-slate-900 border border-indigo-900 text-xs text-indigo-100 px-3 py-2 rounded-lg font-mono focus:outline-none focus:border-indigo-400"
+                className="flex-1 min-w-[160px] min-h-[44px] bg-black/55 border border-white/15 text-xs text-white px-3 rounded-xl focus:outline-none focus:border-white/40"
               />
               <input
                 type="time"
                 value={remTimeInput}
                 onChange={(e) => setRemTimeInput(e.target.value)}
-                className="bg-slate-900 border border-indigo-900 text-xs text-indigo-100 px-2.5 py-2 rounded-lg font-mono focus:outline-none focus:border-indigo-400"
+                className="min-h-[44px] bg-black/55 border border-white/15 text-xs text-white px-2.5 rounded-xl font-mono focus:outline-none focus:border-white/40"
               />
-              <label className="flex items-center gap-1.5 px-2.5 py-2 rounded-lg border border-indigo-900/60 bg-slate-900 text-xs font-mono text-indigo-200 cursor-pointer">
+              <label className="min-h-[44px] flex items-center gap-1.5 px-3 rounded-xl border border-white/15 bg-black/45 text-xs text-slate-200 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={remDailyInput}
                   onChange={(e) => setRemDailyInput(e.target.checked)}
-                  className="w-3.5 h-3.5 accent-indigo-400 cursor-pointer"
+                  className="w-4 h-4 accent-white cursor-pointer"
                 />
                 <span>Daily</span>
               </label>
@@ -1045,14 +999,14 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
                   );
                   jarvisAudio.playTaskSuccess();
                 }}
-                className="px-3 py-2 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-black text-xs font-mono font-bold cursor-pointer"
+                className="min-h-[44px] px-4 rounded-xl bg-white hover:bg-slate-200 text-black text-xs font-bold cursor-pointer"
               >
-                ADD
+                Add
               </button>
             </div>
 
             {reminders.length > 0 ? (
-              <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+              <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
                 {reminders.map((rem) => {
                   const when = new Date(rem.triggerAtMs).toLocaleTimeString([], {
                     hour: 'numeric',
@@ -1062,12 +1016,12 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
                   return (
                     <div
                       key={rem.id}
-                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-black/55 border border-indigo-900/50 text-xs font-mono"
+                      className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-black/50 border border-white/10 text-xs"
                     >
                       <div className="min-w-0">
-                        <div className="text-indigo-100 truncate">{rem.text}</div>
-                        <div className="text-[10px] text-indigo-300">
-                          {when} {rem.daily ? '• DAILY ROUTINE' : '• ONE-TIME'}
+                        <div className="text-white truncate">{rem.text}</div>
+                        <div className="text-[11px] text-slate-400">
+                          {when} • {rem.daily ? 'Daily Routine' : 'One-Time'}
                         </div>
                       </div>
                       <button
@@ -1076,169 +1030,47 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
                           deleteNativeReminder(rem.id);
                           refreshReminders();
                         }}
-                        className="p-1 text-red-400 hover:text-red-300 shrink-0 cursor-pointer"
+                        className="p-2 text-red-400 hover:text-red-300 shrink-0 cursor-pointer"
                         title="Delete reminder"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
                   );
                 })}
               </div>
             ) : (
-              <div className="p-2.5 rounded-lg border border-dashed border-indigo-900/60 text-center text-[11px] font-mono text-slate-400">
-                No scheduled reminders yet. Say &quot;Shaam ko 6 baje padhai ki yaad dila dena&quot; or add above.
+              <div className="p-3 rounded-xl border border-dashed border-white/15 text-center text-xs text-slate-400">
+                No scheduled reminders yet.
               </div>
             )}
-            {remSavedMsg && <div className="text-[11px] font-mono text-emerald-300">{remSavedMsg}</div>}
-          </div>
+            {remSavedMsg && <div className="text-xs text-emerald-300 font-medium">{remSavedMsg}</div>}
 
-          {/* 6. Personal Information, Family Dossier & Photo Vault */}
-          <div className="p-4 rounded-xl border border-cyan-500/35 bg-cyan-950/15 space-y-3.5">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Users className="w-4 h-4 text-cyan-400" />
-                <span className="font-orbitron font-bold text-xs text-cyan-300 tracking-wide">
-                  PERSONAL INFORMATION, FAMILY &amp; PHOTO VAULT
-                </span>
-              </div>
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-500/30">
-                {profileDraft.photos?.length || 0} PHOTOS
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="text-[11px] font-mono text-slate-400 mb-1 flex items-center gap-1">
-                  <User className="w-3 h-3 text-cyan-400" /> Full Name (पूरा नाम)
-                </label>
-                <input
-                  type="text"
-                  value={profileDraft.fullName}
-                  onChange={(e) => {
-                    setProfileDraft((p) => ({ ...p, fullName: e.target.value }));
-                    setVaultSavedMsg('');
-                  }}
-                  className="w-full bg-slate-900 border border-cyan-900 text-xs text-cyan-100 px-3 py-2 rounded-lg font-mono focus:outline-none focus:border-cyan-400"
-                />
-              </div>
-              <div>
-                <label className="text-[11px] font-mono text-slate-400 block mb-1">
-                  Family / Khandaan Name (खानदान)
-                </label>
-                <input
-                  type="text"
-                  value={profileDraft.familyName}
-                  onChange={(e) => {
-                    setProfileDraft((p) => ({ ...p, familyName: e.target.value }));
-                    setVaultSavedMsg('');
-                  }}
-                  className="w-full bg-slate-900 border border-cyan-900 text-xs text-cyan-100 px-3 py-2 rounded-lg font-mono focus:outline-none focus:border-cyan-400"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="text-[11px] font-mono text-slate-400 block mb-1">
-                Father, Brothers, Sisters &amp; Age Order (परिवार)
-              </label>
-              <textarea
-                rows={2}
-                value={profileDraft.familyMembers}
-                onChange={(e) => {
-                  setProfileDraft((p) => ({ ...p, familyMembers: e.target.value }));
-                  setVaultSavedMsg('');
-                }}
-                className="w-full bg-slate-900 border border-cyan-900 text-xs text-cyan-100 px-3 py-2 rounded-lg font-mono focus:outline-none focus:border-cyan-400"
-              />
-            </div>
-
-            <div>
-              <label className="text-[11px] font-mono text-slate-400 block mb-1">
-                Age, Date of Birth &amp; Personal Notes (उम्र और जन्मतिथि)
-              </label>
-              <textarea
-                rows={2}
-                value={profileDraft.notes}
-                onChange={(e) => {
-                  setProfileDraft((p) => ({ ...p, notes: e.target.value }));
-                  setVaultSavedMsg('');
-                }}
-                className="w-full bg-slate-900 border border-cyan-900 text-xs text-cyan-100 px-3 py-2 rounded-lg font-mono focus:outline-none focus:border-cyan-400"
-              />
-            </div>
-
-            {/* Photo Vault Upload & Save */}
-            <div className="pt-2 border-t border-cyan-900/40 space-y-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="text"
-                  value={photoLabelInput}
-                  onChange={(e) => setPhotoLabelInput(e.target.value)}
-                  placeholder="Photo label (e.g. Adnan Portrait)"
-                  className="flex-1 min-w-[150px] bg-slate-900 border border-cyan-900 text-xs text-cyan-100 px-3 py-2 rounded-lg font-mono focus:outline-none focus:border-cyan-400"
-                />
-                <label className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/50 text-cyan-200 text-xs font-mono font-bold cursor-pointer transition-colors">
-                  <ImagePlus className="w-3.5 h-3.5" />
-                  <span>UPLOAD PHOTO</span>
-                  <input type="file" accept="image/*" onChange={handlePhotoUpload} className="hidden" />
-                </label>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const saved = saveStoredOwnerProfile(profileDraft);
-                    setProfileDraft(saved);
-                    onUpdateOwnerProfile(saved);
-                    setVaultSavedMsg('All personal & family info saved!');
+            <div className="pt-2 border-t border-white/10 space-y-2">
+              <button
+                type="button"
+                onClick={() => {
+                  jarvisAudio.playTerminalTick();
+                  const res = pinJarvisHomeWidget();
+                  if (!res.supported) {
+                    setWidgetPinMsg('Available on Android home screen (Widgets > Jarvis AI).');
+                  } else if (res.ok) {
+                    setWidgetPinMsg('Widget pin prompt opened! Confirm "Add" on your home screen.');
                     jarvisAudio.playTaskSuccess();
-                  }}
-                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-black text-xs font-mono font-bold transition-colors cursor-pointer"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>SAVE ALL INFO</span>
-                </button>
-              </div>
-
-              {profileDraft.photos && profileDraft.photos.length > 0 ? (
-                <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
-                  {profileDraft.photos.map((ph) => (
-                    <div
-                      key={ph.id}
-                      className="relative group rounded-lg overflow-hidden border border-cyan-500/30 bg-black aspect-square"
-                    >
-                      <img src={ph.dataUrl} alt={ph.label} className="w-full h-full object-cover" />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const next = saveStoredOwnerProfile({
-                            ...profileDraft,
-                            photos: profileDraft.photos.filter((x) => x.id !== ph.id),
-                          });
-                          setProfileDraft(next);
-                          onUpdateOwnerProfile(next);
-                        }}
-                        className="absolute top-1 right-1 p-1 rounded bg-black/75 text-red-300 hover:text-red-200 cursor-pointer"
-                        title="Remove photo"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
-                      <div className="absolute bottom-0 inset-x-0 bg-black/75 px-1.5 py-0.5 text-[10px] font-mono text-cyan-200 truncate">
-                        {ph.label}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="p-3 rounded-lg border border-dashed border-cyan-900/60 text-center text-xs font-mono text-slate-400">
-                  No personal photos added yet. Tap &quot;UPLOAD PHOTO&quot; to add your photo.
-                </div>
-              )}
-
-              {vaultSavedMsg && <div className="text-[11px] font-mono text-emerald-300">{vaultSavedMsg}</div>}
+                  } else {
+                    setWidgetPinMsg('Long-press home screen > Widgets > drag Jarvis Search Bar.');
+                  }
+                }}
+                className="w-full min-h-[44px] px-4 rounded-xl border border-white/20 bg-white/8 hover:bg-white/14 text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <LayoutGrid className="w-4 h-4" />
+                <span>Add Jarvis Home Screen Widget</span>
+              </button>
+              {widgetPinMsg && <div className="text-xs text-emerald-300">{widgetPinMsg}</div>}
             </div>
           </div>
         </div>
-      </div>
+      )}
     </div>
   );
 };

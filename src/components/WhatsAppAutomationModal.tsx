@@ -1,11 +1,31 @@
-import React, { useState } from 'react';
-import { Send, Phone, User, Check, CheckCheck, ExternalLink, Plus, MessageSquare, AlertCircle } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import {
+  Send,
+  Phone,
+  User,
+  Check,
+  CheckCheck,
+  ExternalLink,
+  Plus,
+  MessageSquare,
+  ShieldCheck,
+} from 'lucide-react';
 import { Contact } from '../types/jarvis';
 import { jarvisAudio } from '../utils/audioFx';
 import {
   getAndroidBackgroundStatus,
   requestAccessibilityAutoSendPermission,
 } from '../utils/androidBridge';
+
+function makeWhatsAppContactAvatar(name: string): string {
+  const initials = (name || 'C')
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase() || '')
+    .join('') || 'C';
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" rx="64" fill="#1e293b"/><text x="64" y="74" text-anchor="middle" fill="#e2e8f0" font-family="sans-serif" font-size="44" font-weight="700">${initials}</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
 
 interface WhatsAppAutomationModalProps {
   contacts: Contact[];
@@ -41,24 +61,22 @@ export const WhatsAppAutomationModal: React.FC<WhatsAppAutomationModalProps> = (
   );
   const [messageText, setMessageText] = useState<string>('');
   const [sentHistory, setSentHistory] = useState<
-    { id: string; contact: string; phone: string; message: string; timestamp: string; status: 'sent' | 'delivered' | 'read' }[]
-  >([
-    {
-      id: 'wa-1',
-      contact: 'Mother',
-      phone: '+91 98765 43210',
-      message: 'Hello Mom, on my way home!',
-      timestamp: '10:15 AM',
-      status: 'read',
-    },
-  ]);
+    { id: string; contact: string; phone: string; message: string; timestamp: string; status: 'sent' | 'delivered' }[]
+  >([]);
   const [showAddContact, setShowAddContact] = useState<boolean>(false);
   const [newContactName, setNewContactName] = useState<string>('');
   const [newContactRelation, setNewContactRelation] = useState<string>('');
   const [newContactPhone, setNewContactPhone] = useState<string>('');
+  const bgStatus = getAndroidBackgroundStatus();
+
+  useEffect(() => {
+    if (contacts.length > 0 && !contacts.some((c) => c.id === selectedContact.id)) {
+      setSelectedContact(contacts.find((c) => c.relation.toLowerCase() === 'mother') || contacts[0]);
+    }
+  }, [contacts, selectedContact.id]);
 
   // Sync draft if provided by Jarvis voice command
-  React.useEffect(() => {
+  useEffect(() => {
     if (activeDraft) {
       const match = contacts.find(
         (c) =>
@@ -79,7 +97,7 @@ export const WhatsAppAutomationModal: React.FC<WhatsAppAutomationModalProps> = (
 
     const newRecord = {
       id: `wa-${Date.now()}`,
-      contact: selectedContact.relation || selectedContact.name,
+      contact: selectedContact.name || selectedContact.relation,
       phone: selectedContact.phone,
       message: messageText.trim(),
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
@@ -88,21 +106,17 @@ export const WhatsAppAutomationModal: React.FC<WhatsAppAutomationModalProps> = (
 
     setSentHistory((prev) => [newRecord, ...prev]);
 
-    // Perform actual external dispatch via wa.me link
-    onDispatchMessage(selectedContact.phone, messageText.trim(), selectedContact.relation || selectedContact.name);
+    onDispatchMessage(
+      selectedContact.phone,
+      messageText.trim(),
+      selectedContact.name || selectedContact.relation
+    );
 
-    // Simulate delivery ticks
     setTimeout(() => {
       setSentHistory((prev) =>
         prev.map((item) => (item.id === newRecord.id ? { ...item, status: 'delivered' } : item))
       );
-    }, 1500);
-
-    setTimeout(() => {
-      setSentHistory((prev) =>
-        prev.map((item) => (item.id === newRecord.id ? { ...item, status: 'read' } : item))
-      );
-    }, 3200);
+    }, 1200);
 
     setMessageText('');
     onClearDraft?.();
@@ -117,7 +131,7 @@ export const WhatsAppAutomationModal: React.FC<WhatsAppAutomationModalProps> = (
       name: newContactName.trim(),
       relation: newContactRelation.trim() || newContactName.trim(),
       phone: newContactPhone.trim(),
-      avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80',
+      avatar: makeWhatsAppContactAvatar(newContactName.trim()),
       status: 'online',
     };
 
@@ -130,85 +144,87 @@ export const WhatsAppAutomationModal: React.FC<WhatsAppAutomationModalProps> = (
   };
 
   return (
-    <div className="flex flex-col h-full space-y-4">
-      {/* Header */}
-      <div className="flex items-center justify-between border-b border-cyan-900/50 pb-3">
-        <div className="flex items-center gap-2">
-          <div className="w-8 h-8 rounded-lg bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center">
-            <MessageSquare className="w-4 h-4 text-emerald-400" />
+    <div className="space-y-4">
+      {/* Header & Automation Status */}
+      <div className="glass-silver-card rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center shrink-0">
+            <MessageSquare className="w-5 h-5 text-emerald-400" />
           </div>
           <div>
-            <h3 className="font-orbitron font-bold text-sm tracking-wide text-white flex items-center gap-2">
-              WHATSAPP AUTOMATION GATEWAY
-              <span className="text-[10px] bg-emerald-500/20 text-emerald-400 px-2 py-0.5 rounded border border-emerald-500/30">
-                ACTIVE
-              </span>
-            </h3>
-            <p className="text-xs text-slate-400 font-mono">
-              Voice command: "Jarvis send message to my mother: I'm coming home"
+            <h2 className="text-base font-bold text-white">WhatsApp Automation</h2>
+            <p className="text-xs text-slate-400">
+              Voice messaging (&quot;Hey Jarvis WhatsApp Mom: ...&quot;) &amp; busy-call follow-up
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-2">
-          {getAndroidBackgroundStatus().isNativeAndroid && (
+
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`min-h-[38px] px-3 rounded-xl border text-xs font-medium flex items-center gap-1.5 ${
+              bgStatus.autoWhatsAppAfterBusyCall
+                ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-300'
+                : 'border-white/15 bg-black/45 text-slate-300'
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>Busy Call WA: {bgStatus.autoWhatsAppAfterBusyCall ? 'ON' : 'OFF'}</span>
+          </span>
+
+          {bgStatus.isNativeAndroid && (
             <button
               type="button"
               onClick={() => {
                 jarvisAudio.playTerminalTick();
                 requestAccessibilityAutoSendPermission();
               }}
-              className={`text-xs font-mono flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border transition-colors cursor-pointer ${
-                getAndroidBackgroundStatus().accessibilityEnabled
+              className={`min-h-[44px] text-xs flex items-center gap-1.5 px-3.5 rounded-xl border cursor-pointer font-semibold ${
+                bgStatus.accessibilityEnabled
                   ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-300'
-                  : 'border-amber-500/40 bg-amber-950/30 text-amber-300 hover:bg-amber-900/40'
+                  : 'border-amber-500/40 bg-amber-950/30 text-amber-200'
               }`}
-              title="Enable zero-tap WhatsApp sending via Android Accessibility Service"
             >
-              <AlertCircle className="w-3.5 h-3.5" />
-              <span>
-                {getAndroidBackgroundStatus().accessibilityEnabled ? 'AUTO-SEND ON' : 'ENABLE AUTO-SEND'}
-              </span>
+              <span>{bgStatus.accessibilityEnabled ? 'Auto-Send Active' : 'Enable Auto-Send'}</span>
             </button>
           )}
+
           <button
+            type="button"
             onClick={() => setShowAddContact(!showAddContact)}
-            className="text-xs font-mono flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-cyan-500/30 bg-cyan-950/40 text-cyan-300 hover:bg-cyan-900/40 transition-colors"
+            className="min-h-[44px] text-xs flex items-center gap-1.5 px-3.5 rounded-xl border border-white/20 bg-white/8 hover:bg-white/14 text-white font-semibold cursor-pointer"
           >
-            <Plus className="w-3.5 h-3.5" />
-            <span>ADD CONTACT</span>
+            <Plus className="w-4 h-4" />
+            <span>Add Contact</span>
           </button>
         </div>
       </div>
 
-      {/* Add Contact Modal Drawer */}
+      {/* Add Contact Drawer */}
       {showAddContact && (
-        <form
-          onSubmit={handleAddNewContact}
-          className="p-3 rounded-lg border border-cyan-500/30 bg-slate-900/90 space-y-3"
-        >
-          <div className="text-xs font-orbitron font-semibold text-cyan-300">REGISTER NEW CONTACT IN DIRECTORY</div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        <form onSubmit={handleAddNewContact} className="glass-silver-card p-4 rounded-2xl space-y-3">
+          <div className="text-xs font-bold text-white">Add Contact</div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <input
               type="text"
               placeholder="Name (e.g. Martha)"
               value={newContactName}
               onChange={(e) => setNewContactName(e.target.value)}
-              className="bg-black/60 border border-cyan-900 text-xs text-slate-200 px-2.5 py-1.5 rounded focus:outline-none focus:border-cyan-400"
+              className="min-h-[44px] bg-black/55 border border-white/15 text-xs text-white px-3 rounded-xl focus:outline-none focus:border-white/40"
               required
             />
             <input
               type="text"
-              placeholder="Relation / Voice alias (e.g. Mother, Dad)"
+              placeholder="Voice alias (e.g. Mother, Brother)"
               value={newContactRelation}
               onChange={(e) => setNewContactRelation(e.target.value)}
-              className="bg-black/60 border border-cyan-900 text-xs text-slate-200 px-2.5 py-1.5 rounded focus:outline-none focus:border-cyan-400"
+              className="min-h-[44px] bg-black/55 border border-white/15 text-xs text-white px-3 rounded-xl focus:outline-none focus:border-white/40"
             />
             <input
               type="text"
               placeholder="Phone (e.g. +919876543210)"
               value={newContactPhone}
               onChange={(e) => setNewContactPhone(e.target.value)}
-              className="bg-black/60 border border-cyan-900 text-xs text-slate-200 px-2.5 py-1.5 rounded focus:outline-none focus:border-cyan-400"
+              className="min-h-[44px] bg-black/55 border border-white/15 text-xs text-white px-3 rounded-xl focus:outline-none focus:border-white/40"
               required
             />
           </div>
@@ -216,13 +232,13 @@ export const WhatsAppAutomationModal: React.FC<WhatsAppAutomationModalProps> = (
             <button
               type="button"
               onClick={() => setShowAddContact(false)}
-              className="text-xs px-3 py-1 rounded text-slate-400 hover:text-white"
+              className="min-h-[40px] text-xs px-4 rounded-xl text-slate-300 hover:text-white cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="text-xs font-mono px-3 py-1 bg-cyan-600 hover:bg-cyan-500 text-black font-bold rounded"
+              className="min-h-[40px] text-xs px-4 bg-white hover:bg-slate-200 text-black font-bold rounded-xl cursor-pointer"
             >
               Save Contact
             </button>
@@ -230,44 +246,35 @@ export const WhatsAppAutomationModal: React.FC<WhatsAppAutomationModalProps> = (
         </form>
       )}
 
-      {/* Contacts Carousel / Chips */}
-      <div>
-        <div className="text-[11px] font-mono text-slate-400 mb-2 flex items-center justify-between">
-          <span>SELECT RECIPIENT DIRECTORY</span>
-          <span className="text-cyan-400">{contacts.length} CONTACTS STORED</span>
+      {/* Contacts Strip */}
+      <div className="glass-silver-card rounded-2xl p-4 space-y-2.5">
+        <div className="text-xs text-slate-400 flex items-center justify-between">
+          <span>Select Contact</span>
+          <span>{contacts.length} Contacts</span>
         </div>
-        <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-thin">
-          {contacts.map((contact) => {
+        <div className="flex gap-2 overflow-x-auto pb-1">
+          {contacts.slice(0, 40).map((contact) => {
             const isSelected = selectedContact.id === contact.id;
             return (
               <button
                 key={contact.id}
+                type="button"
                 onClick={() => {
                   setSelectedContact(contact);
                   jarvisAudio.playTerminalTick();
                 }}
-                className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-left shrink-0 transition-all ${
+                className={`min-h-[52px] flex items-center gap-2.5 px-3 py-2 rounded-xl border text-left shrink-0 transition-all cursor-pointer ${
                   isSelected
-                    ? 'border-emerald-500 bg-emerald-950/40 shadow-[0_0_15px_rgba(16,185,129,0.3)]'
-                    : 'border-slate-800 bg-black/40 hover:border-cyan-900 text-slate-300'
+                    ? 'border-emerald-400 bg-emerald-950/45 text-white'
+                    : 'border-white/12 bg-black/45 hover:border-white/30 text-slate-300'
                 }`}
               >
-                <div className="relative">
-                  <div className="w-8 h-8 rounded-full bg-slate-800 border border-cyan-500/30 flex items-center justify-center font-bold text-xs text-cyan-300">
-                    {contact.relation.slice(0, 2).toUpperCase()}
-                  </div>
-                  <span
-                    className={`absolute bottom-0 right-0 w-2 h-2 rounded-full border border-black ${
-                      contact.status === 'online' ? 'bg-emerald-400' : 'bg-slate-500'
-                    }`}
-                  />
+                <div className="w-8 h-8 rounded-full bg-white/10 border border-white/15 flex items-center justify-center font-bold text-xs text-white shrink-0">
+                  {(contact.name || contact.relation || 'C').slice(0, 2).toUpperCase()}
                 </div>
                 <div>
-                  <div className="text-xs font-bold text-white flex items-center gap-1">
-                    {contact.relation}
-                    {isSelected && <span className="text-[9px] text-emerald-400 font-mono">SELECTED</span>}
-                  </div>
-                  <div className="text-[10px] font-mono text-slate-400">{contact.phone}</div>
+                  <div className="text-xs font-semibold text-white">{contact.name || contact.relation}</div>
+                  <div className="text-[11px] font-mono text-slate-400">{contact.phone}</div>
                 </div>
               </button>
             );
@@ -275,16 +282,12 @@ export const WhatsAppAutomationModal: React.FC<WhatsAppAutomationModalProps> = (
         </div>
       </div>
 
-      {/* Message Composer & Live Dispatch Card */}
-      <div className="p-4 rounded-xl border border-cyan-500/30 bg-black/70 relative">
-        <div className="flex items-center justify-between text-xs font-mono text-slate-400 mb-2">
-          <span className="flex items-center gap-1.5 text-cyan-300">
-            <User className="w-3.5 h-3.5" />
-            RECIPIENT: <strong className="text-white">{selectedContact.relation}</strong> ({selectedContact.phone})
-          </span>
-          <span className="text-emerald-400 flex items-center gap-1">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-            WHATSAPP WEB HOOK READY
+      {/* Composer */}
+      <div className="glass-silver-card p-4 rounded-2xl space-y-3">
+        <div className="flex items-center justify-between text-xs text-slate-300">
+          <span className="flex items-center gap-1.5">
+            <User className="w-3.5 h-3.5 text-slate-300" />
+            To: <strong className="text-white">{selectedContact.name || selectedContact.relation}</strong> ({selectedContact.phone})
           </span>
         </div>
 
@@ -292,18 +295,18 @@ export const WhatsAppAutomationModal: React.FC<WhatsAppAutomationModalProps> = (
           rows={3}
           value={messageText}
           onChange={(e) => setMessageText(e.target.value)}
-          placeholder={`Speak: "Jarvis send message to ${selectedContact.relation}: [your message]" or type here...`}
-          className="w-full bg-slate-950/80 border border-cyan-900/60 rounded-lg p-3 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400 font-sans"
+          placeholder={`Speak "Jarvis WhatsApp ${selectedContact.relation || selectedContact.name}: ..." or type here...`}
+          className="w-full bg-black/55 border border-white/15 rounded-xl p-3 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-white/40"
         />
 
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-          {/* Quick preset phrases */}
-          <div className="flex flex-wrap gap-1.5 text-[11px] font-mono">
-            {['I am on my way home', 'Please call me when free', 'Dinner ready?', 'Reaching in 10 minutes'].map((preset) => (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap gap-1.5 text-xs">
+            {['On my way home', 'Call me when free', 'Busy right now, call later'].map((preset) => (
               <button
                 key={preset}
+                type="button"
                 onClick={() => setMessageText(preset)}
-                className="px-2 py-0.5 rounded bg-cyan-950/60 border border-cyan-800/40 text-cyan-300 hover:bg-cyan-900/50 hover:text-white transition-colors"
+                className="min-h-[38px] px-3 rounded-xl bg-white/6 hover:bg-white/12 border border-white/12 text-slate-200 cursor-pointer"
               >
                 + {preset}
               </button>
@@ -314,74 +317,66 @@ export const WhatsAppAutomationModal: React.FC<WhatsAppAutomationModalProps> = (
             {onCallContact && (
               <button
                 type="button"
-                onClick={() => onCallContact(selectedContact.phone, selectedContact.relation || selectedContact.name)}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg font-orbitron font-bold text-xs uppercase tracking-wider border border-cyan-400/50 bg-cyan-950/70 hover:bg-cyan-900 text-cyan-300 transition-all cursor-pointer"
+                onClick={() => onCallContact(selectedContact.phone, selectedContact.name || selectedContact.relation)}
+                className="min-h-[44px] flex items-center gap-1.5 px-4 rounded-xl font-bold text-xs border border-white/25 bg-white/10 hover:bg-white/18 text-white cursor-pointer"
               >
-                <Phone className="w-3.5 h-3.5" />
-                <span>CALL NOW</span>
+                <Phone className="w-4 h-4" />
+                <span>Call</span>
               </button>
             )}
             <button
+              type="button"
               onClick={handleSend}
               disabled={!messageText.trim()}
-              className="flex items-center gap-2 px-4 py-2 rounded-lg font-orbitron font-bold text-xs uppercase tracking-wider bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 disabled:hover:bg-emerald-500 text-black transition-all shadow-[0_0_15px_rgba(16,185,129,0.4)] cursor-pointer"
+              className="min-h-[44px] flex items-center gap-2 px-5 rounded-xl font-bold text-xs bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-black cursor-pointer"
             >
-              <Send className="w-3.5 h-3.5" />
-              <span>DISPATCH NOW</span>
+              <Send className="w-4 h-4" />
+              <span>Send WhatsApp</span>
             </button>
           </div>
         </div>
       </div>
 
-      {/* Dispatched Messages Feed with Checkmarks */}
-      <div className="flex-1 min-h-[160px] max-h-[220px] overflow-y-auto space-y-2 p-3 rounded-xl border border-slate-800 bg-slate-950/60">
-        <div className="text-[10px] font-mono text-slate-400 uppercase tracking-wider flex items-center justify-between">
-          <span>RECENT WHATSAPP AUTOMATION LOG</span>
-          <span>REAL-TIME DELIVERY TELEMETRY</span>
-        </div>
-
-        {sentHistory.map((item) => (
-          <div
-            key={item.id}
-            className="p-2.5 rounded-lg border border-slate-800 bg-black/40 flex items-start justify-between gap-3 text-xs"
-          >
-            <div className="space-y-1">
-              <div className="flex items-center gap-2 font-mono text-[11px]">
-                <span className="font-bold text-emerald-400">{item.contact}</span>
-                <span className="text-slate-500">({item.phone})</span>
-                <span className="text-slate-600">{item.timestamp}</span>
+      {/* Dispatch History */}
+      {sentHistory.length > 0 && (
+        <div className="glass-silver-card rounded-2xl p-4 space-y-2 max-h-52 overflow-y-auto">
+          <div className="text-xs font-semibold text-slate-400">Sent From This Panel</div>
+          {sentHistory.map((item) => (
+            <div
+              key={item.id}
+              className="p-3 rounded-xl border border-white/10 bg-black/45 flex items-start justify-between gap-3 text-xs"
+            >
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2 text-[11px]">
+                  <span className="font-bold text-emerald-400">{item.contact}</span>
+                  <span className="text-slate-400">{item.phone}</span>
+                  <span className="text-slate-500">{item.timestamp}</span>
+                </div>
+                <p className="text-slate-200">{item.message}</p>
               </div>
-              <p className="text-slate-200 font-sans">{item.message}</p>
+              <div className="shrink-0 flex items-center gap-1.5 text-[11px]">
+                {item.status === 'sent' ? (
+                  <span className="text-slate-400 flex items-center gap-1">
+                    <Check className="w-3.5 h-3.5" /> Dispatched
+                  </span>
+                ) : (
+                  <span className="text-emerald-300 flex items-center gap-1">
+                    <CheckCheck className="w-3.5 h-3.5" /> Sent
+                  </span>
+                )}
+                <a
+                  href={`https://wa.me/${item.phone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(item.message)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-slate-400 hover:text-white p-1"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              </div>
             </div>
-            <div className="shrink-0 flex items-center gap-1.5 text-[11px] font-mono">
-              {item.status === 'sent' && (
-                <span className="text-slate-400 flex items-center gap-1">
-                  <Check className="w-3.5 h-3.5" /> Sent
-                </span>
-              )}
-              {item.status === 'delivered' && (
-                <span className="text-slate-300 flex items-center gap-1">
-                  <CheckCheck className="w-3.5 h-3.5" /> Delivered
-                </span>
-              )}
-              {item.status === 'read' && (
-                <span className="text-cyan-400 flex items-center gap-1">
-                  <CheckCheck className="w-3.5 h-3.5 text-cyan-400" /> Read
-                </span>
-              )}
-              <a
-                href={`https://wa.me/${item.phone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(item.message)}`}
-                target="_blank"
-                rel="noreferrer"
-                title="Open thread in WhatsApp Web"
-                className="text-slate-400 hover:text-emerald-400 transition-colors p-1"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-            </div>
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 };

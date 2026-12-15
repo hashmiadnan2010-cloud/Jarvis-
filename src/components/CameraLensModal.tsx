@@ -50,6 +50,14 @@ async function cropDataUrlToSelection(dataUrl: string, box: CropBox): Promise<st
     return dataUrl;
   }
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val: string) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(val);
+    };
+    const timer = window.setTimeout(() => finish(dataUrl), 3000);
     const img = new window.Image();
     img.onload = () => {
       try {
@@ -57,23 +65,25 @@ async function cropDataUrlToSelection(dataUrl: string, box: CropBox): Promise<st
         const sy = Math.max(0, Math.round(box.y * img.naturalHeight));
         const sw = Math.max(24, Math.min(img.naturalWidth - sx, Math.round(box.w * img.naturalWidth)));
         const sh = Math.max(24, Math.min(img.naturalHeight - sy, Math.round(box.h * img.naturalHeight)));
-        const maxDim = 1400;
+        const maxDim = 1600;
         const scale = Math.min(1, maxDim / Math.max(sw, sh));
         const canvas = document.createElement('canvas');
         canvas.width = Math.max(1, Math.round(sw * scale));
         canvas.height = Math.max(1, Math.round(sh * scale));
         const ctx = canvas.getContext('2d');
         if (!ctx) {
-          resolve(dataUrl);
+          finish(dataUrl);
           return;
         }
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL('image/jpeg', 0.93));
+        finish(canvas.toDataURL('image/jpeg', 0.9));
       } catch {
-        resolve(dataUrl);
+        finish(dataUrl);
       }
     };
-    img.onerror = () => resolve(dataUrl);
+    img.onerror = () => finish(dataUrl);
     img.src = dataUrl;
   });
 }
@@ -148,6 +158,7 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const activeAbortRef = useRef<AbortController | null>(null);
+  const analysisSeqRef = useRef<number>(0);
   const wasOpenRef = useRef<boolean>(false);
   const stoppedTimerRef = useRef<number | null>(null);
   const imageStageRef = useRef<HTMLDivElement | null>(null);
@@ -180,21 +191,50 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
         return;
       }
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: { ideal: facing },
-            width: { ideal: 1920 },
-            height: { ideal: 1080 },
-          },
-          audio: false,
-        });
+        let stream: MediaStream | null = null;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: facing },
+              width: { ideal: 3840, min: 1280 },
+              height: { ideal: 2160, min: 720 },
+            },
+            audio: false,
+          });
+        } catch {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({
+              video: {
+                facingMode: { ideal: facing },
+                width: { ideal: 1920 },
+                height: { ideal: 1080 },
+              },
+              audio: false,
+            });
+          } catch {
+            stream = await navigator.mediaDevices.getUserMedia({
+              video: { facingMode: facing },
+              audio: false,
+            });
+          }
+        }
         streamRef.current = stream;
         const track = stream.getVideoTracks()?.[0];
         if (track && typeof track.applyConstraints === 'function') {
           try {
             const caps = typeof track.getCapabilities === 'function' ? (track.getCapabilities() as any) : null;
+            const adv: Record<string, any> = {};
             if (caps?.focusMode?.includes?.('continuous')) {
-              await track.applyConstraints({ advanced: [{ focusMode: 'continuous' } as any] });
+              adv.focusMode = 'continuous';
+            }
+            if (caps?.exposureMode?.includes?.('continuous')) {
+              adv.exposureMode = 'continuous';
+            }
+            if (caps?.whiteBalanceMode?.includes?.('continuous')) {
+              adv.whiteBalanceMode = 'continuous';
+            }
+            if (Object.keys(adv).length > 0) {
+              await track.applyConstraints({ advanced: [adv as any] });
             }
           } catch {}
         }
@@ -236,6 +276,7 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
   onStopSpeakingRef.current = onStopSpeaking;
 
   const stopEverything = useCallback(() => {
+    analysisSeqRef.current += 1;
     try {
       activeAbortRef.current?.abort();
     } catch {}
@@ -409,7 +450,9 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
     overridePrompt?: string,
     useCropBox: boolean = true
   ) => {
+    if (!dataUrl) return;
     onStopSpeaking?.();
+    const mySeq = ++analysisSeqRef.current;
     try {
       activeAbortRef.current?.abort();
     } catch {}
@@ -426,8 +469,11 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
           ? await cropDataUrlToSelection(dataUrl, cropBox)
           : dataUrl;
 
+      if (mySeq !== analysisSeqRef.current) return;
+
       if (chosenMode === 'qr') {
         const qrRaw = await tryDetectQrLocally(effectiveDataUrl);
+        if (mySeq !== analysisSeqRef.current) return;
         if (qrRaw) {
           const isHttpUrl = /^https?:\/\//i.test(qrRaw);
           const reply = isHttpUrl
@@ -444,7 +490,6 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
             detectedQrValue: qrRaw,
           });
           onSpeakReply(reply, 'en-IN');
-          setIsAnalyzing(false);
           return;
         }
       }
@@ -461,7 +506,6 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
           englishSummary: offlineMsg,
           spokenReply: offlineMsg,
         });
-        setIsAnalyzing(false);
         return;
       }
 
@@ -471,43 +515,66 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
       let serverBusyMsg = '';
       let wasAborted = false;
       for (const apiBase of candidateBases) {
-        const controller = new AbortController();
-        activeAbortRef.current = controller;
-        const tid = window.setTimeout(() => controller.abort(), 24000);
-        try {
-          const res = await fetch(`${apiBase}/api/jarvis/vision`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            signal: controller.signal,
-            body: JSON.stringify({
-              imageBase64: effectiveDataUrl,
-              mimeType: 'image/jpeg',
-              mode: chosenMode,
-              prompt: activePrompt,
-              targetLanguage,
-              activeLanguage,
-              activeLanguageCode,
-            }),
-          });
-          window.clearTimeout(tid);
-          const data = await res.json().catch(() => null);
-          if (res.ok && data) {
-            payload = data;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if (mySeq !== analysisSeqRef.current) return;
+          const controller = new AbortController();
+          activeAbortRef.current = controller;
+          const tid = window.setTimeout(() => controller.abort(), 15000);
+          try {
+            const res = await fetch(`${apiBase}/api/jarvis/vision`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              signal: controller.signal,
+              body: JSON.stringify({
+                imageBase64: effectiveDataUrl,
+                mimeType: 'image/jpeg',
+                mode: chosenMode,
+                prompt: activePrompt,
+                targetLanguage,
+                activeLanguage,
+                activeLanguageCode,
+              }),
+            });
+            window.clearTimeout(tid);
+            if (mySeq !== analysisSeqRef.current) return;
+            const data = await res.json().catch(() => null);
+            if (res.ok && data) {
+              payload = data;
+              break;
+            }
+            if (data && (data.spokenReply || data.englishSummary || data.error)) {
+              serverBusyMsg = String(data.spokenReply || data.englishSummary || data.error).trim();
+            }
+            if (res.status === 503 && attempt === 0) {
+              await new Promise((resolve) => window.setTimeout(resolve, 450));
+              continue;
+            }
             break;
-          }
-          if (data && (data.spokenReply || data.englishSummary || data.error)) {
-            serverBusyMsg = String(data.spokenReply || data.englishSummary || data.error).trim();
-          }
-        } catch (err: any) {
-          window.clearTimeout(tid);
-          if (err?.name === 'AbortError') {
-            wasAborted = true;
+          } catch (err: any) {
+            window.clearTimeout(tid);
+            if (err?.name === 'AbortError') {
+              wasAborted = true;
+              break;
+            }
             break;
           }
         }
+        if (payload || wasAborted || mySeq !== analysisSeqRef.current) break;
       }
 
+      if (mySeq !== analysisSeqRef.current) return;
       if (wasAborted && !payload) {
+        if (!serverBusyMsg) {
+          const timeoutMsg = 'Scan timed out or was cancelled. Please tap Re-scan to try again.';
+          setResult({
+            extractedText: '',
+            finalAnswer: timeoutMsg,
+            steps: [],
+            englishSummary: timeoutMsg,
+            spokenReply: timeoutMsg,
+            isError: true,
+          });
+        }
         return;
       }
 
@@ -561,7 +628,7 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
       } else {
         const errReply =
           serverBusyMsg ||
-          'Visual server could not respond right now. Use Google Lens below or check Cloud Server URL in Voice Settings.';
+          'Visual server could not respond right now. Please check your internet and tap Re-scan.';
         setResult({
           extractedText: '',
           finalAnswer: errReply,
@@ -572,23 +639,57 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
         });
       }
     } finally {
-      activeAbortRef.current = null;
-      setIsAnalyzing(false);
+      if (mySeq === analysisSeqRef.current) {
+        activeAbortRef.current = null;
+        setIsAnalyzing(false);
+      }
     }
+  };
+
+  const compressBitmapToJpeg = async (source: HTMLImageElement | HTMLVideoElement | ImageBitmap, srcWidth: number, srcHeight: number): Promise<string> => {
+    const maxDim = 1600;
+    const scale = Math.min(1, maxDim / Math.max(1, srcWidth, srcHeight));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(srcWidth * scale));
+    canvas.height = Math.max(1, Math.round(srcHeight * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return '';
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.9);
   };
 
   const captureFromVideo = async () => {
     const video = videoRef.current;
     if (!video || !video.videoWidth || !video.videoHeight) return;
-    const maxDim = 1600;
-    const scale = Math.min(1, maxDim / Math.max(video.videoWidth, video.videoHeight));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
-    canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.93);
+    let dataUrl = '';
+    try {
+      const track = streamRef.current?.getVideoTracks()?.[0];
+      const ImageCaptureCtor = (window as any).ImageCapture;
+      if (track && typeof ImageCaptureCtor === 'function') {
+        const cap = new ImageCaptureCtor(track);
+        const photoBlob: Blob = await cap.takePhoto();
+        if (photoBlob && photoBlob.size > 0) {
+          const objUrl = URL.createObjectURL(photoBlob);
+          try {
+            const img = new window.Image();
+            await new Promise<void>((resolve, reject) => {
+              img.onload = () => resolve();
+              img.onerror = () => reject(new Error('Image load failed'));
+              img.src = objUrl;
+            });
+            dataUrl = await compressBitmapToJpeg(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
+          } finally {
+            URL.revokeObjectURL(objUrl);
+          }
+        }
+      }
+    } catch {}
+    if (!dataUrl) {
+      dataUrl = await compressBitmapToJpeg(video, video.videoWidth, video.videoHeight);
+    }
+    if (!dataUrl) return;
     stopCameraStream();
     setCropBox(DEFAULT_CROP_BOX);
     setCropDirty(false);
@@ -596,32 +697,128 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
     await analyzeImage(dataUrl, mode, undefined, false);
   };
 
-  const handleImageFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new window.Image();
-      img.onload = async () => {
-        const maxDim = 1600;
-        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(img.width * scale));
-        canvas.height = Math.max(1, Math.round(img.height * scale));
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.93);
+  const extractFrameFromVideoFile = (file: File): Promise<string> => {
+    return new Promise((resolve) => {
+      const url = URL.createObjectURL(file);
+      const vid = document.createElement('video');
+      vid.muted = true;
+      vid.playsInline = true;
+      vid.preload = 'metadata';
+
+      let settled = false;
+      const done = (out: string) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timeout);
+        try {
+          vid.pause();
+          vid.removeAttribute('src');
+          vid.load();
+        } catch {}
+        URL.revokeObjectURL(url);
+        resolve(out);
+      };
+
+      const timeout = window.setTimeout(() => done(''), 5500);
+
+      const drawCurrent = async () => {
+        if (!vid.videoWidth || !vid.videoHeight) {
+          done('');
+          return;
+        }
+        try {
+          const out = await compressBitmapToJpeg(vid, vid.videoWidth, vid.videoHeight);
+          done(out);
+        } catch {
+          done('');
+        }
+      };
+
+      vid.onloadeddata = () => {
+        if (vid.duration && Number.isFinite(vid.duration) && vid.duration > 0.6) {
+          vid.currentTime = Math.min(0.6, vid.duration * 0.25);
+        } else {
+          drawCurrent();
+        }
+      };
+      vid.onseeked = () => {
+        drawCurrent();
+      };
+      vid.onerror = () => done('');
+      vid.src = url;
+    });
+  };
+
+  const handleSelectedMediaFile = async (file: File) => {
+    const isVideoFile =
+      file.type.startsWith('video/') ||
+      /\.(mp4|mov|webm|mkv|avi|3gp)$/i.test(file.name || '');
+
+    if (isVideoFile) {
+      setIsAnalyzing(true);
+      setResult(null);
+      const frameUrl = await extractFrameFromVideoFile(file);
+      if (!frameUrl) {
+        setIsAnalyzing(false);
+        const msg = 'Could not read frame from this video. Please upload a photo or screenshot instead.';
+        setResult({
+          extractedText: '',
+          finalAnswer: msg,
+          steps: [],
+          englishSummary: msg,
+          spokenReply: msg,
+          isError: true,
+        });
+        return;
+      }
+      stopCameraStream();
+      setCropBox(DEFAULT_CROP_BOX);
+      setCropDirty(false);
+      setCapturedDataUrl(frameUrl);
+      await analyzeImage(frameUrl, mode, undefined, false);
+      return;
+    }
+
+    const objUrl = URL.createObjectURL(file);
+    const img = new window.Image();
+    img.onload = async () => {
+      try {
+        const dataUrl = await compressBitmapToJpeg(
+          img,
+          img.naturalWidth || img.width,
+          img.naturalHeight || img.height
+        );
+        if (!dataUrl) return;
         stopCameraStream();
         setCropBox(DEFAULT_CROP_BOX);
         setCropDirty(false);
         setCapturedDataUrl(dataUrl);
         await analyzeImage(dataUrl, mode, undefined, false);
-      };
-      if (typeof reader.result === 'string') img.src = reader.result;
+      } finally {
+        URL.revokeObjectURL(objUrl);
+      }
     };
-    reader.readAsDataURL(file);
+    img.onerror = () => {
+      URL.revokeObjectURL(objUrl);
+      setIsAnalyzing(false);
+      const msg = 'Unsupported media format. Please choose a valid photo or short video.';
+      setResult({
+        extractedText: '',
+        finalAnswer: msg,
+        steps: [],
+        englishSummary: msg,
+        spokenReply: msg,
+        isError: true,
+      });
+    };
+    img.src = objUrl;
+  };
+
+  const handleImageFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
     e.target.value = '';
+    if (!file) return;
+    handleSelectedMediaFile(file);
   };
 
   const handleCopyResult = async () => {
@@ -643,7 +840,15 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 w-full max-w-full overflow-hidden bg-black text-white flex flex-col">
+    <div
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault();
+        const f = e.dataTransfer?.files?.[0];
+        if (f) handleSelectedMediaFile(f);
+      }}
+      className="fixed inset-0 z-50 w-full max-w-full overflow-hidden bg-black text-white flex flex-col"
+    >
       {/* Full-Bleed Google-Lens Camera Viewfinder */}
       <div className="relative flex-1 overflow-hidden bg-black flex items-center justify-center rounded-b-3xl">
         {capturedDataUrl ? (
@@ -1267,14 +1472,14 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
                   <span>Open Scanned Link</span>
                 </button>
               )}
-              {(result.extractedText || result.englishSummary) && (
+              {result.isError && (result.extractedText || result.englishSummary) && (
                 <button
                   type="button"
                   onClick={searchQueryOnGoogle}
                   className="min-h-[44px] px-4 py-2 rounded-full bg-[#28292D] hover:bg-[#33353A] text-white font-medium text-xs inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Globe className="w-4 h-4 text-[#8AB4F8]" />
-                  <span>Search on Google</span>
+                  <span>Search Web</span>
                 </button>
               )}
             </div>
@@ -1320,10 +1525,10 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
           <div className="flex items-center gap-2">
             <label
               className="w-11 h-11 rounded-full bg-[#242529] border border-white/15 hover:border-white/40 flex items-center justify-center text-[#E8EAED] cursor-pointer"
-              title="Pick photo from gallery"
+              title="Pick photo or video from gallery"
             >
               <ImagePlus className="w-5 h-5" />
-              <input type="file" accept="image/*" onChange={handleImageFileUpload} className="hidden" />
+              <input type="file" accept="image/*,video/*" onChange={handleImageFileUpload} className="hidden" />
             </label>
             <label
               className="w-11 h-11 rounded-full bg-[#242529] border border-cyan-500/35 hover:border-cyan-400 flex items-center justify-center text-cyan-300 cursor-pointer"
@@ -1368,7 +1573,10 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
             <button
               type="button"
               onClick={() => {
+                stopEverything();
                 setCapturedDataUrl('');
+                setCropBox(DEFAULT_CROP_BOX);
+                setCropDirty(false);
                 setResult(null);
               }}
               className="w-12 h-12 rounded-full bg-[#242529] border border-white/15 hover:border-white/40 flex items-center justify-center text-[#E8EAED] cursor-pointer"

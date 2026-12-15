@@ -246,8 +246,8 @@ export function isHighConfidenceFastAction(command: string, parsedLocal: { inten
   }
   if (intent === 'WHATSAPP_SEND') {
     return (
-      (/\b(whatsapp|whatsap|send|message|text|dm|bhej|bhejo|sandesh|reply)\b/.test(lower) ||
-        /व्हाट्सएप|वॉट्सएप|वाट्सएप|मैसेज|संदेश|भेजो|भेज|रिप्लाई/.test(command)) &&
+      (/\b(whatsapp|whatsap|watsapp|whtsapp|send|message|msg|text|dm|reply|bhej|bhejo|bhej\s*do|sandesh|likh|likho|bol\s*do)\b/.test(lower) ||
+        /व्हाट्सएप|वॉट्सएप|वाट्सएप|मैसेज|संदेश|भेजो|भेज|रिप्लाई|लिखो/.test(command)) &&
       !/\b(what\s+is|why|how\s+does|explain)\b/.test(lower)
     );
   }
@@ -427,25 +427,33 @@ function matchContactClient(lower: string, contacts: Contact[] = [], rawCommand:
 function extractSpokenPersonNameClient(command: string): string {
   const withoutBody = command
     .replace(/^(?:hey|hay|he|ok|okay|yes|hi|hello|yo|ha|haan|listen|हे|ओके|यस|हाँ|सुनो)[,\s]+(?:jarvis|जार्विस|जर्विस)[,\s:-]*/i, '')
-    .replace(/(?:\b(?:that|saying|ki)\b|कि|:).*$/i, '')
+    .replace(/(?:\b(?:that|saying|ki|likho|likh\s*do|bol\s*do)\b|कि|लिखो|:).*$/i, '')
     .trim();
 
   const koMatch = withoutBody.match(/^([a-zA-Z\u0900-\u097F][a-zA-Z\u0900-\u097F0-9._-]*(?:\s+[a-zA-Z\u0900-\u097F0-9._-]+)?)\s+(?:ko|को)\b/i);
   if (koMatch && koMatch[1]) {
-    return koMatch[1].trim();
+    const candidate = koMatch[1]
+      .replace(/\b(?:whatsapp|whatsap|watsapp|whtsapp|message|msg|send|call|dial|on|pe|par)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (candidate.length >= 2) return candidate;
   }
 
-  const toMatch = withoutBody.match(/\bto\s+([a-zA-Z\u0900-\u097F][a-zA-Z\u0900-\u097F0-9._-]*(?:\s+[a-zA-Z\u0900-\u097F0-9._-]+)?)(?=\s+(?:on|via|that|saying|ki|message|whatsapp|please|directly)|$)/i);
+  const toMatch = withoutBody.match(/\bto\s+([a-zA-Z\u0900-\u097F][a-zA-Z\u0900-\u097F0-9._-]*(?:\s+[a-zA-Z\u0900-\u097F0-9._-]+)?)(?=\s+(?:on|via|that|saying|ki|message|msg|whatsapp|whatsap|please|directly)|$)/i);
   if (toMatch && toMatch[1]) {
-    return toMatch[1].trim();
+    const candidate = toMatch[1]
+      .replace(/\b(?:whatsapp|whatsap|watsapp|whtsapp|message|msg)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (candidate.length >= 2) return candidate;
   }
 
   const cleaned = withoutBody
     .replace(
-      /\b(?:please|kindly|direct|directly|abhi|turant|jaldi|karo|kar\s*do|lagao|laga\s*do|call|dial|ring|phone|whatsapp|whatsap|send|message|msg|text|bhejo|bhej\s*do|to|my|ko|pe|par)\b/gi,
+      /\b(?:please|kindly|direct|directly|abhi|turant|jaldi|karo|kar\s*do|kar\s*dena|lagao|laga\s*do|call|dial|ring|phone|whatsapp|whatsap|watsapp|whtsapp|whats\s*app|send|reply|message|msg|text|dm|bhejo|bhej\s*do|bhej\s*dena|likho|likh\s*do|bol\s*do|bolo|to|my|ko|pe|par|on|via|in)\b/gi,
       ' '
     )
-    .replace(/कॉल|डायल|फोन|व्हाट्सएप|वॉट्सएप|मैसेज|संदेश|भेजो|भेज\s*दो|करो|कर\s*दो|लगाओ|लगा\s*दो|को|मेरे|मेरी|डायरेक्ट|अभी|कि|:|,/g, ' ')
+    .replace(/कॉल|डायल|फोन|व्हाट्सएप|वॉट्सएप|वाट्सएप|मैसेज|संदेश|भेजो|भेज\s*दो|भेज\s*देना|लिखो|लिख\s*दो|बोल\s*दो|बोलो|रिप्लाई|करो|कर\s*दो|लगाओ|लगा\s*दो|को|मेरे|मेरी|डायरेक्ट|अभी|पे|पर|कि|:|,/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   const words = cleaned.split(' ').filter((w) => w.length >= 2);
@@ -559,29 +567,36 @@ function extractWhatsAppMessageClient(command: string, contactNameHint: string):
     if (afterColon.length >= 1) return afterColon;
   }
 
-  // Hindi/Hinglish pattern: "... ki <message>" or "... कि <message>"
-  const kiMatch = msg.match(/(?:\bki\b|कि)\s+(.+)$/i);
-  if (kiMatch && kiMatch[1] && kiMatch[1].trim().length >= 2) {
-    return kiMatch[1].trim();
-  }
-
-  const sayingMatch = msg.match(/\b(?:saying|that)\s+(.+)$/i);
-  if (sayingMatch && sayingMatch[1] && sayingMatch[1].trim().length >= 2) {
-    return sayingMatch[1].trim();
+  // Hindi/Hinglish explicit message markers: "... bol do ki <msg>", "... likho <msg>", "... ki <msg>"
+  const explicitPhraseMatch =
+    msg.match(/(?:\b(?:bol\s*do|bol\s*dena|likh\s*do|likho|keh\s*do|bata\s*do)\s+(?:ki\s+)?)(.+)$/i) ||
+    msg.match(/(?:बोल\s*दो|बोल\s*देना|लिख\s*दो|लिखो|कह\s*दो|बता\s*दो)\s*(?:कि\s+)?(.+)$/) ||
+    msg.match(/(?:\bki\b|कि)\s+(.+)$/i) ||
+    msg.match(/\b(?:saying|that)\s+(.+)$/i);
+  if (explicitPhraseMatch && explicitPhraseMatch[1]) {
+    const extracted = explicitPhraseMatch[1]
+      .replace(/^(?:ki|that|कि|[,.\s:-]+)+/i, '')
+      .replace(/\s+(?:bhej\s*do|bhejo|send\s+kar\s*do|send\s+karo|भेज\s*दो|भेजो)[.!?\s]*$/i, '')
+      .trim();
+    if (extracted.length >= 1) return extracted;
   }
 
   msg = msg
-    .replace(/^(?:hey|hay|he|ok|hi|hello|हे)[,\s]+(?:jarvis|जार्विस|जर्विस)[,\s:-]*/i, '')
+    .replace(/^(?:hey|hay|he|ok|okay|hi|hello|yo|listen|हे|ओके|सुनो)[,\s]+(?:jarvis|जार्विस|जर्विस)[,\s:-]*/i, '')
+    .replace(/^(?:jarvis|जार्विस)[,\s:-]+/i, '')
     .replace(
-      /\b(?:please|direct|directly|whatsapp|whatsap|whats\s*app|send|message|msg|text|bhejo|bhej\s*do|bhej|sandesh|karo|kar\s*do|to|my|ko|pe|par|on)\b/gi,
+      /\b(?:please|pls|kindly|direct|directly|abhi|turant|jaldi|whatsapp|whatsap|watsapp|whtsapp|whats\s*app|send|reply|dm|message|msg|text|bhejo|bhej\s*do|bhej\s*dena|bhej|sandesh|likho|likh\s*do|bol\s*do|bolo|keh\s*do|karo|kar\s*do|kar\s*dena|to|my|ko|pe|par|on|via)\b/gi,
       ' '
     )
-    .replace(/व्हाट्सएप|वॉट्सएप|वाट्सएप|मैसेज|संदेश|भेजो|भेज\s*दो|भेज|करो|कर\s*दो|को|पे|पर|डायरेक्ट|कि/g, ' ')
+    .replace(/व्हाट्सएप|वॉट्सएप|वाट्सएप|मैसेज|संदेश|भेजो|भेज\s*दो|भेज\s*देना|भेज|लिखो|लिख\s*दो|बोल\s*दो|बोलो|रिप्लाई|करो|कर\s*दो|को|पे|पर|डायरेक्ट|अभी|तुरंत|कि/g, ' ')
     .replace(MOTHER_ALIAS_RE, ' ')
     .replace(FATHER_ALIAS_RE, ' ');
 
   if (contactNameHint) {
-    for (const part of contactNameHint.split(/[\s()]+/)) {
+    const cleanHint = contactNameHint
+      .replace(/\b(?:bhai|bhaiya|bro|ji|sir|madam|didi|bhaijaan|yaar)\b/gi, ' ')
+      .replace(/भाई|भैया|जी|सर|मैडम|दीदी/g, ' ');
+    for (const part of `${contactNameHint} ${cleanHint}`.split(/[\s()]+/)) {
       if (part.length >= 2) {
         const esc = part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         msg = msg.replace(new RegExp(`\\b${esc}\\b`, 'gi'), ' ');
@@ -589,7 +604,12 @@ function extractWhatsAppMessageClient(command: string, contactNameHint: string):
     }
   }
 
-  msg = msg.replace(/^[,.\s:-]+|[,.\s:-]+$/g, '').replace(/\s+/g, ' ').trim();
+  // Clean dangling honorifics left right next to a matched contact name
+  msg = msg
+    .replace(/^(?:bhai|bhaiya|bro|ji|didi|bhaijaan|sir|भाई|भैया|जी|दीदी)\b[\s,:-]*/i, '')
+    .replace(/^[,.\s:-]+|[,.\s:-]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
   return msg;
 }
 
@@ -1442,8 +1462,8 @@ export function parseCommandLocallyClient(
   }
 
   let intent = 'GENERAL_CONVERSATION';
-  let targetContact = 'Mom';
-  let shortContact = 'Mom';
+  let targetContact = '';
+  let shortContact = '';
   let phone = '';
   let searchQuery = '';
 
@@ -1502,16 +1522,22 @@ export function parseCommandLocallyClient(
     /(कॉल\s*करो|कॉल\s*लगाओ|फोन\s*करो|फोन\s*लगाओ|डायल\s*करो|रिंग\s*करो|कॉल|फोन\s*लगा)/.test(command) ||
     (/\bphone\b/.test(lower) && Boolean(matched));
 
+  const hasExplicitMsgVerb =
+    /\b(message|msg|text|dm|reply|bhej|bhejo|sandesh|send|likho|likh\s*do|bol\s*do)\b/.test(lower) ||
+    /मैसेज|संदेश|भेजो|भेज\s*दो|लिखो|बोल\s*दो|रिप्लाई/.test(command);
+  const mentionsWhatsApp =
+    /\b(?:whatsapp|whatsap|watsapp|whtsapp|whats\s*app)\b/i.test(lower) ||
+    /व्हाट्सएप|वॉट्सएप|वाट्सएप/.test(command);
+  const isPureOpenWhatsApp =
+    mentionsWhatsApp &&
+    isAppLaunchCommand &&
+    !hasExplicitMsgVerb &&
+    !matched &&
+    !hasPhoneNumber &&
+    !/\b(?:to|ko|pe|par)\b|को|पे|पर/.test(lower + command);
   const isWhatsAppCue =
-    lower.includes('whatsapp') ||
-    lower.includes('whatsap') ||
-    /व्हाट्सएप|वॉट्सएप|वाट्सएप/.test(command) ||
-    lower.includes('message') ||
-    /\bmsg\b/.test(lower) ||
-    lower.includes('text') ||
-    lower.includes('bhej') ||
-    lower.includes('sandesh') ||
-    /मैसेज|संदेश|भेजो|भेज\s*दो|लिखो/.test(command);
+    !isPureOpenWhatsApp &&
+    (hasExplicitMsgVerb || (mentionsWhatsApp && (Boolean(matched) || hasPhoneNumber || Boolean(targetContact) || Boolean(msg))));
 
   const wantsLockPhone = isLockPhoneCommandClient(command);
   const lockPinToSave = extractLockPinSetupClient(command);
@@ -1653,16 +1679,19 @@ export function parseCommandLocallyClient(
     isCallCue &&
     (!isAppLaunchCommand || Boolean(matched) || hasPhoneNumber) &&
     !lower.includes('app') &&
-    !lower.includes('whatsapp') &&
-    !/व्हाट्सएप|वॉट्सएप/.test(command) &&
+    !mentionsWhatsApp &&
     !lower.includes('message') &&
     !/मैसेज|संदेश/.test(command)
   ) {
     intent = 'CALL_CONTACT';
+    if (!targetContact) {
+      targetContact = 'Mom';
+      shortContact = 'Mom';
+    }
   } else if (isWhatsAppCue) {
     intent = 'WHATSAPP_SEND';
-    if (!msg || msg.length < 2) {
-      msg = 'Hello!';
+    if (!msg) {
+      msg = '';
     }
   } else if (uiControlCmd) {
     intent = 'UI_CONTROL';
@@ -1907,15 +1936,39 @@ export function parseCommandLocallyClient(
         : englishActionSummary;
     }
   } else if (intent === 'WHATSAPP_SEND') {
-    const hindiHonorific = shortContact === 'Mother' || shortContact === 'Mom' ? 'मॉम' : shortContact === 'Father' || shortContact === 'Dad' ? 'पापा' : targetContact;
-    englishActionSummary = isFriendTone
-      ? `Sending WhatsApp message directly to ${targetContact}: "${msg}".`
-      : `Yes sir, sending WhatsApp message directly to ${targetContact}: "${msg}".`;
-    hindiVoiceReply = isHindiMode
-      ? isFriendTone
-        ? `हो गया दोस्त! ${hindiHonorific} को व्हाट्सएप मैसेज डायरेक्ट भेज रहा हूँ: "${msg}"।`
-        : `जी सर, ${hindiHonorific} को व्हाट्सएप मैसेज डायरेक्ट भेज रहा हूँ: "${msg}"।`
-      : englishActionSummary;
+    const hasTarget = Boolean(targetContact && targetContact.trim());
+    const hindiHonorific =
+      !hasTarget
+        ? ''
+        : shortContact === 'Mother' || shortContact === 'Mom'
+        ? 'मॉम'
+        : shortContact === 'Father' || shortContact === 'Dad'
+        ? 'पापा'
+        : targetContact;
+    if (!hasTarget) {
+      englishActionSummary = msg
+        ? `Ready to send "${msg}" on WhatsApp. Who should I send it to, Sir?`
+        : 'Who should I send the WhatsApp message to, Sir?';
+      hindiVoiceReply = isHindiMode
+        ? msg
+          ? `जी सर, "${msg}" WhatsApp पर किसको भेजना है?`
+          : 'जी सर, WhatsApp पर मैसेज किसको भेजना है?'
+        : englishActionSummary;
+    } else if (!msg) {
+      englishActionSummary = `Ready to message ${targetContact} on WhatsApp. What should I write, Sir?`;
+      hindiVoiceReply = isHindiMode
+        ? `जी सर, ${hindiHonorific} को WhatsApp पर क्या मैसेज भेजना है?`
+        : englishActionSummary;
+    } else {
+      englishActionSummary = isFriendTone
+        ? `Sending to ${targetContact} on WhatsApp: "${msg}"`
+        : `Sending to ${targetContact} on WhatsApp: "${msg}"`;
+      hindiVoiceReply = isHindiMode
+        ? isFriendTone
+          ? `जी दोस्त, ${hindiHonorific} को WhatsApp पर भेज रहा हूँ: "${msg}"।`
+          : `जी सर, ${hindiHonorific} को WhatsApp पर भेज रहा हूँ: "${msg}"।`
+        : `Done, Sir. Sending to ${targetContact} on WhatsApp: "${msg}".`;
+    }
   } else if (intent === 'SEARCH_WEB') {
     englishActionSummary = isFriendTone
       ? `Searching "${searchQuery}" on ${appLabel} right now!`

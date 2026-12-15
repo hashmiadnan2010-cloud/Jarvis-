@@ -1,126 +1,97 @@
 @import "tailwindcss";
 
 @layer base {
-  :root {
-    --primary-cyan: #00f0ff;
-    --primary-blue: #0ea5e9;
-    --reactor-glow: rgba(0, 240, 255, 0.4);
-    --gold-accent: #f59e0b;
-    --hud-bg: #030712;
-  }
-
-  html,
-  body,
-  #root {
-    width: 100%;
-    max-width: 100%;
-    height: 100%;
-    height: 100dvh;
-    overflow: hidden;
-    overscroll-behavior: none;
-  }
-
   body {
-    background-color: #030712;
+    font-family: 'Plus Jakarta Sans', 'Chakra Petch', -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: #05070b;
     color: #e2e8f0;
-    font-family: 'Chakra Petch', system-ui, sans-serif;
-    touch-action: manipulation;
+    overflow-x: hidden;
   }
 
-  .overflow-x-auto {
-    touch-action: pan-x;
-    overscroll-behavior-x: contain;
+  .font-orbitron {
+    font-family: 'Orbitron', 'Plus Jakarta Sans', sans-serif;
   }
 
-  h1, h2, h3, .font-orbitron {
-    font-family: 'Orbitron', monospace, sans-serif;
-  }
-
-  code, pre, .font-mono {
+  .font-mono {
     font-family: 'JetBrains Mono', monospace;
   }
 }
 
-/* Custom Holographic & Arc Reactor Animations */
-@keyframes spin-slow {
-  0% { transform: rotate(0deg); }
-  100% { transform: rotate(360deg); }
-}
-
-@keyframes spin-reverse-slow {
-  0% { transform: rotate(360deg); }
-  100% { transform: rotate(0deg); }
-}
-
-@keyframes pulse-glow {
-  0%, 100% {
-    box-shadow: 0 0 15px rgba(0, 240, 255, 0.4), inset 0 0 15px rgba(0, 240, 255, 0.2);
-    filter: drop-shadow(0 0 10px rgba(0, 240, 255, 0.6));
+@layer utilities {
+  .bg-hud-obsidian {
+    background-color: #05070b;
+    background-image:
+      radial-gradient(circle at 50% 24%, rgba(226, 232, 240, 0.08) 0%, rgba(148, 163, 184, 0.03) 34%, transparent 64%),
+      radial-gradient(circle at 18% 82%, rgba(148, 163, 184, 0.04) 0%, transparent 45%),
+      radial-gradient(circle at 82% 84%, rgba(226, 232, 240, 0.04) 0%, transparent 45%);
   }
-  50% {
-    box-shadow: 0 0 35px rgba(0, 240, 255, 0.8), inset 0 0 25px rgba(0, 240, 255, 0.4);
-    filter: drop-shadow(0 0 20px rgba(0, 240, 255, 0.9));
+
+  .bg-hud-grid {
+    background-color: #05070b;
+    background-image:
+      radial-gradient(circle at 50% 28%, rgba(226, 232, 240, 0.06) 0%, transparent 62%);
+  }
+
+  .glass-silver-card {
+    background: linear-gradient(135deg, rgba(22, 27, 36, 0.72) 0%, rgba(11, 14, 20, 0.86) 100%);
+    border: 1px solid rgba(226, 232, 240, 0.16);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    backdrop-filter: blur(18px);
+  }
+
+  .glass-silver-pill {
+    background: linear-gradient(180deg, rgba(28, 34, 44, 0.78) 0%, rgba(13, 17, 24, 0.9) 100%);
+    border: 1px solid rgba(226, 232, 240, 0.22);
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    backdrop-filter: blur(14px);
+  }
+
+  .glass-silver-circle {
+    background: radial-gradient(circle at 30% 25%, rgba(255, 255, 255, 0.12) 0%, rgba(18, 22, 30, 0.85) 68%, rgba(9, 12, 18, 0.96) 100%);
+    border: 1px solid rgba(226, 232, 240, 0.28);
+    box-shadow: 0 0 22px rgba(226, 232, 240, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+    backdrop-filter: blur(14px);
+  }
+
+  .glow-silver {
+    box-shadow: 0 0 24px rgba(226, 232, 240, 0.22), inset 0 0 12px rgba(255, 255, 255, 0.08);
   }
 }
 
-@keyframes radar-sweep {
-  0% { transform: rotate(0deg); }
-  100% { transform: rotate(360deg); }
-}
-
-@keyframes scanline {
-  0% { transform: translateY(-100%); }
-  100% { transform: translateY(1000%); }
-}
-
-.animate-spin-fast {
-  animation: spin-slow 1.2s linear infinite;
-}
-
-.animate-spin-slow {
-  animation: spin-slow 24s linear infinite;
-}
-
-.animate-spin-reverse-slow {
-  animation: spin-reverse-slow 16s linear infinite;
-}
-
-.animate-pulse-glow {
-  animation: pulse-glow 3s ease-in-out infinite;
-}
-
-.animate-radar-sweep {
-  animation: radar-sweep 4s linear infinite;
-}
-
-/* Sci-Fi HUD Background Grid */
-.bg-hud-grid {
-  background-size: 36px 36px;
-  background-image: 
-    linear-gradient(to right, rgba(0, 240, 255, 0.05) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(0, 240, 255, 0.05) 1px, transparent 1px);
-}
-
-.bg-circuit-dots {
-  background-image: radial-gradient(rgba(0, 240, 255, 0.15) 1px, transparent 1px);
-  background-size: 24px 24px;
-}
-
-/* Custom Scrollbar */
+/* Custom Sleek Scrollbar */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 
 ::-webkit-scrollbar-track {
-  background: rgba(3, 7, 18, 0.8);
+  background: rgba(5, 7, 11, 0.9);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(0, 240, 255, 0.3);
+  background: rgba(148, 163, 184, 0.28);
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(0, 240, 255, 0.6);
+  background: rgba(226, 232, 240, 0.5);
+}
+
+@keyframes eq-bar {
+  0%, 100% { transform: scaleY(0.42); opacity: 0.55; }
+  50% { transform: scaleY(1); opacity: 1; }
+}
+
+.animate-eq-bar {
+  animation: eq-bar 1.1s ease-in-out infinite;
+  transform-origin: center;
+}
+
+@keyframes spin-slow {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.animate-spin-slow {
+  animation: spin-slow 16s linear infinite;
 }

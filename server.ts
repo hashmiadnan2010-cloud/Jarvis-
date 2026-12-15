@@ -38,11 +38,53 @@ const ai = new GoogleGenAI({
   },
 });
 
-// Cooldown tracker per model for free-tier rate limits and diagnostics
+// Cooldown tracker per model for free-tier rate limits, 503 overload spikes, and diagnostics
 const MODEL_CANDIDATES = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as const;
 const modelCooldownUntil: Record<string, number> = {};
 let searchGroundingCooldownUntil = 0;
 let lastGeminiError = '';
+
+function isQuotaOrRateLimitError(err: any): boolean {
+  const msg = String(err?.message || err || '');
+  return (
+    err?.status === 'RESOURCE_EXHAUSTED' ||
+    err?.statusCode === 429 ||
+    /\b429\b|RESOURCE_EXHAUSTED|quota/i.test(msg)
+  );
+}
+
+function isTransientBusyError(err: any): boolean {
+  const msg = String(err?.message || err || '');
+  return (
+    err?.status === 'UNAVAILABLE' ||
+    err?.statusCode === 503 ||
+    err?.statusCode === 502 ||
+    err?.statusCode === 504 ||
+    /\b50[234]\b|UNAVAILABLE|high demand|overloaded|temporarily unavailable|try again later/i.test(msg)
+  );
+}
+
+async function generateContentWithBackoff(
+  params: { model: string; contents: any; config?: any },
+  maxTransientRetries: number = 1
+) {
+  let lastErr: any;
+  for (let attempt = 0; attempt <= maxTransientRetries; attempt++) {
+    try {
+      return await ai.models.generateContent(params);
+    } catch (err: any) {
+      lastErr = err;
+      if (isTransientBusyError(err) && attempt < maxTransientRetries) {
+        const jitter = Math.floor(Math.random() * 120);
+        const delayMs = 220 * Math.pow(2, attempt) + jitter;
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
+}
 
 function extractJsonObject(rawText: string): any {
   const cleaned = String(rawText || '')
@@ -199,26 +241,34 @@ function matchContactFromCommand(lower: string, contacts: any[] = [], rawCommand
 
 function extractSpokenPersonNameServer(command: string): string {
   const withoutBody = command
-    .replace(/^(?:hey|hay|he|ok|hi|hello|हे)[,\s]+(?:jarvis|जार्विस|जर्विस)[,\s:-]*/i, '')
-    .replace(/(?:\b(?:that|saying|ki)\b|कि|:).*$/i, '')
+    .replace(/^(?:hey|hay|he|ok|okay|yes|hi|hello|yo|ha|haan|listen|हे|ओके|यस|हाँ|सुनो)[,\s]+(?:jarvis|जार्विस|जर्विस)[,\s:-]*/i, '')
+    .replace(/(?:\b(?:that|saying|ki|likho|likh\s*do|bol\s*do)\b|कि|लिखो|:).*$/i, '')
     .trim();
 
   const koMatch = withoutBody.match(/^([a-zA-Z\u0900-\u097F][a-zA-Z\u0900-\u097F0-9._-]*(?:\s+[a-zA-Z\u0900-\u097F0-9._-]+)?)\s+(?:ko|को)\b/i);
   if (koMatch && koMatch[1]) {
-    return koMatch[1].trim();
+    const candidate = koMatch[1]
+      .replace(/\b(?:whatsapp|whatsap|watsapp|whtsapp|message|msg|send|call|dial|on|pe|par)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (candidate.length >= 2) return candidate;
   }
 
-  const toMatch = withoutBody.match(/\bto\s+([a-zA-Z\u0900-\u097F][a-zA-Z\u0900-\u097F0-9._-]*(?:\s+[a-zA-Z\u0900-\u097F0-9._-]+)?)(?=\s+(?:on|via|that|saying|ki|message|whatsapp|please|directly)|$)/i);
+  const toMatch = withoutBody.match(/\bto\s+([a-zA-Z\u0900-\u097F][a-zA-Z\u0900-\u097F0-9._-]*(?:\s+[a-zA-Z\u0900-\u097F0-9._-]+)?)(?=\s+(?:on|via|that|saying|ki|message|msg|whatsapp|whatsap|please|directly)|$)/i);
   if (toMatch && toMatch[1]) {
-    return toMatch[1].trim();
+    const candidate = toMatch[1]
+      .replace(/\b(?:whatsapp|whatsap|watsapp|whtsapp|message|msg)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (candidate.length >= 2) return candidate;
   }
 
   const cleaned = withoutBody
     .replace(
-      /\b(?:please|kindly|direct|directly|abhi|turant|jaldi|karo|kar\s*do|lagao|laga\s*do|call|dial|ring|phone|whatsapp|whatsap|send|message|msg|text|bhejo|bhej\s*do|to|my|ko|pe|par)\b/gi,
+      /\b(?:please|kindly|direct|directly|abhi|turant|jaldi|karo|kar\s*do|kar\s*dena|lagao|laga\s*do|call|dial|ring|phone|whatsapp|whatsap|watsapp|whtsapp|whats\s*app|send|reply|message|msg|text|dm|bhejo|bhej\s*do|bhej\s*dena|likho|likh\s*do|bol\s*do|bolo|to|my|ko|pe|par|on|via|in)\b/gi,
       ' '
     )
-    .replace(/कॉल|डायल|फोन|व्हाट्सएप|वॉट्सएप|मैसेज|संदेश|भेजो|भेज\s*दो|करो|कर\s*दो|लगाओ|लगा\s*दो|को|मेरे|मेरी|डायरेक्ट|अभी|कि|:|,/g, ' ')
+    .replace(/कॉल|डायल|फोन|व्हाट्सएप|वॉट्सएप|वाट्सएप|मैसेज|संदेश|भेजो|भेज\s*दो|भेज\s*देना|लिखो|लिख\s*दो|बोल\s*दो|बोलो|रिप्लाई|करो|कर\s*दो|लगाओ|लगा\s*दो|को|मेरे|मेरी|डायरेक्ट|अभी|पे|पर|कि|:|,/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   const words = cleaned.split(' ').filter((w) => w.length >= 2);
@@ -332,28 +382,35 @@ function extractWhatsAppMessageServer(command: string, contactNameHint: string):
     if (afterColon.length >= 1) return afterColon;
   }
 
-  const kiMatch = msg.match(/(?:\bki\b|कि)\s+(.+)$/i);
-  if (kiMatch && kiMatch[1] && kiMatch[1].trim().length >= 2) {
-    return kiMatch[1].trim();
-  }
-
-  const sayingMatch = msg.match(/\b(?:saying|that)\s+(.+)$/i);
-  if (sayingMatch && sayingMatch[1] && sayingMatch[1].trim().length >= 2) {
-    return sayingMatch[1].trim();
+  const explicitPhraseMatch =
+    msg.match(/(?:\b(?:bol\s*do|bol\s*dena|likh\s*do|likho|keh\s*do|bata\s*do)\s+(?:ki\s+)?)(.+)$/i) ||
+    msg.match(/(?:बोल\s*दो|बोल\s*देना|लिख\s*दो|लिखो|कह\s*दो|बता\s*दो)\s*(?:कि\s+)?(.+)$/) ||
+    msg.match(/(?:\bki\b|कि)\s+(.+)$/i) ||
+    msg.match(/\b(?:saying|that)\s+(.+)$/i);
+  if (explicitPhraseMatch && explicitPhraseMatch[1]) {
+    const extracted = explicitPhraseMatch[1]
+      .replace(/^(?:ki|that|कि|[,.\s:-]+)+/i, '')
+      .replace(/\s+(?:bhej\s*do|bhejo|send\s+kar\s*do|send\s+karo|भेज\s*दो|भेजो)[.!?\s]*$/i, '')
+      .trim();
+    if (extracted.length >= 1) return extracted;
   }
 
   msg = msg
-    .replace(/^(?:hey|hay|he|ok|hi|hello|हे)[,\s]+(?:jarvis|जार्विस|जर्विस)[,\s:-]*/i, '')
+    .replace(/^(?:hey|hay|he|ok|okay|hi|hello|yo|listen|हे|ओके|सुनो)[,\s]+(?:jarvis|जार्विस|जर्विस)[,\s:-]*/i, '')
+    .replace(/^(?:jarvis|जार्विस)[,\s:-]+/i, '')
     .replace(
-      /\b(?:please|direct|directly|whatsapp|whatsap|whats\s*app|send|message|msg|text|bhejo|bhej\s*do|bhej|sandesh|karo|kar\s*do|to|my|ko|pe|par|on)\b/gi,
+      /\b(?:please|pls|kindly|direct|directly|abhi|turant|jaldi|whatsapp|whatsap|watsapp|whtsapp|whats\s*app|send|reply|dm|message|msg|text|bhejo|bhej\s*do|bhej\s*dena|bhej|sandesh|likho|likh\s*do|bol\s*do|bolo|keh\s*do|karo|kar\s*do|kar\s*dena|to|my|ko|pe|par|on|via)\b/gi,
       ' '
     )
-    .replace(/व्हाट्सएप|वॉट्सएप|वाट्सएप|मैसेज|संदेश|भेजो|भेज\s*दो|भेज|करो|कर\s*दो|को|पे|पर|डायरेक्ट|कि/g, ' ')
+    .replace(/व्हाट्सएप|वॉट्सएप|वाट्सएप|मैसेज|संदेश|भेजो|भेज\s*दो|भेज\s*देना|भेज|लिखो|लिख\s*दो|बोल\s*दो|बोलो|रिप्लाई|करो|कर\s*दो|को|पे|पर|डायरेक्ट|अभी|तुरंत|कि/g, ' ')
     .replace(MOTHER_ALIAS_RE, ' ')
     .replace(FATHER_ALIAS_RE, ' ');
 
   if (contactNameHint) {
-    for (const part of contactNameHint.split(/[\s()]+/)) {
+    const cleanHint = contactNameHint
+      .replace(/\b(?:bhai|bhaiya|bro|ji|sir|madam|didi|bhaijaan|yaar)\b/gi, ' ')
+      .replace(/भाई|भैया|जी|सर|मैडम|दीदी/g, ' ');
+    for (const part of `${contactNameHint} ${cleanHint}`.split(/[\s()]+/)) {
       if (part.length >= 2) {
         const esc = part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         msg = msg.replace(new RegExp(`\\b${esc}\\b`, 'gi'), ' ');
@@ -361,7 +418,11 @@ function extractWhatsAppMessageServer(command: string, contactNameHint: string):
     }
   }
 
-  return msg.replace(/^[,.\s:-]+|[,.\s:-]+$/g, '').replace(/\s+/g, ' ').trim();
+  return msg
+    .replace(/^(?:bhai|bhaiya|bro|ji|didi|bhaijaan|sir|भाई|भैया|जी|दीदी)\b[\s,:-]*/i, '')
+    .replace(/^[,.\s:-]+|[,.\s:-]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function extractInstagramMessageCommandServer(command: string): { recipient: string; message: string } | null {
@@ -596,8 +657,8 @@ function parseCommandLocally(
   }
 
   let intent = 'GENERAL_CONVERSATION';
-  let targetContact = 'Mom';
-  let shortContact = 'Mom';
+  let targetContact = '';
+  let shortContact = '';
   let phone = '';
   let searchQuery = '';
   let vol = 75;
@@ -741,16 +802,22 @@ function parseCommandLocally(
     /(कॉल\s*करो|कॉल\s*लगाओ|फोन\s*करो|फोन\s*लगाओ|डायल\s*करो|रिंग\s*करो|कॉल|फोन\s*लगा)/.test(command) ||
     (/\bphone\b/.test(lower) && Boolean(matched));
 
+  const hasExplicitMsgVerb =
+    /\b(message|msg|text|dm|reply|bhej|bhejo|sandesh|send|likho|likh\s*do|bol\s*do)\b/.test(lower) ||
+    /मैसेज|संदेश|भेजो|भेज\s*दो|लिखो|बोल\s*दो|रिप्लाई/.test(command);
+  const mentionsWhatsApp =
+    /\b(?:whatsapp|whatsap|watsapp|whtsapp|whats\s*app)\b/i.test(lower) ||
+    /व्हाट्सएप|वॉट्सएप|वाट्सएप/.test(command);
+  const isPureOpenWhatsApp =
+    mentionsWhatsApp &&
+    isAppLaunchCommand &&
+    !hasExplicitMsgVerb &&
+    !matched &&
+    !hasPhoneNumber &&
+    !/\b(?:to|ko|pe|par)\b|को|पे|पर/.test(lower + command);
   const isWhatsAppCue =
-    lower.includes('whatsapp') ||
-    lower.includes('whatsap') ||
-    /व्हाट्सएप|वॉट्सएप|वाट्सएप/.test(command) ||
-    lower.includes('message') ||
-    /\bmsg\b/.test(lower) ||
-    lower.includes('text') ||
-    lower.includes('bhej') ||
-    lower.includes('sandesh') ||
-    /मैसेज|संदेश|भेजो|भेज\s*दो|लिखो/.test(command);
+    !isPureOpenWhatsApp &&
+    (hasExplicitMsgVerb || (mentionsWhatsApp && (Boolean(matched) || hasPhoneNumber || Boolean(targetContact) || Boolean(msg))));
 
   const wantsLockPhone = isLockPhoneCommandServer(command);
   const lockPinToSave = extractLockPinSetupServer(command);
@@ -1183,18 +1250,21 @@ function parseCommandLocally(
     isCallCue &&
     (!isAppLaunchCommand || Boolean(matched) || hasPhoneNumber) &&
     !lower.includes('app') &&
-    !lower.includes('whatsapp') &&
-    !/व्हाट्सएप|वॉट्सएप/.test(command) &&
+    !mentionsWhatsApp &&
     !lower.includes('message') &&
     !/मैसेज|संदेश/.test(command)
   ) {
     intent = 'CALL_CONTACT';
+    if (!targetContact) {
+      targetContact = 'Mom';
+      shortContact = 'Mom';
+    }
   }
   // 2. WhatsApp Intent
   else if (isWhatsAppCue) {
     intent = 'WHATSAPP_SEND';
-    if (!msg || msg.length < 2) {
-      msg = 'Hello!';
+    if (!msg) {
+      msg = '';
     }
   } else if (uiCtrl) {
     intent = 'UI_CONTROL';
@@ -1451,15 +1521,37 @@ function parseCommandLocally(
         : englishText;
     }
   } else if (intent === 'WHATSAPP_SEND') {
-    const hindiHonorific = shortContact === 'Mother' || shortContact === 'Mom' ? 'मॉम' : shortContact === 'Father' || shortContact === 'Dad' ? 'पापा' : targetContact;
-    englishText = isFriendTone
-      ? `Sending WhatsApp message directly to ${targetContact}: "${msg}".`
-      : `Yes sir, sending WhatsApp message directly to ${targetContact}: "${msg}".`;
-    spokenText = isHindiMode
-      ? isFriendTone
-        ? `हो गया दोस्त! ${hindiHonorific} को व्हाट्सएप मैसेज डायरेक्ट भेज रहा हूँ: "${msg}"।`
-        : `जी सर, ${hindiHonorific} को व्हाट्सएप मैसेज डायरेक्ट भेज रहा हूँ: "${msg}"।`
-      : englishText;
+    const hasTarget = Boolean(targetContact && targetContact.trim());
+    const hindiHonorific =
+      !hasTarget
+        ? ''
+        : shortContact === 'Mother' || shortContact === 'Mom'
+        ? 'मॉम'
+        : shortContact === 'Father' || shortContact === 'Dad'
+        ? 'पापा'
+        : targetContact;
+    if (!hasTarget) {
+      englishText = msg
+        ? `Ready to send "${msg}" on WhatsApp. Who should I send it to, Sir?`
+        : 'Who should I send the WhatsApp message to, Sir?';
+      spokenText = isHindiMode
+        ? msg
+          ? `जी सर, "${msg}" WhatsApp पर किसको भेजना है?`
+          : 'जी सर, WhatsApp पर मैसेज किसको भेजना है?'
+        : englishText;
+    } else if (!msg) {
+      englishText = `Ready to message ${targetContact} on WhatsApp. What should I write, Sir?`;
+      spokenText = isHindiMode
+        ? `जी सर, ${hindiHonorific} को WhatsApp पर क्या मैसेज भेजना है?`
+        : englishText;
+    } else {
+      englishText = `Sending to ${targetContact} on WhatsApp: "${msg}"`;
+      spokenText = isHindiMode
+        ? isFriendTone
+          ? `जी दोस्त, ${hindiHonorific} को WhatsApp पर भेज रहा हूँ: "${msg}"।`
+          : `जी सर, ${hindiHonorific} को WhatsApp पर भेज रहा हूँ: "${msg}"।`
+        : `Done, Sir. Sending to ${targetContact} on WhatsApp: "${msg}".`;
+    }
   } else if (intent === 'SEARCH_WEB') {
     englishText = isFriendTone
       ? `Searching "${searchQuery}" on ${appLabel} right now!`
@@ -1978,16 +2070,26 @@ CRITICAL LANGUAGE & KNOWLEDGE SOLVER RULE (STRICT):
 3. "englishActionSummary": Concise, clear English summary/answer for the telemetry card.
 
 CONTACTS DIRECTORY:
-${JSON.stringify(contacts.slice(0, 40), null, 2)}
+${
+  Array.isArray(contacts) && contacts.length > 0
+    ? contacts
+        .slice(0, 25)
+        .map(
+          (c: any) =>
+            `${String(c?.name || '').trim()}${c?.relation ? ` (${String(c.relation).trim()})` : ''}: ${String(c?.phone || '').trim()}`
+        )
+        .join(' | ')
+    : '(None)'
+}
 
 RECENT CONVERSATION CONTEXT:
-${JSON.stringify(conversationHistory.slice(-6), null, 2)}
+${JSON.stringify(Array.isArray(conversationHistory) ? conversationHistory.slice(-4) : [])}
 
 CURRENT SYSTEM STATE:
-${JSON.stringify(currentSystemState, null, 2)}
+${JSON.stringify(currentSystemState)}
 
 LIVE DEVICE CLOCK & TELEMETRY:
-${JSON.stringify({ ...resolvedDeviceContext, ownerProfile: undefined, screenContextText: undefined }, null, 2)}
+${JSON.stringify({ ...resolvedDeviceContext, ownerProfile: undefined, screenContextText: undefined })}
 
 CONFIGURED WAKE WORD: "${customWakeWord}"
 
@@ -2118,6 +2220,8 @@ Produce pure structured JSON conforming to the schema.`;
     };
 
     for (const modelName of availableModels) {
+      let skipRemainingPassesOnOverload = false;
+
       // Phase 1: When user asks a worldwide knowledge / search query, ground with Google Search (NO responseMimeType/responseSchema allowed together!)
       if (shouldUseGoogleSearchGrounding && Date.now() >= searchGroundingCooldownUntil) {
         try {
@@ -2130,11 +2234,14 @@ Produce pure structured JSON conforming to the schema.`;
               thinkingLevel: needsDeeperThinking ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
             };
           }
-          const searchResp = await ai.models.generateContent({
-            model: modelName,
-            contents: userMessage,
-            config: searchGroundedConfig,
-          });
+          const searchResp = await generateContentWithBackoff(
+            {
+              model: modelName,
+              contents: userMessage,
+              config: searchGroundedConfig,
+            },
+            0
+          );
           groundedSources = extractGroundedSources(searchResp);
           const rawSearchText = String(searchResp.text || '').trim();
           if (rawSearchText) {
@@ -2163,19 +2270,19 @@ Produce pure structured JSON conforming to the schema.`;
           }
         } catch (searchErr: any) {
           const errMsg = String(searchErr?.message || searchErr || '');
-          const isQuota =
-            searchErr?.status === 'RESOURCE_EXHAUSTED' ||
-            searchErr?.statusCode === 429 ||
-            errMsg.includes('429') ||
-            errMsg.toLowerCase().includes('quota');
-          if (isQuota) {
+          if (isQuotaOrRateLimitError(searchErr)) {
             const isDailyOrZeroCap = /PerDay|limit:\s*0|check your plan/i.test(errMsg);
             searchGroundingCooldownUntil = Date.now() + (isDailyOrZeroCap ? 15 * 60 * 1000 : 5 * 60 * 1000);
-            console.log(`[JARVIS CORE] Search grounding quota limit reached on ${modelName}; cooling down and using standard model.`);
-          } else {
-            console.log(`[JARVIS CORE] Grounded search fallback on ${modelName}: ${errMsg.slice(0, 140)}`);
+          } else if (isTransientBusyError(searchErr)) {
+            modelCooldownUntil[modelName] = Date.now() + 30 * 1000;
+            lastGeminiError = `[${modelName}] Temporarily busy (503)`;
+            skipRemainingPassesOnOverload = true;
           }
         }
+      }
+
+      if (skipRemainingPassesOnOverload) {
+        continue;
       }
 
       const modelConfig =
@@ -2187,48 +2294,33 @@ Produce pure structured JSON conforming to the schema.`;
               responseSchema: jsonSchemaConfig.responseSchema,
             };
       try {
-        const response = await ai.models.generateContent({
-          model: modelName,
-          contents: userMessage,
-          config: modelConfig,
-        });
+        const response = await generateContentWithBackoff(
+          {
+            model: modelName,
+            contents: userMessage,
+            config: modelConfig,
+          },
+          1
+        );
         parsed = extractJsonObject(response.text || '');
         lastGeminiError = '';
         break;
       } catch (apiErr: any) {
         const errMsg = String(apiErr?.message || apiErr || '');
         lastGeminiError = `[${modelName}] ${errMsg}`;
-        const isQuota =
-          apiErr?.status === 'RESOURCE_EXHAUSTED' ||
-          apiErr?.statusCode === 429 ||
-          errMsg.includes('429') ||
-          errMsg.toLowerCase().includes('quota');
 
-        if (isQuota) {
+        if (isQuotaOrRateLimitError(apiErr)) {
           const isDailyCap = errMsg.includes('GenerateRequestsPerDay') || errMsg.toLowerCase().includes('per day');
           modelCooldownUntil[modelName] = Date.now() + (isDailyCap ? 10 * 60 * 1000 : 60 * 1000);
-          console.log(`[JARVIS CORE] ${modelName} quota/rate-limit hit; failing over immediately.`);
           continue;
         }
 
-        const isTransientBusy = /503|UNAVAILABLE|high demand|overloaded|try again/i.test(errMsg);
-        if (isTransientBusy) {
-          await new Promise((resolve) => setTimeout(resolve, 350));
-          try {
-            const busyRetryResp = await ai.models.generateContent({
-              model: modelName,
-              contents: userMessage,
-              config: modelConfig,
-            });
-            parsed = extractJsonObject(busyRetryResp.text || '');
-            lastGeminiError = '';
-            break;
-          } catch (busyRetryErr: any) {
-            lastGeminiError = `[${modelName}] ${String(busyRetryErr?.message || busyRetryErr)}`;
-          }
+        if (isTransientBusyError(apiErr)) {
+          modelCooldownUntil[modelName] = Date.now() + 30 * 1000;
+          continue;
         }
 
-        // Retry once on the same model with plain text (in case responseSchema/JSON formatting threw)
+        // Retry once with plain text only when structured JSON parsing/schema failed (not for overload/auth/quota errors)
         try {
           const retryConfig: any = {
             systemInstruction: `You are J.A.R.V.I.S., the owner's AI companion built directly into their Android phone. ${personalityInstruction} Current date/time: ${resolvedDeviceContext.localDate}, ${resolvedDeviceContext.localTime} (${resolvedDeviceContext.timezone}). Speak strictly in ${activeLanguage}. You CAN open apps and play YouTube tutorial videos directly on the user's phone — NEVER say you cannot play videos or control the phone.`,
@@ -2238,11 +2330,14 @@ Produce pure structured JSON conforming to the schema.`;
               thinkingLevel: needsDeeperThinking ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
             };
           }
-          const retryResp = await ai.models.generateContent({
-            model: modelName,
-            contents: `Answer the user's question clearly and directly in ${activeLanguage} (2-4 crisp spoken sentences, plain text, no markdown). Also end with a short helpful follow-up question if relevant.\n${userMessage}`,
-            config: retryConfig,
-          });
+          const retryResp = await generateContentWithBackoff(
+            {
+              model: modelName,
+              contents: `Answer the user's question clearly and directly in ${activeLanguage} (2-4 crisp spoken sentences, plain text, no markdown). Also end with a short helpful follow-up question if relevant.\n${userMessage}`,
+              config: retryConfig,
+            },
+            1
+          );
           const plainAnswer = String(retryResp.text || '').trim();
           if (plainAnswer) {
             lastGeminiError = '';
@@ -2472,6 +2567,9 @@ Produce pure structured JSON conforming to the schema.`;
         if ((!parsed.actionPayload.message || parsed.actionPayload.message === 'Hello!') && localCandidate.actionPayload?.message) {
           parsed.actionPayload.message = localCandidate.actionPayload.message;
         }
+        if (parsed.intent === 'WHATSAPP_SEND' && (!parsed.actionPayload.target || !parsed.actionPayload.message)) {
+          parsed.actionPayload.expectFollowUp = true;
+        }
       }
     }
 
@@ -2546,16 +2644,20 @@ app.post('/api/jarvis/vision', async (req, res) => {
       return;
     }
 
-    let modeInstruction = `Google Lens Worldwide Visual Search, Object/Fabric/Logo Identifier & Universal Problem Solver:
-- You are an exact Google Lens + AI Overview visual intelligence engine. Inspect every detail of the image AND use Google Search grounding to check worldwide availability, origin, brand, specs, and facts!
+    let modeInstruction = `Google Lens Worldwide Visual Search, Object/Watch/Fabric/Logo Identifier & Universal Problem Solver:
+- You are a precision visual identification engine. Inspect EVERY fine visual detail in the image (dial text, tiny markings, sub-dials, textures, logos, labels) AND use Google Search grounding to determine exact item identity, specifications, and realistic market price!
+- FOR WATCHES (ANALOG / DIGITAL / SMARTWATCH / CHRONOGRAPH), JEWELRY, GADGETS & ACCESSORIES:
+  1. Read and transcribe ANY visible brand name, dial text ("QUARTZ", "CHRONOGRAPH", "AUTOMATIC", "WATER RESIST"), model number, or caseback markings into "extractedText".
+  2. Identify the exact watch/item category & design (e.g., Men's Analog Dress Watch, Stainless Steel Chronograph, Diver Bezel Watch, Leather Strap Minimalist Analog Watch), dial color & pattern (sunburst, guilloche, Roman/Arabic numerals, baton indices, date window, sub-dials), case finish, and strap material.
+  3. Identify the probable brand/collection or homage/style tier and give a clear **Estimated Market Price Range** in INR (₹) and USD ($) right inside "finalAnswer" and "spokenReply", with full specs & buying notes in "steps".
 - FOR FABRICS, TEXTILES, BEDSHEETS, CLOTHING & PATTERNS:
-  1. Identify the probable fabric/material & weave (e.g., 100% Cotton / Egyptian Cotton / Percale / Sateen / Polyester-Cotton Blend / Jacquard / Linen), motif/print style (e.g., geometric stripe, floral block print, damask, paisley, solid textured weave), color palette, and probable item type (bedsheet, duvet cover, curtain, shirt fabric, upholstery).
-  2. Explicitly address WORLDWIDE AVAILABILITY & WHERE TO BUY: State clearly in "finalAnswer" and "steps" whether similar patterns/fabrics are produced and sold worldwide (e.g., India/Jaipur/Panipat cotton exports, global marketplaces like Amazon, IKEA, Etsy, H&M Home, local textile markets) and provide exact Google Shopping / visual match search queries!
-- FOR CAR LOGOS, BRAND LOGOS, GADGETS, LANDMARKS & PRODUCTS:
-  1. Identify the exact brand/marquee/product/model name, country of origin, year/series if recognizable, key features, and worldwide availability.
+  1. Identify the probable fabric/material & weave (e.g., 100% Cotton / Egyptian Cotton / Percale / Sateen / Polyester-Cotton Blend / Jacquard / Linen), motif/print style, color palette, and probable item type.
+  2. State worldwide availability, origin regions, and estimated price range clearly in "finalAnswer" and "steps".
+- FOR CAR LOGOS, BRAND LOGOS, LANDMARKS & PRODUCTS:
+  1. Identify the exact brand/product/model name, country of origin, series, key features, and estimated price or specs directly.
 - FOR TEXT, SCHOOL/EXAM QUESTIONS & HANDWRITING (Marathi मराठी, Hindi हिन्दी, English, Urdu, etc.):
-  1. Transcribe the EXACT question/equation verbatim into "extractedText" BEFORE solving! Check every digit, +, -, ×, ÷, =, fraction, and word carefully.
-  2. Solve completely and accurately like Google Search / Google Lens Homework! Put the verified direct answer in "finalAnswer", and put 2 to 6 clear step-by-step points in "steps".
+  1. Transcribe the EXACT question/equation verbatim into "extractedText" BEFORE solving!
+  2. Solve completely and accurately. Put the verified direct answer in "finalAnswer", and 2 to 6 clear steps in "steps".
   3. FULL MARATHI & REGIONAL LANGUAGE SUPPORT: You MUST read, understand, and answer questions written in Marathi (मराठी), Hindi, English, and ALL languages. NEVER refuse Marathi!`;
 
     if (mode === 'math') {
@@ -2573,8 +2675,8 @@ app.post('/api/jarvis/vision', async (req, res) => {
     } else if (mode === 'screen_live' || mode === 'circle_search') {
       modeInstruction = `Google Gemini Live Screen Assistant & Circle-to-Search:
 - You are looking at the user's phone/desktop screen capture${mode === 'circle_search' ? ' (specifically cropped/focused around the area the user circled or highlighted)' : ''}.
-- Identify what is visible on screen (fabric, brand/car logo, product, app, text, question, error, video/photo editor, UI element, Marathi/Hindi/English text, math equation) and transcribe key text into "extractedText".
-- Use Google Search to confirm worldwide product/brand/logo availability, textile details, prices, or current facts.
+- Identify what is visible on screen (watch, product, fabric, brand/car logo, app, text, question, error, video/photo editor, UI element, Marathi/Hindi/English text, math equation) and transcribe key text into "extractedText".
+- Use Google Search to confirm worldwide product/brand/logo availability, specs, prices, or current facts.
 - If there is an exam/math/Marathi/Hindi/English question on screen, solve it completely and accurately ("finalAnswer" + "steps").
 - If the user asks about video/photo editing, give clear step-by-step instructions in "steps" AND put a concise YouTube search query in "suggestedVideoQuery".
 - Provide 2-3 short next-step questions/actions in "quickFollowUps".`;
@@ -2589,28 +2691,38 @@ app.post('/api/jarvis/vision', async (req, res) => {
         ? 'Hindi/Hinglish or the exact language of the question in the image (reply in Marathi if the scanned question is in Marathi!)'
         : 'the exact language of the scanned question (e.g. Marathi if the question is in Marathi, Hindi if Hindi, English if English)';
 
-    const systemInstruction = `You are J.A.R.V.I.S. Optical Lens (Google Lens-grade worldwide visual search & Tony Stark's assistant).
+    const systemInstruction = `You are J.A.R.V.I.S. Optical Lens (precision visual search & Tony Stark's assistant).
 ${modeInstruction}
 
 STRICT RULES:
-1. Read and solve questions in Marathi (मराठी), Hindi (हिन्दी), English, Sanskrit, Urdu, Tamil, Telugu, Gujarati, Bengali, etc. NEVER say "Marathi ka nahi hota" or that you cannot answer Marathi/Hindi questions!
-2. Do NOT hallucinate digits or claims that contradict what is visible; clearly note fabric/material estimates as visual weave/texture analysis when fiber tags aren't visible.
-3. Keep "spokenReply" crisp (2-4 spoken sentences stating what was identified/read, key material/brand/worldwide availability or verified answer in ${replyLangGuidance}) so voice playback is clear.
-4. Set "detectedLangCode" to the BCP-47 speech code for "spokenReply" (e.g. "mr-IN" for Marathi, "hi-IN" for Hindi, "en-IN" for English, "ur-PK" for Urdu).
-5. Fill "visualMatches" with 2-4 Google Lens style worldwide matches: [{"title": "...", "subtitle": "material/origin/worldwide availability or category", "searchQuery": "clean Google search phrase"}].`;
+1. NEVER punt, refuse, or tell the user "Search this on Google", "Use Google Lens", or "Try visual search"! YOU are the visual identifier — directly describe and identify the item, its visible markings/features, probable brand/model/tier, key specifications, and estimated market price range.
+2. Read and solve questions in Marathi (मराठी), Hindi (हिन्दी), English, Sanskrit, Urdu, Tamil, Telugu, Gujarati, Bengali, etc. NEVER say "Marathi ka nahi hota" or that you cannot answer Marathi/Hindi questions!
+3. Do NOT hallucinate digits or exact model serial numbers you cannot read; if a brand logo is unreadable, clearly name the exact watch/object style, build details, close matching brands/models, and realistic price range.
+4. Keep "spokenReply" crisp and informative (2-4 spoken sentences stating what the item/watch/object is, key details/brand cues, and estimated price or verified answer in ${replyLangGuidance}) so voice playback sounds authoritative and helpful.
+5. Set "detectedLangCode" to the BCP-47 speech code for "spokenReply" (e.g. "mr-IN" for Marathi, "hi-IN" for Hindi, "en-IN" for English, "ur-PK" for Urdu).
+6. Fill "visualMatches" with 2-4 specific product/model/visual matches: [{"title": "...", "subtitle": "brand/material/estimated price/category", "searchQuery": "clean product search phrase"}].`;
 
     const userText = promptStr
       ? `Mode: ${mode}. User request: "${promptStr}". Active app language: ${activeLanguage}.`
-      : `Mode: ${mode}. Analyze this image like Google Lens (identify object/fabric/material/design/logo/brand + worldwide availability OR read & solve visible text/math/Marathi/Hindi questions accurately). Active app language: ${activeLanguage}.`;
+      : `Mode: ${mode}. Directly identify everything in this image (such as an analog/digital watch, brand/logo, fabric, gadget, product specs + estimated price in INR/USD, OR solve visible text/math/Marathi/Hindi questions completely). Never tell the user to search Google. Active app language: ${activeLanguage}.`;
 
     let visionParsed: any = null;
     let visionGroundedSources: Array<{ title: string; url: string }> = [];
+    const needsOnlinePriceOrWebLookup =
+      /\b(?:price|cost|buy|shop|amazon|flipkart|online|review|latest|news|website|link|where\s+to\s+buy)\b|दाम|कीमत|प्राइस|कहाँ\s*मिलेगा/i.test(
+        promptStr
+      );
     const useSearchGroundingForVision =
-      mode === 'ask' || mode === 'screen_live' || mode === 'circle_search';
+      (mode === 'ask' || mode === 'screen_live' || mode === 'circle_search') &&
+      needsOnlinePriceOrWebLookup;
     const visionCandidates = MODEL_CANDIDATES.filter((m) => Date.now() >= (modelCooldownUntil[m] || 0));
-    const orderedVisionModels = visionCandidates.length > 0 ? visionCandidates : [...MODEL_CANDIDATES];
+    const orderedVisionModels =
+      visionCandidates.length > 0
+        ? visionCandidates
+        : [...MODEL_CANDIDATES].sort((a, b) => (modelCooldownUntil[a] || 0) - (modelCooldownUntil[b] || 0));
 
     for (const modelName of orderedVisionModels) {
+      let skipRemainingVisionPassesOnOverload = false;
       const visionContents = [
         {
           role: 'user' as const,
@@ -2621,7 +2733,7 @@ STRICT RULES:
         },
       ];
 
-      // Google Search Grounding pass for worldwide visual identification (CANNOT set responseMimeType/responseSchema alongside tools!)
+      // Fast Google Search Grounding pass only when online price/shop/latest facts are requested
       if (useSearchGroundingForVision && Date.now() >= searchGroundingCooldownUntil) {
         try {
           const searchVisionConfig: any = {
@@ -2630,38 +2742,32 @@ STRICT RULES:
           };
           if (modelName === 'gemini-4-hydrogen') {
             searchVisionConfig.thinkingConfig = {
-              thinkingLevel: ThinkingLevel.MEDIUM,
+              thinkingLevel: ThinkingLevel.LOW,
             };
           }
-          const searchVisionResp = await ai.models.generateContent({
-            model: modelName,
-            contents: visionContents,
-            config: searchVisionConfig,
-          });
+          const searchVisionResp = await generateContentWithBackoff(
+            {
+              model: modelName,
+              contents: visionContents,
+              config: searchVisionConfig,
+            },
+            0
+          );
           visionGroundedSources = extractGroundedSources(searchVisionResp);
           const rawSearchVision = String(searchVisionResp.text || '').trim();
           if (rawSearchVision) {
             try {
-              visionParsed = extractJsonObject(rawSearchVision);
-            } catch {
-              const cleaned = rawSearchVision
-                .replace(/^```(?:json|text|markdown)?\s*/gim, '')
-                .replace(/```$/gim, '')
-                .trim();
-              const lines = cleaned.split('\n').map((s) => s.replace(/^[-*•]\s*/, '').trim()).filter(Boolean);
-              if (lines.length > 0) {
-                visionParsed = {
-                  extractedText: '',
-                  detectedType: mode,
-                  detectedLangCode: isMarathiReq ? 'mr-IN' : isHindi ? 'hi-IN' : 'en-IN',
-                  finalAnswer: lines[0],
-                  steps: lines.slice(0, 6),
-                  visualMatches: [],
-                  quickFollowUps: [],
-                  englishSummary: cleaned,
-                  spokenReply: lines.slice(0, 3).join('. '),
-                };
+              const candidateParsed = extractJsonObject(rawSearchVision);
+              const candidateFinal = String(candidateParsed?.finalAnswer || candidateParsed?.spokenReply || '').trim();
+              const isWeakPunt =
+                !candidateFinal ||
+                candidateFinal.length < 18 ||
+                /(?:search\s+on\s+google|use\s+google\s+lens|visual\s+way|cannot\s+identify|google\s+में\s+सर्च)/i.test(candidateFinal);
+              if (!isWeakPunt) {
+                visionParsed = candidateParsed;
               }
+            } catch {
+              visionParsed = null;
             }
             if (visionParsed) {
               lastGeminiError = '';
@@ -2670,14 +2776,19 @@ STRICT RULES:
           }
         } catch (searchVisionErr: any) {
           const errStr = searchVisionErr?.message || String(searchVisionErr);
-          if (/429|RESOURCE_EXHAUSTED|quota/i.test(errStr)) {
+          if (isQuotaOrRateLimitError(searchVisionErr)) {
             const isDailyOrZeroCap = /PerDay|limit:\s*0|check your plan/i.test(errStr);
             searchGroundingCooldownUntil = Date.now() + (isDailyOrZeroCap ? 15 * 60 * 1000 : 5 * 60 * 1000);
-            console.log(`[JARVIS VISION] Search grounding quota limit reached on ${modelName}; using standard vision schema.`);
-          } else {
-            console.log(`[JARVIS VISION] Search pass fell back to structured schema on ${modelName}: ${errStr.slice(0, 140)}`);
+          } else if (isTransientBusyError(searchVisionErr)) {
+            modelCooldownUntil[modelName] = Date.now() + 30 * 1000;
+            lastGeminiError = `[${modelName}] Temporarily busy (503)`;
+            skipRemainingVisionPassesOnOverload = true;
           }
         }
+      }
+
+      if (skipRemainingVisionPassesOnOverload) {
+        continue;
       }
 
       const visionJsonConfig: any = {
@@ -2748,16 +2859,19 @@ STRICT RULES:
       };
       if (modelName === 'gemini-4-hydrogen') {
         visionJsonConfig.thinkingConfig = {
-          thinkingLevel: mode === 'math' ? ThinkingLevel.HIGH : ThinkingLevel.MEDIUM,
+          thinkingLevel: mode === 'math' ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
         };
       }
 
       try {
-        const response = await ai.models.generateContent({
-          model: modelName,
-          contents: visionContents,
-          config: visionJsonConfig,
-        });
+        const response = await generateContentWithBackoff(
+          {
+            model: modelName,
+            contents: visionContents,
+            config: visionJsonConfig,
+          },
+          1
+        );
         const raw = typeof response.text === 'string' ? response.text : '';
         visionParsed = extractJsonObject(raw);
         lastGeminiError = '';
@@ -2765,29 +2879,34 @@ STRICT RULES:
       } catch (err: any) {
         const errStr = err?.message || String(err);
         lastGeminiError = `[${modelName}] ${errStr}`;
-        if (/429|RESOURCE_EXHAUSTED|quota/i.test(errStr)) {
+        if (isQuotaOrRateLimitError(err)) {
           const isDailyCap = /PerDay|per day|limit:\s*0/i.test(errStr);
           modelCooldownUntil[modelName] = Date.now() + (isDailyCap ? 10 * 60 * 1000 : 65 * 1000);
-          console.log(`[JARVIS VISION] ${modelName} quota/rate-limit hit; failing over to next model.`);
           continue;
         }
-        console.log(`[JARVIS VISION] ${modelName} structured pass retrying plain text: ${errStr.slice(0, 140)}`);
-        // Retry once with plain text multimodal output (handles transient 503 or JSON schema mismatch)
+        if (isTransientBusyError(err)) {
+          modelCooldownUntil[modelName] = Date.now() + 30 * 1000;
+          continue;
+        }
+        // Retry once with plain text multimodal output only if structured JSON schema/parse failed
         try {
-          await new Promise((resolve) => setTimeout(resolve, 300));
+          await new Promise((resolve) => setTimeout(resolve, 250));
           const plainVisionConfig: any = {
-            systemInstruction: `You are J.A.R.V.I.S. Optical Lens. Read the image carefully (including fabrics/patterns, brand/car logos, Marathi, Hindi, English, and math equations), analyze accurately, and respond in ${replyLangGuidance}. Output ONLY plain readable text (NO markdown code fences, NO JSON braces). First line: final short answer. Next lines: 2 to 5 clear step-by-step points. NEVER say Marathi is unsupported.`,
+            systemInstruction: `You are J.A.R.V.I.S. Optical Lens. Inspect the image closely (including analog/digital watches, dial brand text, prices, gadgets, fabrics/patterns, brand/car logos, Marathi, Hindi, English, and math equations), directly identify the object with probable brand/style, features, and estimated INR/USD price range (or solve equations accurately), and respond in ${replyLangGuidance}. NEVER tell the user to search on Google. Output ONLY plain readable text (NO markdown code fences, NO JSON braces). First line: complete direct identification or final answer. Next lines: 2 to 5 clear detail/step points.`,
           };
           if (modelName === 'gemini-4-hydrogen') {
             plainVisionConfig.thinkingConfig = {
-              thinkingLevel: mode === 'math' ? ThinkingLevel.HIGH : ThinkingLevel.MEDIUM,
+              thinkingLevel: mode === 'math' ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
             };
           }
-          const plainResp = await ai.models.generateContent({
-            model: modelName,
-            contents: visionContents,
-            config: plainVisionConfig,
-          });
+          const plainResp = await generateContentWithBackoff(
+            {
+              model: modelName,
+              contents: visionContents,
+              config: plainVisionConfig,
+            },
+            1
+          );
           const rawPlainText = String(plainResp.text || '').trim();
           if (rawPlainText) {
             let parsedFallback: any = null;
@@ -2850,6 +2969,9 @@ STRICT RULES:
           }
         } catch (retryErr: any) {
           lastGeminiError = `[${modelName}] ${errStr} | Retry: ${retryErr?.message || String(retryErr)}`;
+          if (isTransientBusyError(retryErr)) {
+            modelCooldownUntil[modelName] = Date.now() + 30 * 1000;
+          }
         }
       }
     }

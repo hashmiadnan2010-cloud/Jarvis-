@@ -280,11 +280,11 @@ export async function resolveLiveKnowledgeAnswer(
     const [ddgData, wikiSearchData] = await Promise.all([
       fetchJsonWithTimeout(
         `https://api.duckduckgo.com/?q=${encodedFull}&format=json&no_html=1&skip_disambig=1`,
-        1200
+        800
       ),
       fetchJsonWithTimeout(
         `https://${wikiHost}/w/api.php?action=query&list=search&srsearch=${encodedSubj}&utf8=&format=json&origin=*&srlimit=4`,
-        1350
+        900
       ),
     ]);
 
@@ -330,15 +330,15 @@ export async function resolveLiveKnowledgeAnswer(
     const encodedPrimaryTitle = encodeURIComponent(candidateTitles[0].replace(/\s+/g, '_'));
     const [directSummary, searchSummary, revData] = await Promise.all([
       encodedSubjTitle !== encodedPrimaryTitle
-        ? fetchJsonWithTimeout(`https://${wikiHost}/api/rest_v1/page/summary/${encodedSubjTitle}`, 1400)
+        ? fetchJsonWithTimeout(`https://${wikiHost}/api/rest_v1/page/summary/${encodedSubjTitle}`, 950)
         : Promise.resolve(null),
-      fetchJsonWithTimeout(`https://${wikiHost}/api/rest_v1/page/summary/${encodedPrimaryTitle}`, 1500),
+      fetchJsonWithTimeout(`https://${wikiHost}/api/rest_v1/page/summary/${encodedPrimaryTitle}`, 950),
       isWhoIsOffice
         ? fetchJsonWithTimeout(
             `https://${wikiHost}/w/api.php?action=query&prop=revisions&rvprop=content&rvsection=0&titles=${encodeURIComponent(
               candidateTitles[0]
             )}&format=json&origin=*&rvslots=main`,
-            1500
+            950
           )
         : Promise.resolve(null),
     ]);
@@ -382,7 +382,7 @@ export async function resolveLiveKnowledgeAnswer(
       const altTitle = candidateTitles[i];
       const altSummary = await fetchJsonWithTimeout(
         `https://${wikiHost}/api/rest_v1/page/summary/${encodeURIComponent(altTitle.replace(/\s+/g, '_'))}`,
-        1400
+        900
       );
       const altExtract = String(altSummary?.extract || '').trim();
       if (altExtract && altSummary?.type !== 'disambiguation' && !isFilteredMediaHit(altTitle, altExtract)) {
@@ -401,13 +401,13 @@ export async function resolveLiveKnowledgeAnswer(
     if (isHindi) {
       const enSearch = await fetchJsonWithTimeout(
         `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodedSubj}&utf8=&format=json&origin=*&srlimit=1`,
-        1300
+        900
       );
       const enTitle = enSearch?.query?.search?.[0]?.title;
       if (enTitle) {
         const enSummary = await fetchJsonWithTimeout(
           `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(enTitle.replace(/\s+/g, '_'))}`,
-          1350
+          900
         );
         const enExtract = String(enSummary?.extract || '').trim();
         if (enExtract) {

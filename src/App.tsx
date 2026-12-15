@@ -2,7 +2,6 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Mic,
   MicOff,
-  Volume2,
   Settings,
   Terminal,
   Laptop,
@@ -20,13 +19,28 @@ import {
   Unlock,
   Radio,
   Battery,
-  BatteryWarning,
   Download,
   Monitor,
   Scan,
+  Menu,
+  History,
+  Keyboard,
+  Home,
+  Sliders,
+  AppWindow,
+  FolderLock,
+  Puzzle,
+  Square,
+  ArrowLeft,
+  ChevronRight,
+  AudioLines,
+  ArrowUp,
+  MessageSquare,
 } from 'lucide-react';
 import { ArcReactorHUD, ProactiveHudTip } from './components/ArcReactorHUD';
 import { BossControlPanel } from './components/BossControlPanel';
+import { MemoryVaultPanel } from './components/MemoryVaultPanel';
+import { WhatsAppAutomationModal } from './components/WhatsAppAutomationModal';
 import { CameraLensModal } from './components/CameraLensModal';
 import { LiveAssistInitialMode, LiveAssistModal } from './components/LiveAssistModal';
 import { SearchModal } from './components/SearchModal';
@@ -170,6 +184,11 @@ function evaluateMathExpression(expr: string): number {
   return Number(result.toFixed(8));
 }
 
+function makeContactAvatar(initials: string, bgHex: string): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" rx="64" fill="${bgHex}"/><text x="64" y="74" text-anchor="middle" fill="#e2e8f0" font-family="sans-serif" font-size="44" font-weight="700">${initials}</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
 // Initial default contacts
 const INITIAL_CONTACTS: Contact[] = [
   {
@@ -177,7 +196,7 @@ const INITIAL_CONTACTS: Contact[] = [
     name: 'Martha Stark',
     relation: 'Mother',
     phone: '+91 98765 43210',
-    avatar: 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=200&q=80',
+    avatar: makeContactAvatar('MS', '#1e293b'),
     status: 'online',
     lastMessage: 'Take care and eat dinner on time!',
   },
@@ -186,7 +205,7 @@ const INITIAL_CONTACTS: Contact[] = [
     name: 'Howard Stark',
     relation: 'Father',
     phone: '+91 98111 22233',
-    avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=200&q=80',
+    avatar: makeContactAvatar('HS', '#1e293b'),
     status: 'away',
     lastMessage: 'Check the workshop telemetry.',
   },
@@ -195,7 +214,7 @@ const INITIAL_CONTACTS: Contact[] = [
     name: 'Nick Fury',
     relation: 'Boss',
     phone: '+1 415 555 0199',
-    avatar: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&w=200&q=80',
+    avatar: makeContactAvatar('NF', '#0f172a'),
     status: 'online',
     lastMessage: 'Status report on the initiative.',
   },
@@ -204,7 +223,7 @@ const INITIAL_CONTACTS: Contact[] = [
     name: 'Priya Sharma',
     relation: 'Colleague',
     phone: '+91 98222 33445',
-    avatar: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=200&q=80',
+    avatar: makeContactAvatar('PS', '#1e293b'),
     status: 'online',
     lastMessage: 'Shared the UI mockups.',
   },
@@ -379,8 +398,8 @@ const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   wakeWord: 'Jarvis',
   continuousListening: true,
   autoSpeakHindi: true,
-  speechRate: 1.02,
-  speechPitch: 1.02,
+  speechRate: 1.08,
+  speechPitch: 1.0,
   soundEffects: true,
   autoOpenWhatsApp: true,
   backgroundMode: true,
@@ -422,11 +441,12 @@ export default function App() {
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [wakeWordDetected, setWakeWordDetected] = useState<boolean>(false);
   const [hudStatus, setHudStatus] = useState<string>('Standby // Say "Hey Jarvis" to activate');
+  const [latestUserQuery, setLatestUserQuery] = useState<string>('');
   const [latestHindiVoice, setLatestHindiVoice] = useState<string>(
-    'Hello sir, I am JARVIS. All systems are online and ready for your commands.'
+    'Hello sir, I am Jarvis AI. Standing by and ready for your command.'
   );
   const [latestEnglishAction, setLatestEnglishAction] = useState<string>(
-    'Jarvis Core 4.3.0 initialized. Default language: English.'
+    'All systems online. Ready for your command.'
   );
 
   // System Hardware State
@@ -453,7 +473,6 @@ export default function App() {
   const prevBatteryRef = useRef<number>(94);
   const [bgStatus, setBgStatus] = useState<AndroidBackgroundStatus>(() => getAndroidBackgroundStatus());
   const [ownerProfile, setOwnerProfile] = useState<OwnerProfile>(() => getStoredOwnerProfile());
-  const [isPhotoVaultOpen, setIsPhotoVaultOpen] = useState<boolean>(false);
   const [recentNotifications, setRecentNotifications] = useState<ImportantNotificationItem[]>(() => getRecentNotifications());
   const [dismissedTipIds, setDismissedTipIds] = useState<string[]>([]);
   const [sessionMinutes, setSessionMinutes] = useState<number>(0);
@@ -516,7 +535,11 @@ export default function App() {
   ]);
 
   // Active Modals & Tabs
-  const [activeTab, setActiveTab] = useState<'hud' | 'boss' | 'pc' | 'terminal'>('hud');
+  const [activeTab, setActiveTab] = useState<'hud' | 'boss' | 'vault' | 'pc' | 'apps' | 'whatsapp' | 'terminal' | 'history'>('hud');
+  const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(
+    () => typeof window !== 'undefined' && window.innerWidth >= 1024
+  );
+  const [isKeyboardOpen, setIsKeyboardOpen] = useState<boolean>(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [isBridgeOpen, setIsBridgeOpen] = useState<boolean>(false);
   const [isDownloadOpen, setIsDownloadOpen] = useState<boolean>(false);
@@ -1017,6 +1040,13 @@ export default function App() {
   const activeFetchControllerRef = useRef<AbortController | null>(null);
   const standbyDelayTimerRef = useRef<number | null>(null);
   const lastDispatchedActionRef = useRef<{ sig: string; at: number }>({ sig: '', at: 0 });
+  const lastSubmittedCmdRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
+  const pendingWhatsAppDraftRef = useRef<{
+    target: string;
+    recipientPhone?: string;
+    message?: string;
+    expiresAt: number;
+  } | null>(null);
   const commandLogsRef = useRef<CommandLog[]>(commandLogs);
   commandLogsRef.current = commandLogs;
 
@@ -1041,6 +1071,7 @@ export default function App() {
     }, 150);
 
     commandGenRef.current += 1;
+    pendingWhatsAppDraftRef.current = null;
     try {
       activeFetchControllerRef.current?.abort();
     } catch {}
@@ -1090,11 +1121,26 @@ export default function App() {
         speakHindiVoice(ack);
         return;
       }
-      if (isProcessingRef.current) return;
+
+      const nowCmdMs = Date.now();
+      const normClean = clean.toLowerCase().replace(/\s+/g, ' ');
+      if (lastSubmittedCmdRef.current.text === normClean && nowCmdMs - lastSubmittedCmdRef.current.at < 550) {
+        return;
+      }
+      lastSubmittedCmdRef.current = { text: normClean, at: nowCmdMs };
+
+      // Preempt any stale in-flight network request instead of silently dropping the user's new command
+      if (isProcessingRef.current) {
+        try {
+          activeFetchControllerRef.current?.abort();
+        } catch {}
+        activeFetchControllerRef.current = null;
+      }
 
       const myGen = ++commandGenRef.current;
       isProcessingRef.current = true;
       setIsProcessing(true);
+      setLatestUserQuery(clean);
       setHudStatus(`Executing: "${clean}"`);
       jarvisAudio.playTerminalTick();
 
@@ -1145,7 +1191,41 @@ export default function App() {
               localCandidate.actionPayload?.appId === 'playstore')) ||
           localCandidate.intent === 'WEB_LINK_DOWNLOAD';
 
-        if (isOfflineNow && needsOnlineGoogleOrDownload) {
+        const activeDraft = pendingWhatsAppDraftRef.current;
+        if (activeDraft && Date.now() < activeDraft.expiresAt && !/^(?:cancel|nahi|mat|chhod|never\s*mind|stop)\b/i.test(clean)) {
+          const isExplicitOtherAction =
+            localCandidate.intent !== 'GENERAL_CONVERSATION' && localCandidate.intent !== 'WHATSAPP_SEND';
+          if (!isExplicitOtherAction) {
+            pendingWhatsAppDraftRef.current = null;
+            const resolvedTarget = activeDraft.target || clean;
+            const resolvedBody = activeDraft.target ? clean : activeDraft.message || '';
+            if (resolvedTarget && resolvedBody) {
+              const isHindiDraft = /[\u0900-\u097F]/.test(clean) || activeLang === 'Hindi' || activeLangCode.startsWith('hi');
+              data = {
+                intent: 'WHATSAPP_SEND',
+                englishActionSummary: `Sending to ${resolvedTarget} on WhatsApp: "${resolvedBody}"`,
+                hindiVoiceReply: isHindiDraft
+                  ? `जी सर, ${resolvedTarget} को WhatsApp पर भेज रहा हूँ: "${resolvedBody}"।`
+                  : `Done, Sir. Sending to ${resolvedTarget} on WhatsApp: "${resolvedBody}".`,
+                wakeWordDetected: wakeTriggered,
+                actionPayload: {
+                  target: resolvedTarget,
+                  recipientPhone: activeDraft.recipientPhone || '',
+                  message: resolvedBody,
+                },
+                quickFollowUps: ['Open WhatsApp', 'Call ' + resolvedTarget],
+              };
+            }
+          } else {
+            pendingWhatsAppDraftRef.current = null;
+          }
+        } else if (activeDraft) {
+          pendingWhatsAppDraftRef.current = null;
+        }
+
+        if (data) {
+          // Resolved directly from pending WhatsApp follow-up draft
+        } else if (isOfflineNow && needsOnlineGoogleOrDownload) {
           const offlineOnlineReply =
             activeLang === 'Hindi'
               ? 'सर, अभी नेट और वाई-फाई बंद है। गूगल सर्च या ऑनलाइन डाउनलोड के लिए कृपया मोबाइल डेटा या वाई-फाई चालू करें। बाकी ऑफलाइन फीचर्स (ऐप्स, कॉल, अलार्म, रूटीन, व्हाट्सएप और अनलॉक) चालू हैं।'
@@ -1174,9 +1254,9 @@ export default function App() {
           // Pure offline fast path: 0ms network wait for commands/routines/WhatsApp/calls/unlock
           data = localCandidate;
         } else {
-          // Give Gemini full room to respond with human-like Hinglish/English intelligence & screen reading
+          // Fast response path with responsive Gemini intelligence & screen awareness
           const candidateBases = getJarvisApiBaseUrls();
-          const fetchTimeoutMs = isAndroidNativeApp() ? 6500 : 6200;
+          const fetchTimeoutMs = isAndroidNativeApp() ? 3500 : 3200;
           const isActionOrHowToProblem =
             /\b(youtube|video|videos|tutorial|play|lagao|laga\s*do|chalao|chala\s*do|dikhao|app|kaise|kaisa|kaisi|editing|edit|kahan|kaunsa|kaun\s*sa|movie|anime|haan|yes|open|install|download)\b/i.test(
               commandText
@@ -1194,6 +1274,9 @@ export default function App() {
                   liveDeviceContext.userName,
                   latestOwnerProfile
                 );
+          const compactContactsForApi = contacts
+            .slice(0, 35)
+            .map(({ id, name, relation, phone }) => ({ id, name, relation, phone }));
           const apiPromise = (async () => {
             for (const apiBase of candidateBases) {
               const controller = new AbortController();
@@ -1206,7 +1289,7 @@ export default function App() {
                   signal: controller.signal,
                   body: JSON.stringify({
                     command: commandText,
-                    contacts,
+                    contacts: compactContactsForApi,
                     currentSystemState: {
                       ...systemState,
                       batteryLevel: liveDeviceContext.batteryLevel ?? systemState.batteryLevel,
@@ -1547,28 +1630,41 @@ export default function App() {
           setBgStatus(getAndroidBackgroundStatus());
           setHudStatus(enabled ? 'Auto Call Handler ARMED' : 'Auto Call Handler OFF');
         } else if (intent === 'WHATSAPP_SEND') {
-          const target = actionPayload.target || 'Mom';
-          const matchedContact = resolveContact(target);
+          const target = String(actionPayload.target || '').trim();
+          const matchedContact = target ? resolveContact(target) : null;
           const isPlaceholderContact = matchedContact && String(matchedContact.id || '').startsWith('c-');
           const phoneToMsg =
             actionPayload.recipientPhone || (!isPlaceholderContact ? matchedContact?.phone : '') || '';
           const displayName = matchedContact?.name || matchedContact?.relation || target;
-          const messageBody = actionPayload.message || 'Hello!';
-          const sig = `WA:${displayName.toLowerCase()}:${phoneToMsg}:${messageBody.toLowerCase()}`;
-          const nowMs = Date.now();
-          if (lastDispatchedActionRef.current.sig === sig && nowMs - lastDispatchedActionRef.current.at < 6000) {
-            return;
-          }
-          lastDispatchedActionRef.current = { sig, at: nowMs };
-          jarvisSpeech.closeCommandWindow();
+          const messageBody = String(actionPayload.message || '').trim();
 
-          const waRes = handleDispatchWhatsApp(phoneToMsg, messageBody, displayName);
-          if (waRes === 'opened_needs_accessibility') {
-            setHudStatus('WhatsApp Opened // Enable Auto-Send in Settings');
-          } else if (waRes === 'sent_auto') {
-            setHudStatus(`WhatsApp Auto-Sent to ${displayName}`);
+          if (!displayName || !messageBody) {
+            pendingWhatsAppDraftRef.current = {
+              target: displayName,
+              recipientPhone: phoneToMsg,
+              message: messageBody,
+              expiresAt: Date.now() + 25000,
+            };
+            jarvisSpeech.openCommandWindow(14000);
+            setHudStatus(!displayName ? 'WhatsApp: Waiting for recipient' : `WhatsApp (${displayName}): Waiting for message`);
           } else {
-            setHudStatus(`WhatsApp Ready: ${displayName}`);
+            pendingWhatsAppDraftRef.current = null;
+            const sig = `WA:${displayName.toLowerCase()}:${phoneToMsg}:${messageBody.toLowerCase()}`;
+            const nowMs = Date.now();
+            if (lastDispatchedActionRef.current.sig === sig && nowMs - lastDispatchedActionRef.current.at < 6000) {
+              return;
+            }
+            lastDispatchedActionRef.current = { sig, at: nowMs };
+            jarvisSpeech.closeCommandWindow();
+
+            const waRes = handleDispatchWhatsApp(phoneToMsg, messageBody, displayName);
+            if (waRes === 'opened_needs_accessibility') {
+              setHudStatus(`WhatsApp Ready: ${displayName} (Enable Auto-Send in Settings)`);
+            } else if (waRes === 'sent_auto') {
+              setHudStatus(`WhatsApp Sent to ${displayName}`);
+            } else {
+              setHudStatus(`WhatsApp Ready: ${displayName}`);
+            }
           }
         } else if (intent === 'INSTAGRAM_SEND') {
           const igRecipient = String(actionPayload.target || '').trim();
@@ -1669,8 +1765,8 @@ export default function App() {
           }
         } else if (intent === 'SHOW_OWNER_PHOTOS') {
           setOwnerProfile(getStoredOwnerProfile());
-          setIsPhotoVaultOpen(true);
-          setHudStatus('Owner Photo Vault Opened');
+          setActiveTab('vault');
+          setHudStatus('Memory Vault Opened');
         } else if (intent === 'CREATE_REMINDER') {
           jarvisSpeech.closeCommandWindow();
           const remText = String(actionPayload.reminderText || clean).trim();
@@ -1933,6 +2029,7 @@ export default function App() {
           const ackSpeech = isHindi ? 'जी सर!' : 'Yes, sir!';
           setWakeWordDetected(true);
           jarvisAudio.playWakeWordDetected();
+          setLatestUserQuery(command.trim());
           setHudStatus(`${ackSpeech} (Listening...)`);
           setLatestHindiVoice(ackSpeech);
           setLatestEnglishAction(`Jarvis active: "${ackSpeech}"`);
@@ -1940,7 +2037,7 @@ export default function App() {
           speakHindiVoiceRef.current(
             ackSpeech,
             isHindi ? 'hi-IN' : 'en-US',
-            helloWake ? Math.max(currentSettings.speechRate || 1, 1.05) : Math.max(currentSettings.speechRate || 1, 1.25)
+            helloWake ? Math.max(currentSettings.speechRate || 1, 1.05) : Math.max(currentSettings.speechRate || 1, 1.2)
           );
           return;
         }
@@ -2333,642 +2430,680 @@ export default function App() {
   }, [systemState.batteryLevel, speakHindiVoice, voiceSettings.language]);
 
   return (
-    <div className="h-[100dvh] w-full max-w-full overflow-hidden bg-[#030712] text-slate-100 bg-hud-grid relative flex flex-col select-none sm:select-auto">
-      {/* Sci-Fi Top Navigation Bar */}
-      <header className="shrink-0 w-full max-w-full border-b border-cyan-900/60 bg-black/95 z-40 px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
-        {/* Left: Branding & Core status */}
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="relative shrink-0">
-            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-br from-cyan-500 via-cyan-800 to-black p-0.5 shadow-[0_0_20px_rgba(0,240,255,0.4)]">
-              <div className="w-full h-full bg-[#030712] rounded-[10px] flex items-center justify-center">
-                <span className="font-orbitron font-extrabold text-cyan-400 text-sm tracking-tighter">
-                  J
+    <div className="h-[100dvh] w-full max-w-full overflow-hidden bg-[#05070B] text-slate-100 bg-hud-obsidian relative flex select-none sm:select-auto">
+      {/* Main Interactive Column */}
+      <div className="flex-1 min-w-0 h-full flex flex-col relative">
+        {/* Clean Minimal Top Bar (Matches Reference Design) */}
+        <header className="shrink-0 w-full z-30 px-4 sm:px-6 pt-3 pb-2 flex items-center justify-between gap-3">
+          {/* Left Circular History Button */}
+          <button
+            type="button"
+            onClick={() => {
+              jarvisAudio.playTerminalTick();
+              setActiveTab((prev) => (prev === 'history' ? 'hud' : 'history'));
+            }}
+            className={`w-11 h-11 rounded-full glass-silver-circle flex items-center justify-center transition-all cursor-pointer shrink-0 ${
+              activeTab === 'history'
+                ? 'border-white/70 text-white shadow-[0_0_20px_rgba(255,255,255,0.28)]'
+                : 'text-slate-200 hover:text-white'
+            }`}
+            title="Command History"
+            aria-label="Command History"
+          >
+            {activeTab !== 'hud' ? <ArrowLeft className="w-5 h-5" /> : <History className="w-5 h-5" />}
+          </button>
+
+          {/* Center Branding: Waveform + Jarvis AI */}
+          <button
+            type="button"
+            onClick={() => setActiveTab('hud')}
+            className="flex flex-col items-center text-center min-w-0 cursor-pointer focus:outline-none"
+          >
+            <div className="flex items-center gap-2">
+              <div className="flex items-center gap-[2.5px] h-5" aria-hidden="true">
+                {[0.45, 0.8, 1, 0.65, 0.4].map((h, i) => (
+                  <span
+                    key={i}
+                    style={{ height: `${Math.round(h * 18)}px`, animationDelay: `${i * 0.14}s` }}
+                    className={`w-[2.5px] rounded-full bg-slate-100 ${
+                      isListening || isSpeaking ? 'animate-eq-bar' : 'opacity-80'
+                    }`}
+                  />
+                ))}
+              </div>
+              <h1 className="text-lg sm:text-xl font-bold tracking-tight text-white leading-none">
+                Jarvis AI
+              </h1>
+            </div>
+            <span className="mt-1 text-[9px] sm:text-[10px] font-medium tracking-[0.26em] text-slate-400 uppercase">
+              PERSONAL AI ASSISTANT
+            </span>
+          </button>
+
+          {/* Right Circular Hamburger Menu Button */}
+          <button
+            type="button"
+            onClick={() => {
+              jarvisAudio.playTerminalTick();
+              setIsDrawerOpen((o) => !o);
+            }}
+            className={`w-11 h-11 rounded-full glass-silver-circle flex items-center justify-center transition-all cursor-pointer shrink-0 ${
+              isDrawerOpen
+                ? 'border-white/70 text-white shadow-[0_0_20px_rgba(255,255,255,0.28)]'
+                : 'text-slate-200 hover:text-white'
+            }`}
+            title="Open Features Menu"
+            aria-label="Open Features Menu"
+          >
+            {isDrawerOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+          </button>
+        </header>
+
+        {/* Main Viewport Area */}
+        <main className="flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden overscroll-y-contain px-4 sm:px-6 pb-3 flex flex-col">
+          {activeTab === 'hud' && (() => {
+            const hourNow = new Date().getHours();
+            const batNow = systemState.batteryLevel;
+            let activeTip: ProactiveHudTip | null = null;
+            if (batNow <= 20 && !systemState.isCharging && !dismissedTipIds.includes('low-bat')) {
+              activeTip = {
+                id: 'low-bat',
+                title: 'LOW POWER',
+                detail: `Battery at ${batNow}%. Enable Eco Power Mode?`,
+                actionLabel: 'ECO MODE',
+                onAction: handleActivatePowerSaving,
+              };
+            } else if (recentNotifications.length > 0 && !dismissedTipIds.includes('unread-notifs')) {
+              const first = recentNotifications[0];
+              activeTip = {
+                id: 'unread-notifs',
+                title: `ALERTS (${recentNotifications.length})`,
+                detail: `${first.app} — ${first.sender}`,
+                actionLabel: 'READ',
+                onAction: () => processJarvisCommand('Read my notifications', false),
+              };
+            } else if (hourNow >= 6 && hourNow < 11 && !dismissedTipIds.includes('morning-brief')) {
+              activeTip = {
+                id: 'morning-brief',
+                title: 'MORNING BRIEF',
+                detail: 'Systems nominal. Ready for briefing.',
+                actionLabel: 'BRIEF',
+                onAction: () => processJarvisCommand('Brief me', false),
+              };
+            } else if (sessionMinutes >= 60 && !dismissedTipIds.includes('screen-break')) {
+              activeTip = {
+                id: 'screen-break',
+                title: 'WELLNESS',
+                detail: `Active ${sessionMinutes}m — take a quick break.`,
+                actionLabel: 'OK',
+                onAction: () => setDismissedTipIds((prev) => [...prev, 'screen-break']),
+              };
+            }
+
+            return (
+              <div className="flex-1 flex flex-col justify-center py-1">
+                <ArcReactorHUD
+                  isListening={isListening}
+                  isSpeaking={isSpeaking}
+                  isProcessing={isProcessing}
+                  wakeWord={voiceSettings.wakeWord}
+                  wakeWordDetected={wakeWordDetected}
+                  onToggleMic={toggleListening}
+                  statusText={hudStatus}
+                  hindiSpeechText={latestHindiVoice}
+                  englishActionText={latestEnglishAction}
+                  latestUserQuery={latestUserQuery}
+                  latestLog={commandLogs[0] || null}
+                  activeLanguage={voiceSettings.language || 'English'}
+                  onStopSpeaking={handleManualStopSpeaking}
+                  onReplaySpeech={handleManualSpeak}
+                  onRunQuickCommand={(cmd) => {
+                    if (/open camera lens/i.test(cmd)) {
+                      setIsCameraLensOpen(true);
+                    } else {
+                      processJarvisCommand(cmd, false);
+                    }
+                  }}
+                  onSearchInApp={(appId, q, autoPlay) => {
+                    jarvisSpeech.closeCommandWindow();
+                    searchInsidePhoneApp(appId, q, Boolean(autoPlay));
+                  }}
+                  onOpenExternalUrl={(url) => openExternalLink(url)}
+                  proactiveTip={activeTip}
+                  onDismissProactiveTip={() => {
+                    if (activeTip) {
+                      setDismissedTipIds((prev) => [...prev, activeTip!.id]);
+                    }
+                  }}
+                />
+              </div>
+            );
+          })()}
+
+          {activeTab !== 'hud' && (
+            <div className="max-w-5xl w-full mx-auto py-3 space-y-4">
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/10">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('hud')}
+                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl glass-silver-card text-xs font-medium text-slate-200 hover:text-white cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Back to Jarvis AI HUD</span>
+                </button>
+                <span className="text-xs font-mono uppercase tracking-wider text-slate-400">
+                  {activeTab === 'boss'
+                    ? 'Boss Vault & Security'
+                    : activeTab === 'vault'
+                    ? 'Memory Vault'
+                    : activeTab === 'pc'
+                    ? 'Device Control Centre'
+                    : activeTab === 'apps'
+                    ? 'Application Launcher'
+                    : activeTab === 'whatsapp'
+                    ? 'WhatsApp Automation'
+                    : activeTab === 'terminal'
+                    ? 'Automation & Terminal'
+                    : 'Command History'}
                 </span>
               </div>
-            </div>
-            <span className="absolute -top-1 -right-1 flex h-3 w-3">
-              {(wakeWordDetected || isSpeaking || isProcessing) && (
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-cyan-400 opacity-75" />
+
+              {activeTab === 'boss' && (
+                <BossControlPanel
+                  bgStatus={bgStatus}
+                  onRefreshBgStatus={() => setBgStatus(getAndroidBackgroundStatus())}
+                  onLockScreenUi={handleLockScreen}
+                />
               )}
-              <span className={`relative inline-flex rounded-full h-3 w-3 ${wakeWordDetected ? 'bg-amber-400' : 'bg-cyan-500'}`} />
-            </span>
-          </div>
 
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5 sm:gap-2">
-              <h1 className="font-orbitron font-extrabold text-sm sm:text-base tracking-wider text-white truncate">
-                J.A.R.V.I.S.
-              </h1>
-              <span className="hidden xs:inline-flex text-[10px] font-mono px-1.5 py-0.5 rounded bg-cyan-950/80 border border-cyan-500/40 text-cyan-300 font-bold shrink-0">
-                OS 4.2
-              </span>
-            </div>
-            <p className="text-[10px] sm:text-[11px] font-mono text-slate-400 flex items-center gap-1 truncate">
-              <span>WAKE:</span>
-              <strong className="text-cyan-400 font-bold uppercase truncate max-w-[70px] sm:max-w-none">"{voiceSettings.wakeWord}"</strong>
-              <span className="hidden sm:inline">|</span>
-              <span className="hidden sm:inline text-emerald-400">VOICE: {(voiceSettings.language || 'English').toUpperCase()}</span>
-            </p>
-          </div>
-        </div>
+              {activeTab === 'vault' && (
+                <MemoryVaultPanel
+                  ownerProfile={ownerProfile}
+                  onUpdateOwnerProfile={(updated) => setOwnerProfile(updated)}
+                />
+              )}
 
-        {/* Center: Interactive Tabs */}
-        <div className="hidden md:flex items-center gap-1 p-1 rounded-xl bg-slate-950 border border-cyan-900/60 text-xs font-mono">
-          {[
-            { id: 'hud', label: 'ARC REACTOR HUD', icon: Zap },
-            { id: 'boss', label: 'BOSS CONTROL', icon: Shield },
-            { id: 'pc', label: 'PC CONTROLS', icon: Laptop },
-            { id: 'terminal', label: 'TERMINAL BASH', icon: Terminal },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            const isSel = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                onClick={() => {
-                  jarvisAudio.playTerminalTick();
-                  setActiveTab(tab.id as typeof activeTab);
-                }}
-                className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition-all ${
-                  isSel
-                    ? 'bg-cyan-500 text-black font-bold shadow-[0_0_15px_rgba(0,240,255,0.4)]'
-                    : 'text-slate-400 hover:text-white hover:bg-slate-900'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Right: Actions, Native Bridge & Settings */}
-        <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 min-w-0">
-          {/* Low Battery Status Badge & Re-trigger */}
-          {systemState.batteryLevel < 15 && (
-            <button
-              onClick={() => {
-                jarvisAudio.playEmergencyWarning();
-                setIsLowBatteryDismissed(false);
-              }}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-red-500 bg-red-950/80 text-red-300 text-xs font-mono font-bold animate-pulse hover:bg-red-900 transition-colors cursor-pointer"
-              title="Critical Battery Depletion (< 15%) - Click to review Power-Saving suggestions"
-            >
-              <Battery className="w-3.5 h-3.5 text-red-400" />
-              <span>{systemState.batteryLevel}% LOW</span>
-            </button>
-          )}
-
-          {/* Power Saving Active Badge */}
-          {systemState.isPowerSavingMode && (
-            <button
-              onClick={handleTogglePowerSaving}
-              className="hidden sm:flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-950/80 border border-amber-500/50 text-amber-300 text-[11px] font-mono font-bold hover:bg-amber-900/60 transition-colors"
-              title="Power-Saving Mode is active (Luminance 20%, CPU throttled). Click to disable."
-            >
-              <Zap className="w-3.5 h-3.5 text-amber-400" />
-              <span>ECO POWER (20%)</span>
-            </button>
-          )}
-
-          {/* Always-On Background Assistant Setup / Quick Status */}
-          <button
-            onClick={() => {
-              jarvisAudio.playTerminalTick();
-              setIsSettingsOpen(true);
-            }}
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-mono font-bold transition-all cursor-pointer ${
-              voiceSettings.backgroundMode
-                ? 'border-emerald-500/50 bg-emerald-950/60 text-emerald-300 hover:bg-emerald-900/50'
-                : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
-            }`}
-            title="Configure Standby & Background Wake-Up permissions"
-          >
-            <Radio className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline">
-              {voiceSettings.backgroundMode && voiceSettings.alwaysOnWakeWord
-                ? 'ALWAYS-ON MIC'
-                : voiceSettings.backgroundMode
-                ? 'COOL STANDBY'
-                : 'BG OFF'}
-            </span>
-          </button>
-
-          {/* Instant Stop Speaking / Cancel Task Button (visible when speaking, listening active, or running) */}
-          {(isSpeaking || isProcessing || wakeWordDetected) && (
-            <button
-              data-no-mic-kick="true"
-              onClick={handleManualStopSpeaking}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-400 bg-red-600/85 hover:bg-red-500 text-white text-xs font-mono font-bold transition-all cursor-pointer shadow-[0_0_15px_rgba(239,68,68,0.45)]"
-              title="Stop speaking & cancel active task"
-            >
-              <X className="w-3.5 h-3.5 text-white" />
-              <span>STOP</span>
-            </button>
-          )}
-
-          {/* Hands-Free Mic Quick Toggle */}
-          <button
-            type="button"
-            data-no-mic-kick="true"
-            onClick={toggleListening}
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-mono font-bold transition-all ${
-              isListening
-                ? 'border-cyan-400 bg-cyan-950/80 text-cyan-300 shadow-[0_0_15px_rgba(0,240,255,0.3)]'
-                : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
-            }`}
-            title="Toggle Hands-Free Speech Recognition"
-          >
-            {isListening ? <Mic className="w-4 h-4 text-cyan-400" /> : <MicOff className="w-4 h-4" />}
-            <span className="hidden sm:inline">{isListening ? 'LISTENING' : 'MIC MUTED'}</span>
-          </button>
-
-          {/* Dedicated Google-style Multilingual Search Page Launcher (>=44px touch target) */}
-          <button
-            type="button"
-            onClick={() => {
-              jarvisAudio.playTerminalTick();
-              setIsSearchPageOpen(true);
-            }}
-            className="min-w-[44px] min-h-[44px] flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border border-slate-700 bg-slate-900/90 hover:border-cyan-400 text-slate-200 hover:text-cyan-200 text-xs font-mono font-bold transition-all cursor-pointer"
-            title="Search in Any Language"
-          >
-            <Search className="w-4 h-4 text-cyan-300" />
-            <span className="hidden lg:inline">SEARCH</span>
-          </button>
-
-          {/* Camera Lens Corner / Header Quick Launcher (>=44px touch target) */}
-          <button
-            type="button"
-            onClick={() => {
-              jarvisAudio.playTerminalTick();
-              setIsCameraLensOpen(true);
-            }}
-            className="min-w-[44px] min-h-[44px] flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border border-cyan-500/50 bg-cyan-950/60 hover:bg-cyan-900/60 text-cyan-200 text-xs font-mono font-bold transition-all cursor-pointer"
-            title="J.A.R.V.I.S. Camera Lens (Ask, Math, Translate, QR)"
-          >
-            <Scan className="w-4 h-4 text-cyan-300" />
-            <span className="hidden lg:inline">LENS</span>
-          </button>
-
-          {/* Live Screen Share & Power Assist Launcher (>=44px touch target) */}
-          <button
-            type="button"
-            onClick={() => {
-              jarvisAudio.playTerminalTick();
-              setLiveAssistMode('assist');
-            }}
-            className="min-w-[44px] min-h-[44px] flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border border-blue-400/50 bg-blue-950/60 hover:bg-blue-900/60 text-blue-200 text-xs font-mono font-bold transition-all cursor-pointer"
-            title="Share Screen with Live & Circle-to-Search"
-          >
-            <Monitor className="w-4 h-4 text-blue-300" />
-            <span className="hidden lg:inline">LIVE</span>
-          </button>
-
-          {/* PC Companion Bridge Launcher */}
-          <button
-            onClick={() => {
-              jarvisAudio.playTerminalTick();
-              setIsBridgeOpen(true);
-            }}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-950/40 text-emerald-300 text-xs font-mono hover:bg-emerald-900/60 transition-colors"
-            title="Native PC Desktop Automation Bridge (Python & PowerShell)"
-          >
-            <Laptop className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">PC BRIDGE</span>
-          </button>
-
-          {/* In-App PWA Installer (Android WebAPK / Desktop / iOS) */}
-          <PWAInstallButton />
-
-          {/* Download App / Access Links Button */}
-          <button
-            onClick={() => {
-              jarvisAudio.playTerminalTick();
-              setIsDownloadOpen(true);
-            }}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-400 bg-cyan-500 hover:bg-cyan-400 text-black text-xs font-orbitron font-bold transition-all shadow-[0_0_15px_rgba(0,240,255,0.4)] cursor-pointer"
-            title="Download Jarvis Files & Access Links"
-          >
-            <Download className="w-3.5 h-3.5 text-black" />
-            <span className="hidden sm:inline">DOWNLOAD</span>
-          </button>
-
-          {/* Settings Modal Button */}
-          <button
-            onClick={() => {
-              jarvisAudio.playTerminalTick();
-              setIsSettingsOpen(true);
-            }}
-            className="p-2 rounded-lg border border-slate-800 bg-slate-900 hover:border-cyan-500 text-slate-300 hover:text-cyan-300 transition-colors"
-            title="Voice & Wake-Word Settings"
-          >
-            <Settings className="w-4 h-4" />
-          </button>
-        </div>
-      </header>
-
-      {/* Mobile Tab Navigation */}
-      <div className="md:hidden shrink-0 flex items-center justify-around border-b border-cyan-950 bg-slate-950 p-2 text-xs font-mono">
-        <button
-          onClick={() => setActiveTab('hud')}
-          className={`px-2.5 py-1 rounded ${activeTab === 'hud' ? 'bg-cyan-500 text-black font-bold' : 'text-slate-400'}`}
-        >
-          HUD
-        </button>
-        <button
-          onClick={() => setActiveTab('boss')}
-          className={`px-2.5 py-1 rounded ${activeTab === 'boss' ? 'bg-cyan-500 text-black font-bold' : 'text-slate-400'}`}
-        >
-          Boss Control
-        </button>
-        <button
-          onClick={() => setActiveTab('pc')}
-          className={`px-2.5 py-1 rounded ${activeTab === 'pc' ? 'bg-cyan-500 text-black font-bold' : 'text-slate-400'}`}
-        >
-          PC Controls
-        </button>
-        <button
-          onClick={() => setActiveTab('terminal')}
-          className={`px-2.5 py-1 rounded ${activeTab === 'terminal' ? 'bg-cyan-500 text-black font-bold' : 'text-slate-400'}`}
-        >
-          Terminal
-        </button>
-      </div>
-
-      {/* Main Content Area */}
-      <main className="flex-1 min-h-0 max-w-7xl w-full min-w-0 mx-auto p-3 sm:p-6 space-y-5 overflow-y-auto overflow-x-hidden overscroll-y-contain">
-        {/* Quick Voice Command Chips Bar */}
-        <div className="w-full max-w-full flex items-center gap-2 overflow-x-auto pb-1 text-xs font-mono scrollbar-thin">
-          <span className="text-cyan-400 font-bold shrink-0 flex items-center gap-1">
-            <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
-            TRY SAYING:
-          </span>
-          {[
-            'Hey Jarvis call Mom',
-            'Hey YouTube search Hyderabad Diaries on YouTube',
-            'Hey Jarvis WhatsApp Mom: Coming home soon',
-            'Hey Jarvis turn on wifi',
-            'Hey Jarvis turn in vibration mode',
-            'Hey Jarvis switch in silent mode',
-            'Hey Jarvis open Instagram',
-            'Hey Jarvis turn to Hindi',
-          ].map((promptText, i) => (
-            <button
-              key={i}
-              onClick={() => processJarvisCommand(promptText, true)}
-              className="px-3 py-1 rounded-full bg-cyan-950/40 border border-cyan-500/30 text-cyan-200 hover:bg-cyan-900/60 hover:border-cyan-400 whitespace-nowrap shrink-0 transition-all cursor-pointer"
-            >
-              "{promptText}"
-            </button>
-          ))}
-        </div>
-
-        {/* Tab 1: HUD & Command Central */}
-        {activeTab === 'hud' && (() => {
-          const hourNow = new Date().getHours();
-          const batNow = systemState.batteryLevel;
-          let activeTip: ProactiveHudTip | null = null;
-          if (batNow <= 20 && !systemState.isCharging && !dismissedTipIds.includes('low-bat')) {
-            activeTip = {
-              id: 'low-bat',
-              title: 'PROACTIVE POWER ADVISOR',
-              detail: `Sir, battery is down to ${batNow}%. Shall I engage Eco Power Mode to extend standby?`,
-              actionLabel: 'ECO MODE',
-              onAction: handleActivatePowerSaving,
-            };
-          } else if (recentNotifications.length > 0 && !dismissedTipIds.includes('unread-notifs')) {
-            const first = recentNotifications[0];
-            activeTip = {
-              id: 'unread-notifs',
-              title: `IMPORTANT ALERT (${recentNotifications.length})`,
-              detail: `${first.app} — ${first.sender}: "${first.text.slice(0, 75)}${first.text.length > 75 ? '...' : ''}"`,
-              actionLabel: 'READ ALL',
-              onAction: () => processJarvisCommand('Read my notifications', false),
-            };
-          } else if (hourNow >= 6 && hourNow < 11 && !dismissedTipIds.includes('morning-brief')) {
-            activeTip = {
-              id: 'morning-brief',
-              title: 'MORNING BRIEFING READY',
-              detail: 'Good morning, Sir. All systems are nominal. Tap Brief Me for your status & alerts summary.',
-              actionLabel: 'BRIEF ME',
-              onAction: () => processJarvisCommand('Brief me', false),
-            };
-          } else if (sessionMinutes >= 60 && !dismissedTipIds.includes('screen-break')) {
-            activeTip = {
-              id: 'screen-break',
-              title: 'WELLNESS CHECK',
-              detail: `Sir, this session has been active for ${sessionMinutes} minutes. A quick hydration break is advised.`,
-              actionLabel: 'GOT IT',
-              onAction: () => setDismissedTipIds((prev) => [...prev, 'screen-break']),
-            };
-          }
-
-          return (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            {/* Left 7 Columns: Arc Reactor Visualizer & HUD */}
-            <div className="lg:col-span-7 space-y-6">
-              <ArcReactorHUD
-                isListening={isListening}
-                isSpeaking={isSpeaking}
-                isProcessing={isProcessing}
-                wakeWord={voiceSettings.wakeWord}
-                wakeWordDetected={wakeWordDetected}
-                onToggleMic={toggleListening}
-                statusText={hudStatus}
-                hindiSpeechText={latestHindiVoice}
-                englishActionText={latestEnglishAction}
-                activeLanguage={voiceSettings.language || 'English'}
-                busyCallAutoEnabled={bgStatus.busyCallAutoEnabled}
-                onToggleBusyCallMode={() => {
-                  const next = !bgStatus.busyCallAutoEnabled;
-                  const reason = bgStatus.busyCallReason || 'Hello, boss is busy right now. Boss is outside the home.';
-                  setBusyCallAutoMode(next, reason);
-                  setBgStatus(getAndroidBackgroundStatus());
-                  jarvisAudio.playTaskSuccess();
-                  setHudStatus(next ? 'Auto Call Handler ARMED' : 'Auto Call Handler OFF');
-                }}
-                unreadNotificationsCount={recentNotifications.length}
-                onReadNotifications={() => processJarvisCommand('Read my notifications', false)}
-                proactiveTip={activeTip}
-                onDismissProactiveTip={() => {
-                  if (activeTip) {
-                    setDismissedTipIds((prev) => [...prev, activeTip!.id]);
+              {(activeTab === 'pc' || activeTab === 'apps') && (
+                <PCControlsPanel
+                  section={activeTab === 'apps' ? 'apps' : 'device'}
+                  systemState={systemState}
+                  apps={apps}
+                  onUpdateVolume={(vol, isMuted) => {
+                    setDeviceHardwareVolume(isMuted ? 0 : vol);
+                    setSystemState((s) => ({ ...s, volume: vol, isMuted: Boolean(isMuted) }));
+                  }}
+                  onUpdateBrightness={(br) => {
+                    setDeviceHardwareBrightness(br);
+                    setSystemState((s) => ({ ...s, brightness: br }));
+                  }}
+                  onLaunchApp={handleLaunchApp}
+                  onLockScreen={handleLockScreen}
+                  onBoostMemory={handleBoostMemory}
+                  onSetBatteryLevel={handleSetBatteryLevel}
+                  onTogglePowerSaving={handleTogglePowerSaving}
+                  onSetRingerMode={(mode) => handleSetRingerMode(mode, true)}
+                  onControlDeviceSetting={(settingType, action, label) =>
+                    handleControlDeviceSetting(settingType, action, label, true)
                   }
-                }}
-                onStopSpeaking={handleManualStopSpeaking}
-              />
-
-              {/* Android Permissions Quick Setup Banner */}
-              {bgStatus.isNativeAndroid && (!bgStatus.canDrawOverlays || !bgStatus.accessibilityEnabled) && (
-                <div className="p-3.5 rounded-xl border border-amber-500/40 bg-amber-950/25 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-                  <div className="space-y-0.5">
-                    <div className="text-amber-300 font-semibold flex items-center gap-1.5">
-                      <Shield className="w-3.5 h-3.5" />
-                      <span>Android Background & Auto-Send Permissions Needed</span>
-                    </div>
-                    <p className="text-slate-300 text-[11px]">
-                      Enable both permissions below once so the floating orb appears over other apps and WhatsApp sends directly without tapping Send.
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap gap-2 shrink-0">
-                    {!bgStatus.canDrawOverlays && (
-                      <button
-                        onClick={() => requestOverlayDisplayPermission()}
-                        className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-semibold text-[11px] transition-colors cursor-pointer"
-                      >
-                        Enable Display Over Other Apps
-                      </button>
-                    )}
-                    {!bgStatus.accessibilityEnabled && (
-                      <button
-                        onClick={() => requestAccessibilityAutoSendPermission()}
-                        className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-black font-semibold text-[11px] transition-colors cursor-pointer"
-                      >
-                        Enable WhatsApp Auto-Send
-                      </button>
-                    )}
-                  </div>
-                </div>
+                />
               )}
 
-              {/* Hardware Quick Ticker */}
-              <div className="p-4 rounded-xl border border-cyan-500/20 bg-black/60 flex items-center justify-between text-xs font-mono">
-                <div className="flex items-center gap-4">
-                  <div>
-                    <span className="text-slate-500 block text-[10px]">VOLUME</span>
-                    <span className="text-cyan-300 font-bold">
-                      {systemState.isMuted ? 'MUTED' : `${systemState.volume}%`}
-                    </span>
-                  </div>
-                  <div className="h-6 w-px bg-cyan-900/50" />
-                  <div>
-                    <span className="text-slate-500 block text-[10px]">BRIGHTNESS</span>
-                    <span className="text-amber-300 font-bold">{systemState.brightness}%</span>
-                  </div>
-                  <div className="h-6 w-px bg-cyan-900/50" />
-                  <div>
-                    <span className="text-slate-500 block text-[10px]">CPU</span>
-                    <span className="text-white font-bold">{systemState.cpuUsage}%</span>
-                  </div>
-                  <div className="h-6 w-px bg-cyan-900/50" />
-                  <div>
-                    <span className="text-slate-500 block text-[10px]">MEMORY</span>
-                    <span className="text-sky-300 font-bold">{systemState.memoryUsage}%</span>
-                  </div>
-                </div>
+              {activeTab === 'whatsapp' && (
+                <WhatsAppAutomationModal
+                  contacts={contacts}
+                  onAddContact={(c) =>
+                    setContacts((prev) => {
+                      const next = [c, ...prev];
+                      try {
+                        localStorage.setItem('jarvis_contacts', JSON.stringify(next));
+                      } catch {}
+                      return next;
+                    })
+                  }
+                  onDispatchMessage={handleDispatchWhatsApp}
+                  onCallContact={handleMakePhoneCall}
+                />
+              )}
 
+              {activeTab === 'terminal' && (
+                <TerminalConsole
+                  logs={terminalLogs}
+                  onExecuteCommand={(cmd) => {
+                    const lower = cmd.toLowerCase();
+                    let output = '';
+                    let status: 'success' | 'warn' | 'error' | 'info' = 'info';
+
+                    if (lower === 'help') {
+                      output =
+                        'Available Commands:\n- status : Hardware and subsystem diagnostics\n- ping : Check network latency\n- volume <0-100> : Adjust master volume\n- mute / unmute : Toggle master sound\n- bright <10-100> : Adjust screen luminance\n- whatsapp <name> <msg> : Direct message dispatch\n- clear : Clear terminal logs';
+                    } else if (lower.startsWith('volume')) {
+                      const num = parseInt(lower.replace('volume', '').trim(), 10) || 50;
+                      setSystemState((s) => ({ ...s, volume: num, isMuted: false }));
+                      output = `Master audio set to ${num}%.`;
+                      status = 'success';
+                    } else if (lower === 'mute') {
+                      setSystemState((s) => ({ ...s, isMuted: true }));
+                      output = 'Master audio muted.';
+                      status = 'warn';
+                    } else if (lower === 'unmute') {
+                      setSystemState((s) => ({ ...s, isMuted: false }));
+                      output = 'Master audio unmuted.';
+                      status = 'success';
+                    } else if (lower === 'status' || lower === 'diagnostics') {
+                      output = `SYSTEM DIAGNOSTICS:\n- CPU: ${systemState.cpuUsage}% across 8 logical cores\n- RAM: ${systemState.memoryUsage}% (11.4 GB alloc)\n- Latency: ${systemState.networkPing} ms\n- Battery: ${systemState.batteryLevel}%\n- Active Wake Word: "${voiceSettings.wakeWord}"`;
+                      status = 'success';
+                    } else if (lower === 'ping') {
+                      output = 'PONG: Jarvis Cloud Relay - 18ms latency.';
+                      status = 'success';
+                    } else if (lower === 'clear') {
+                      setTerminalLogs([]);
+                      return;
+                    } else {
+                      processJarvisCommand(cmd, false);
+                      output = `Dispatched to Jarvis Neural Engine: "${cmd}"`;
+                    }
+
+                    setTerminalLogs((prev) => [
+                      {
+                        id: `t-${Date.now()}`,
+                        timestamp: new Date().toLocaleTimeString(),
+                        command: cmd,
+                        output,
+                        status,
+                      },
+                      ...prev,
+                    ]);
+                  }}
+                  onClearLogs={() => setTerminalLogs([])}
+                />
+              )}
+
+              {activeTab === 'history' && (
+                <CommandFeed
+                  logs={commandLogs}
+                  onPlayHindiSpeech={handleManualSpeak}
+                  onSelectQuickAction={(cmd) => {
+                    setActiveTab('hud');
+                    processJarvisCommand(cmd, false);
+                  }}
+                  onClearLogs={() => setCommandLogs([])}
+                  activeLanguage={voiceSettings.language || 'English'}
+                />
+              )}
+            </div>
+          )}
+        </main>
+
+        {/* Bottom Thumb Dock (Matches Reference 3-Circle Control Row + Toggleable Input) */}
+        <footer className="shrink-0 z-20 px-4 sm:px-6 pb-4 pt-1 flex flex-col items-center gap-3">
+          {isKeyboardOpen && (
+            <div className="w-full max-w-md glass-silver-card rounded-2xl p-2.5 space-y-2">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!typedCommand.trim()) return;
+                  processJarvisCommand(typedCommand.trim(), false);
+                  setTypedCommand('');
+                  setIsKeyboardOpen(false);
+                  setActiveTab('hud');
+                }}
+                className="flex items-center gap-2"
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  value={typedCommand}
+                  onChange={(e) => setTypedCommand(e.target.value)}
+                  placeholder="Type a command for Jarvis AI..."
+                  className="flex-1 min-w-0 bg-black/60 border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-white/40"
+                />
                 <button
-                  onClick={() => setActiveTab('pc')}
-                  className="text-cyan-400 hover:text-cyan-200 flex items-center gap-1 text-[11px]"
+                  type="submit"
+                  disabled={!typedCommand.trim()}
+                  className="w-10 h-10 rounded-xl bg-white hover:bg-slate-200 disabled:opacity-35 text-black flex items-center justify-center shrink-0 cursor-pointer"
+                  aria-label="Send Command"
                 >
-                  <span>ALL CONTROLS</span>
-                  <ExternalLink className="w-3 h-3" />
+                  <ArrowUp className="w-4 h-4" />
+                </button>
+              </form>
+              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-300">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsKeyboardOpen(false);
+                    setIsCameraLensOpen(true);
+                  }}
+                  className="flex-1 py-1.5 px-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Scan className="w-3.5 h-3.5" />
+                  <span>Lens</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsKeyboardOpen(false);
+                    setLiveAssistMode('assist');
+                  }}
+                  className="flex-1 py-1.5 px-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Monitor className="w-3.5 h-3.5" />
+                  <span>Live Screen</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsKeyboardOpen(false);
+                    setIsSearchPageOpen(true);
+                  }}
+                  className="flex-1 py-1.5 px-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Search className="w-3.5 h-3.5" />
+                  <span>Search</span>
                 </button>
               </div>
             </div>
+          )}
 
-            {/* Right 5 Columns: Command Logs & Quick Input */}
-            <div className="lg:col-span-5 space-y-4">
-              <CommandFeed
-                logs={commandLogs}
-                onPlayHindiSpeech={handleManualSpeak}
-                onSelectQuickAction={(cmd) => processJarvisCommand(cmd, false)}
-                onClearLogs={() => setCommandLogs([])}
-                activeLanguage={voiceSettings.language || 'English'}
-              />
-            </div>
-          </div>
-          );
-        })()}
-
-        {/* Tab 2: Boss Control, Call Reason, Lock Screen, Voice ID & Personal Vault */}
-        {activeTab === 'boss' && (
-          <BossControlPanel
-            ownerProfile={ownerProfile}
-            onUpdateOwnerProfile={(updated) => setOwnerProfile(updated)}
-            bgStatus={bgStatus}
-            onRefreshBgStatus={() => setBgStatus(getAndroidBackgroundStatus())}
-            onLockScreenUi={handleLockScreen}
-          />
-        )}
-
-        {/* Tab 3: PC Operating System Controls & App Launcher */}
-        {activeTab === 'pc' && (
-          <PCControlsPanel
-            systemState={systemState}
-            apps={apps}
-            onUpdateVolume={(vol, isMuted) => {
-              setDeviceHardwareVolume(isMuted ? 0 : vol);
-              setSystemState((s) => ({ ...s, volume: vol, isMuted: Boolean(isMuted) }));
-            }}
-            onUpdateBrightness={(br) => {
-              setDeviceHardwareBrightness(br);
-              setSystemState((s) => ({ ...s, brightness: br }));
-            }}
-            onLaunchApp={handleLaunchApp}
-            onLockScreen={handleLockScreen}
-            onBoostMemory={handleBoostMemory}
-            onSetBatteryLevel={handleSetBatteryLevel}
-            onTogglePowerSaving={handleTogglePowerSaving}
-            onSetRingerMode={(mode) => handleSetRingerMode(mode, true)}
-            onControlDeviceSetting={(settingType, action, label) =>
-              handleControlDeviceSetting(settingType, action, label, true)
-            }
-          />
-        )}
-
-        {/* Tab 4: Interactive Terminal Console */}
-        {activeTab === 'terminal' && (
-          <TerminalConsole
-            logs={terminalLogs}
-            onExecuteCommand={(cmd) => {
-              const lower = cmd.toLowerCase();
-              let output = '';
-              let status: 'success' | 'warn' | 'error' | 'info' = 'info';
-
-              if (lower === 'help') {
-                output =
-                  'Available Commands:\n- status : Hardware and subsystem diagnostics\n- ping : Check network latency\n- volume <0-100> : Adjust master volume\n- mute / unmute : Toggle master sound\n- bright <10-100> : Adjust screen luminance\n- whatsapp <name> <msg> : Direct message dispatch\n- clear : Clear terminal logs';
-              } else if (lower.startsWith('volume')) {
-                const num = parseInt(lower.replace('volume', '').trim(), 10) || 50;
-                setSystemState((s) => ({ ...s, volume: num, isMuted: false }));
-                output = `Master audio set to ${num}%.`;
-                status = 'success';
-              } else if (lower === 'mute') {
-                setSystemState((s) => ({ ...s, isMuted: true }));
-                output = 'Master audio muted.';
-                status = 'warn';
-              } else if (lower === 'unmute') {
-                setSystemState((s) => ({ ...s, isMuted: false }));
-                output = 'Master audio unmuted.';
-                status = 'success';
-              } else if (lower === 'status' || lower === 'diagnostics') {
-                output = `SYSTEM DIAGNOSTICS:\n- CPU: ${systemState.cpuUsage}% across 8 logical cores\n- RAM: ${systemState.memoryUsage}% (11.4 GB alloc)\n- Latency: ${systemState.networkPing} ms to Stark Relays\n- Battery: ${systemState.batteryLevel}% (Arc Powered)\n- Active Wake Word: "${voiceSettings.wakeWord}"`;
-                status = 'success';
-              } else if (lower === 'ping') {
-                output = 'PONG: Stark Relay Asian Pacific Node - 18ms latency.';
-                status = 'success';
-              } else if (lower === 'clear') {
-                setTerminalLogs([]);
-                return;
-              } else {
-                // Route to AI command processor
-                processJarvisCommand(cmd, false);
-                output = `Dispatched to Jarvis Neural Engine: "${cmd}"`;
-              }
-
-              setTerminalLogs((prev) => [
-                {
-                  id: `t-${Date.now()}`,
-                  timestamp: new Date().toLocaleTimeString(),
-                  command: cmd,
-                  output,
-                  status,
-                },
-                ...prev,
-              ]);
-            }}
-            onClearLogs={() => setTerminalLogs([])}
-          />
-        )}
-      </main>
-
-      {/* Floating Bottom Command Bar (Type or Voice) */}
-      <footer className="shrink-0 z-30 border-t border-cyan-900/60 bg-black/95 backdrop-blur-md p-3 px-4 sm:px-6">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!typedCommand.trim()) return;
-            processJarvisCommand(typedCommand.trim(), false);
-            setTypedCommand('');
-          }}
-          className="max-w-4xl mx-auto flex items-center gap-2"
-        >
-          <div className="relative flex-1">
-            <input
-              type="text"
-              value={typedCommand}
-              onChange={(e) => setTypedCommand(e.target.value)}
-              placeholder={`Command Jarvis (e.g. "Send message to my mother: I'll be home in 10 mins" or "Set volume 80%")...`}
-              className="w-full bg-slate-950/80 border border-cyan-900/80 rounded-xl pl-4 pr-10 py-3 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400 font-sans shadow-inner"
-            />
+          {/* 3-Button Circular Dock: Keyboard | Mic Orb | Stop */}
+          <div className="w-full max-w-xs flex items-center justify-between gap-4">
             <button
-              type="submit"
-              disabled={!typedCommand.trim()}
-              className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-30 text-black transition-colors"
+              type="button"
+              onClick={() => {
+                jarvisAudio.playTerminalTick();
+                setIsKeyboardOpen((prev) => !prev);
+              }}
+              className={`w-12 h-12 rounded-full glass-silver-circle flex items-center justify-center transition-all cursor-pointer ${
+                isKeyboardOpen ? 'border-white/75 text-white scale-105' : 'text-slate-200 hover:text-white'
+              }`}
+              title="Type Command"
+              aria-label="Toggle Keyboard Input"
             >
-              <Zap className="w-4 h-4" />
+              <Keyboard className="w-5 h-5" />
+            </button>
+
+            <button
+              type="button"
+              data-no-mic-kick="true"
+              onClick={toggleListening}
+              className={`relative w-[68px] h-[68px] rounded-full glass-silver-circle flex items-center justify-center transition-all cursor-pointer ${
+                wakeWordDetected || isListening
+                  ? 'border-white/75 shadow-[0_0_28px_rgba(241,245,249,0.28)]'
+                  : 'border-white/30 opacity-85'
+              }`}
+              title={
+                wakeWordDetected
+                  ? 'Listening actively'
+                  : isListening
+                  ? 'Always-On Standby active (tap to ask directly)'
+                  : 'Tap to start Jarvis Mic'
+              }
+              aria-label="Activate Voice Microphone"
+            >
+              <span
+                className={`absolute inset-1.5 rounded-full border ${
+                  wakeWordDetected
+                    ? 'border-white/60 animate-pulse'
+                    : 'border-white/25'
+                }`}
+              />
+              {isListening ? (
+                <Mic className={`w-7 h-7 ${wakeWordDetected ? 'text-white' : 'text-slate-100'}`} />
+              ) : (
+                <MicOff className="w-6 h-6 text-slate-400" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              data-no-mic-kick="true"
+              onClick={handleManualStopSpeaking}
+              className={`w-12 h-12 rounded-full glass-silver-circle flex items-center justify-center transition-all cursor-pointer ${
+                isSpeaking || isProcessing || wakeWordDetected
+                  ? 'border-white/75 text-white shadow-[0_0_18px_rgba(255,255,255,0.25)]'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+              title="Stop Speaking / Cancel"
+              aria-label="Stop"
+            >
+              <Square className="w-4 h-4 fill-current" />
             </button>
           </div>
+        </footer>
+      </div>
 
-          {/* Corner Quick Blank Search Page Button */}
+      {/* Mobile Drawer Backdrop */}
+      {isDrawerOpen && (
+        <div
+          onClick={() => setIsDrawerOpen(false)}
+          className="fixed inset-0 z-40 bg-black/60 backdrop-blur-xs lg:hidden"
+        />
+      )}
+
+      {/* Separated Right-Side Features Drawer (Matches Reference Screenshot Sidebar) */}
+      <aside
+        className={`fixed lg:static inset-y-0 right-0 z-50 w-72 max-w-[82vw] bg-[#080B11]/95 lg:bg-[#070A0F]/90 backdrop-blur-xl border-l border-white/12 flex flex-col transition-all duration-300 ${
+          isDrawerOpen
+            ? 'translate-x-0'
+            : 'translate-x-full lg:hidden'
+        }`}
+      >
+        <div className="px-4 pt-4 pb-2 flex items-center justify-between border-b border-white/10 lg:hidden">
+          <span className="text-xs font-semibold tracking-widest uppercase text-slate-300">
+            Jarvis AI Menu
+          </span>
+          <button
+            type="button"
+            onClick={() => setIsDrawerOpen(false)}
+            className="w-8 h-8 rounded-full bg-white/5 flex items-center justify-center text-slate-300 hover:text-white cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-1.5">
+          {[
+            {
+              id: 'home',
+              title: 'Home',
+              subtitle: 'AI HUD',
+              icon: Home,
+              active: activeTab === 'hud',
+              onClick: () => {
+                setActiveTab('hud');
+                if (window.innerWidth < 1024) setIsDrawerOpen(false);
+              },
+            },
+            {
+              id: 'voice',
+              title: 'Voice & AI Settings',
+              icon: AudioLines,
+              active: isSettingsOpen,
+              onClick: () => {
+                setIsSettingsOpen(true);
+                if (window.innerWidth < 1024) setIsDrawerOpen(false);
+              },
+            },
+            {
+              id: 'boss',
+              title: 'Boss Vault & Security',
+              icon: Shield,
+              active: activeTab === 'boss',
+              onClick: () => {
+                setActiveTab('boss');
+                if (window.innerWidth < 1024) setIsDrawerOpen(false);
+              },
+            },
+            {
+              id: 'vault',
+              title: 'Memory Vault',
+              icon: FolderLock,
+              active: activeTab === 'vault',
+              onClick: () => {
+                setOwnerProfile(getStoredOwnerProfile());
+                setActiveTab('vault');
+                if (window.innerWidth < 1024) setIsDrawerOpen(false);
+              },
+            },
+            {
+              id: 'lens',
+              title: 'AI Camera & Vision',
+              icon: CameraIcon,
+              active: isCameraLensOpen,
+              onClick: () => {
+                setIsCameraLensOpen(true);
+                if (window.innerWidth < 1024) setIsDrawerOpen(false);
+              },
+            },
+            {
+              id: 'live',
+              title: 'Live Screen Assistance',
+              icon: Scan,
+              active: liveAssistMode !== null,
+              onClick: () => {
+                setLiveAssistMode('assist');
+                if (window.innerWidth < 1024) setIsDrawerOpen(false);
+              },
+            },
+            {
+              id: 'device',
+              title: 'Device Control Centre',
+              icon: Sliders,
+              active: activeTab === 'pc',
+              onClick: () => {
+                setActiveTab('pc');
+                if (window.innerWidth < 1024) setIsDrawerOpen(false);
+              },
+            },
+            {
+              id: 'apps',
+              title: 'Application Launcher',
+              icon: AppWindow,
+              active: activeTab === 'apps',
+              onClick: () => {
+                setActiveTab('apps');
+                if (window.innerWidth < 1024) setIsDrawerOpen(false);
+              },
+            },
+            {
+              id: 'whatsapp',
+              title: 'WhatsApp Automation',
+              icon: MessageSquare,
+              active: activeTab === 'whatsapp',
+              onClick: () => {
+                setActiveTab('whatsapp');
+                if (window.innerWidth < 1024) setIsDrawerOpen(false);
+              },
+            },
+            {
+              id: 'terminal',
+              title: 'Automation & Terminal',
+              icon: Terminal,
+              active: activeTab === 'terminal',
+              onClick: () => {
+                setActiveTab('terminal');
+                if (window.innerWidth < 1024) setIsDrawerOpen(false);
+              },
+            },
+            {
+              id: 'history',
+              title: 'History',
+              icon: History,
+              active: activeTab === 'history',
+              onClick: () => {
+                setActiveTab('history');
+                if (window.innerWidth < 1024) setIsDrawerOpen(false);
+              },
+            },
+            {
+              id: 'extensions',
+              title: 'Custom Features & APK',
+              icon: Puzzle,
+              active: isDownloadOpen || isBridgeOpen,
+              onClick: () => {
+                setIsDownloadOpen(true);
+                if (window.innerWidth < 1024) setIsDrawerOpen(false);
+              },
+            },
+            {
+              id: 'settings',
+              title: 'Settings',
+              icon: Settings,
+              active: false,
+              onClick: () => {
+                setIsSettingsOpen(true);
+                if (window.innerWidth < 1024) setIsDrawerOpen(false);
+              },
+            },
+          ].map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  jarvisAudio.playTerminalTick();
+                  item.onClick();
+                }}
+                className={`w-full min-h-[46px] px-3 py-2 rounded-xl flex items-center justify-between gap-2.5 text-left transition-all cursor-pointer ${
+                  item.active
+                    ? 'glass-silver-card border-white/35 text-white'
+                    : 'hover:bg-white/5 text-slate-300 hover:text-white border border-transparent'
+                }`}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-white/8 border border-white/12 flex items-center justify-center text-slate-100 shrink-0">
+                    <Icon className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-medium leading-tight truncate">
+                      {item.title}
+                    </div>
+                    {item.subtitle && (
+                      <div className="text-[10px] text-slate-400 uppercase tracking-wider mt-0.5">
+                        {item.subtitle}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
+              </button>
+            );
+          })}
+
+          <div className="pt-2 flex flex-col gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                jarvisAudio.playTerminalTick();
+                setIsBridgeOpen(true);
+                if (window.innerWidth < 1024) setIsDrawerOpen(false);
+              }}
+              className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer"
+            >
+              <Laptop className="w-4 h-4 text-slate-300" />
+              <span>PC Companion Bridge</span>
+            </button>
+            <div className="px-1">
+              <PWAInstallButton />
+            </div>
+          </div>
+        </nav>
+
+        <div className="p-3 border-t border-white/10 space-y-2">
           <button
             type="button"
             onClick={() => {
               jarvisAudio.playTerminalTick();
-              setIsSearchPageOpen(true);
+              moveToBackgroundStandby();
+              if (window.innerWidth < 1024) setIsDrawerOpen(false);
             }}
-            className="min-w-[44px] min-h-[44px] p-3 rounded-xl border border-slate-700 bg-slate-900/90 hover:border-cyan-400 text-cyan-300 flex items-center justify-center transition-all cursor-pointer"
-            title="Open Clean Search Page (Any Language + Mic + Lens)"
+            className="w-full min-h-[42px] px-3 py-2 rounded-xl hover:bg-white/5 text-slate-300 hover:text-white flex items-center gap-3 text-xs font-medium transition-colors cursor-pointer"
           >
-            <Search className="w-5 h-5" />
+            <Power className="w-4 h-4 text-slate-400" />
+            <span>Standby Mode</span>
           </button>
-
-          {/* Corner Ergonomic Camera Lens Button */}
-          <button
-            type="button"
-            onClick={() => {
-              jarvisAudio.playTerminalTick();
-              setIsCameraLensOpen(true);
-            }}
-            className="min-w-[44px] min-h-[44px] p-3 rounded-xl border border-cyan-500/50 bg-cyan-950/60 hover:bg-cyan-900/70 text-cyan-300 flex items-center justify-center transition-all cursor-pointer"
-            title="Open Camera Lens (Ask AI, Solve Math, Translate, QR Scan)"
-          >
-            <Scan className="w-5 h-5" />
-          </button>
-
-          {/* Corner Live Screen Share & Assist Button */}
-          <button
-            type="button"
-            onClick={() => {
-              jarvisAudio.playTerminalTick();
-              setLiveAssistMode('assist');
-            }}
-            className="min-w-[44px] min-h-[44px] p-3 rounded-xl border border-blue-500/50 bg-blue-950/60 hover:bg-blue-900/70 text-blue-300 flex items-center justify-center transition-all cursor-pointer"
-            title="Share Screen with Live & Circle-to-Search"
-          >
-            <Monitor className="w-5 h-5" />
-          </button>
-
-          {/* Quick Voice Trigger Button */}
-          <button
-            type="button"
-            data-no-mic-kick="true"
-            onClick={toggleListening}
-            className={`min-w-[44px] min-h-[44px] p-3 rounded-xl border font-bold flex items-center justify-center transition-all ${
-              wakeWordDetected
-                ? 'border-amber-400 bg-amber-950/70 text-amber-300 shadow-[0_0_16px_rgba(245,158,11,0.45)]'
-                : isListening
-                ? 'border-cyan-900/70 bg-slate-900/90 text-cyan-400/80 hover:border-cyan-500/70'
-                : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
-            }`}
-            title={
-              wakeWordDetected
-                ? 'Active listening (tap to close)'
-                : isListening
-                ? 'Standby for "Hey Jarvis" (tap to ask directly)'
-                : 'Microphone paused (tap to start)'
-            }
-          >
-            {isListening ? (
-              <Mic className={`w-5 h-5 ${wakeWordDetected ? 'text-amber-400' : 'text-cyan-400'}`} />
-            ) : (
-              <MicOff className="w-5 h-5" />
-            )}
-          </button>
-        </form>
-      </footer>
+        </div>
+      </aside>
 
       {/* Dedicated Google-Style Multilingual Search Page */}
       <SearchModal
@@ -3131,63 +3266,6 @@ export default function App() {
               <Unlock className="w-4 h-4" />
               <span>AUTHORIZE & UNLOCK</span>
             </button>
-          </div>
-        </div>
-      )}
-
-      {/* Owner Photo Vault Modal (Opened via voice: "show my photo" / "meri photo dikhao") */}
-      {isPhotoVaultOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
-          <div className="relative w-full max-w-lg rounded-2xl border border-cyan-500/40 bg-slate-950 p-5 shadow-[0_0_50px_rgba(0,240,255,0.22)] space-y-4">
-            <div className="flex items-center justify-between border-b border-cyan-900/60 pb-3">
-              <div>
-                <h3 className="font-orbitron font-bold text-sm text-cyan-300">OWNER PHOTO &amp; MEMORY VAULT</h3>
-                <p className="text-[11px] font-mono text-slate-400">
-                  {ownerProfile.fullName || 'Boss'}{ownerProfile.familyName ? ` // ${ownerProfile.familyName}` : ''}
-                </p>
-              </div>
-              <button
-                onClick={() => setIsPhotoVaultOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {ownerProfile.photos && ownerProfile.photos.length > 0 ? (
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 max-h-[60vh] overflow-y-auto pr-1">
-                {ownerProfile.photos.map((photo) => (
-                  <div
-                    key={photo.id}
-                    className="rounded-xl overflow-hidden border border-cyan-500/30 bg-black/70"
-                  >
-                    <img
-                      src={photo.dataUrl}
-                      alt={photo.label}
-                      className="w-full h-32 object-cover"
-                    />
-                    <div className="px-2 py-1 text-[10px] font-mono text-cyan-200 truncate border-t border-cyan-900/40">
-                      {photo.label}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="p-6 rounded-xl border border-slate-800 bg-black/50 text-center space-y-3">
-                <p className="text-xs text-slate-300">
-                  No owner photos uploaded yet. Add your photos inside Voice Settings &gt; Owner Memory Vault.
-                </p>
-                <button
-                  onClick={() => {
-                    setIsPhotoVaultOpen(false);
-                    setIsSettingsOpen(true);
-                  }}
-                  className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-black font-orbitron font-bold text-xs cursor-pointer"
-                >
-                  OPEN VAULT SETTINGS
-                </button>
-              </div>
-            )}
           </div>
         </div>
       )}
