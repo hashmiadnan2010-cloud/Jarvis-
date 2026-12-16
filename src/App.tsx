@@ -100,7 +100,9 @@ import {
   saveStoredUserName,
   scheduleNativeReminder,
   searchInsidePhoneApp,
+  setAutoWhatsAppBusyCall,
   setBusyCallAutoMode,
+  setBusyCallWhatsAppMessage,
   setDeviceHardwareBrightness,
   setDeviceHardwareVolume,
   setNativeAlarm,
@@ -1627,8 +1629,14 @@ export default function App() {
           const enabled = Boolean(actionPayload.busyEnabled);
           const reason = String(actionPayload.callReason || '');
           setBusyCallAutoMode(enabled, reason);
+          if (enabled) {
+            setAutoWhatsAppBusyCall(true);
+            if (reason.trim()) {
+              setBusyCallWhatsAppMessage(reason.trim());
+            }
+          }
           setBgStatus(getAndroidBackgroundStatus());
-          setHudStatus(enabled ? 'Auto Call Handler ARMED' : 'Auto Call Handler OFF');
+          setHudStatus(enabled ? 'Busy Call WA Auto-Reply ARMED' : 'Busy Call WA Mode OFF');
         } else if (intent === 'WHATSAPP_SEND') {
           const target = String(actionPayload.target || '').trim();
           const matchedContact = target ? resolveContact(target) : null;

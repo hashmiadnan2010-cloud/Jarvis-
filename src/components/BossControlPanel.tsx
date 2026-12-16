@@ -27,7 +27,6 @@ import {
   requestNotificationListenerPermission,
   saveDeviceLockPin,
   scheduleNativeReminder,
-  setAutoHangupBusyCall,
   setAutoReadNotifications,
   setAutoWhatsAppBusyCall,
   setBusyCallAutoMode,
@@ -267,7 +266,7 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
             <div>
               <h3 className="text-sm font-bold text-white">Owner Voice Vault (Biometric Match)</h3>
               <p className="text-xs text-slate-400">
-                Enroll normal + low/sleepy vocal tones so only your voice can unlock or command Jarvis
+                Siri-grade far-field (1–4m) vocal clarity for normal + low/sleepy tones to unlock or command Jarvis
               </p>
             </div>
             <span
@@ -493,7 +492,7 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
             <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/10">
               <div className="flex items-center gap-2">
                 <PhoneCall className="w-4 h-4 text-amber-300" />
-                <h3 className="text-sm font-bold text-white">Auto Call &amp; WhatsApp Handler</h3>
+                <h3 className="text-sm font-bold text-white">Call-End WhatsApp &amp; Auto-Lock</h3>
               </div>
               <label className="min-h-[44px] flex items-center gap-2 cursor-pointer text-xs font-semibold text-amber-200">
                 <span>{bgStatus.busyCallAutoEnabled ? 'ON' : 'OFF'}</span>
@@ -502,9 +501,12 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
                   checked={Boolean(bgStatus.busyCallAutoEnabled)}
                   onChange={(e) => {
                     const checked = e.target.checked;
-                    setBusyCallAutoMode(checked, busyReasonInput);
+                    setBusyCallAutoMode(checked, waFollowUpMsg || busyReasonInput);
+                    if (checked) {
+                      setAutoWhatsAppBusyCall(true);
+                    }
                     onRefreshBgStatus();
-                    setCallSavedMsg(checked ? 'Auto-Call Handler ARMED!' : 'Auto-Call Handler turned OFF.');
+                    setCallSavedMsg(checked ? 'Call-End WhatsApp Auto-Lock ARMED!' : 'Call-End WhatsApp Mode turned OFF.');
                     if (checked) jarvisAudio.playTaskSuccess();
                   }}
                   className="w-5 h-5 accent-amber-400 cursor-pointer"
@@ -513,24 +515,27 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
             </div>
 
             <p className="text-xs text-slate-300 leading-relaxed">
-              Automatically answers incoming calls on loudspeaker, speaks your busy reason, hangs up cleanly, and dispatches your WhatsApp follow-up to the caller.
+              When Busy Mode is ON, incoming calls finish naturally — then Jarvis silently unlocks (with your saved PIN), sends your WhatsApp message to the caller, and locks immediately. If anyone touches the screen during dispatch, Jarvis aborts and re-locks.
             </p>
 
             <div className="flex flex-wrap gap-2">
               {[
-                { label: 'Outside Home', full: 'Hello, boss is busy right now. Boss is outside the home.' },
-                { label: 'Taking a Bath', full: 'Hello, boss is busy right now. Boss is taking a bath.' },
-                { label: 'In a Meeting', full: 'Hello, boss is busy right now. Boss is in a meeting.' },
-                { label: 'Driving', full: 'Hello, boss is busy right now. Boss is driving and will call back.' },
+                { label: 'Outside Home', full: 'Boss abhi ghar ke bahar busy hain, thodi der mein phone lagao.' },
+                { label: 'Taking a Bath', full: 'Boss abhi naha rahe hain, thodi der mein call karenge.' },
+                { label: 'In a Meeting', full: 'Boss abhi meeting mein busy hain, baad mein call karenge.' },
+                { label: 'Driving', full: 'Boss abhi driving kar rahe hain, pahunch kar call karenge.' },
               ].map((preset) => (
                 <button
                   key={preset.label}
                   type="button"
                   onClick={() => {
                     setBusyReasonInput(preset.full);
+                    setWaFollowUpMsg(preset.full);
                     setBusyCallAutoMode(true, preset.full);
+                    setBusyCallWhatsAppMessage(preset.full);
+                    setAutoWhatsAppBusyCall(true);
                     onRefreshBgStatus();
-                    setCallSavedMsg(`Reason set: "${preset.label}"`);
+                    setCallSavedMsg(`WhatsApp reply armed: "${preset.label}"`);
                     jarvisAudio.playTaskSuccess();
                   }}
                   className="min-h-[38px] px-3 rounded-xl bg-white/5 hover:bg-white/12 border border-white/15 text-xs text-slate-200 cursor-pointer"
@@ -540,63 +545,14 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
               ))}
             </div>
 
-            <div className="space-y-1.5">
-              <label className="text-xs text-slate-400 block">Caller Spoken Busy Message</label>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={busyReasonInput}
-                  onChange={(e) => {
-                    setBusyReasonInput(e.target.value);
-                    setCallSavedMsg('');
-                  }}
-                  placeholder="Type call busy message for callers..."
-                  className="flex-1 min-h-[44px] bg-black/55 border border-white/15 text-xs text-white px-3 rounded-xl focus:outline-none focus:border-white/40"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setBusyCallAutoMode(Boolean(bgStatus.busyCallAutoEnabled), busyReasonInput);
-                    onRefreshBgStatus();
-                    setCallSavedMsg('Call reason saved!');
-                    jarvisAudio.playTaskSuccess();
-                  }}
-                  className="min-h-[44px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-black text-xs font-bold cursor-pointer"
-                >
-                  Save
-                </button>
-              </div>
-            </div>
-
             <div className="pt-2 space-y-2.5 border-t border-white/10">
-              <label className="min-h-[40px] flex items-center justify-between cursor-pointer text-xs text-slate-200">
-                <span>Auto Hang-Up After Speaking Reason</span>
-                <input
-                  type="checkbox"
-                  checked={Boolean(bgStatus.autoHangupAfterBusyCall)}
-                  onChange={(e) => {
-                    setAutoHangupBusyCall(e.target.checked);
-                    onRefreshBgStatus();
-                  }}
-                  className="w-5 h-5 accent-amber-400 cursor-pointer"
-                />
-              </label>
-
-              <label className="min-h-[40px] flex items-center justify-between cursor-pointer text-xs text-emerald-200">
+              <div className="flex items-center justify-between text-xs text-emerald-200">
                 <span className="flex items-center gap-1.5">
                   <MessageSquare className="w-4 h-4 text-emerald-400" />
-                  Auto-Send WhatsApp After Busy Call
+                  WhatsApp Message Sent After Call Ends
                 </span>
-                <input
-                  type="checkbox"
-                  checked={Boolean(bgStatus.autoWhatsAppAfterBusyCall)}
-                  onChange={(e) => {
-                    setAutoWhatsAppBusyCall(e.target.checked);
-                    onRefreshBgStatus();
-                  }}
-                  className="w-5 h-5 accent-emerald-400 cursor-pointer"
-                />
-              </label>
+                <span className="text-[11px] font-mono text-emerald-300/90">Auto-Unlock &amp; Re-Lock</span>
+              </div>
 
               <div className="flex gap-2">
                 <input
@@ -604,6 +560,7 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
                   value={waFollowUpMsg}
                   onChange={(e) => {
                     setWaFollowUpMsg(e.target.value);
+                    setBusyReasonInput(e.target.value);
                     setCallSavedMsg('');
                   }}
                   placeholder="WhatsApp message sent automatically to caller..."
@@ -613,15 +570,20 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
                   type="button"
                   onClick={() => {
                     setBusyCallWhatsAppMessage(waFollowUpMsg);
+                    setBusyCallAutoMode(Boolean(bgStatus.busyCallAutoEnabled), waFollowUpMsg);
                     setAutoWhatsAppBusyCall(true);
                     onRefreshBgStatus();
-                    setCallSavedMsg('WhatsApp follow-up message saved!');
+                    setCallSavedMsg('WhatsApp busy message saved!');
                     jarvisAudio.playTaskSuccess();
                   }}
                   className="min-h-[44px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-bold cursor-pointer"
                 >
                   Save WA
                 </button>
+              </div>
+
+              <div className="px-3 py-2 rounded-xl border border-cyan-500/30 bg-cyan-950/20 text-[11px] text-cyan-200">
+                Anti-Tamper Touch Shield Active: Any human touch or leaving WhatsApp during unlock &amp; send immediately aborts and locks the phone.
               </div>
 
               <label className="min-h-[40px] flex items-center justify-between cursor-pointer text-xs text-slate-300">

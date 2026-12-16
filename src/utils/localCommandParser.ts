@@ -1748,13 +1748,13 @@ export function parseCommandLocallyClient(
     hindiVoiceReply = '';
   } else if (intent === 'BUSY_CALL_MODE') {
     if (busyEnabled) {
-      englishActionSummary = `Yes sir, Busy Call Auto-Handler enabled (${callReason || 'busy'}). I will answer incoming calls on speakerphone and inform the caller.`;
+      englishActionSummary = `Yes sir, Busy Call WhatsApp Auto-Reply is armed (${callReason || 'busy'}). When any incoming call ends, I will send your WhatsApp message and lock the phone.`;
       hindiVoiceReply = isHindiMode
-        ? `जी सर, ऑटो कॉल हैंडलर चालू हो गया है। कोई भी कॉल आएगी तो मैं स्पीकर पर उठाकर उन्हें बता दूँगा: ${callReason || 'आप अभी बिज़ी हैं'}।`
+        ? `जी सर, ऑटो व्हाट्सएप कॉल मोड चालू हो गया है। कॉल कटते ही मैं सामने वाले को व्हाट्सएप पर मैसेज भेजकर फोन वापस लॉक कर दूँगा।`
         : englishActionSummary;
     } else {
-      englishActionSummary = 'Yes sir, Busy Call Auto-Handler has been turned off.';
-      hindiVoiceReply = isHindiMode ? 'जी सर, ऑटो कॉल हैंडलर मोड बंद कर दिया गया है।' : englishActionSummary;
+      englishActionSummary = 'Yes sir, Busy Call WhatsApp Mode has been turned off.';
+      hindiVoiceReply = isHindiMode ? 'जी सर, बिज़ी कॉल व्हाट्सएप मोड बंद कर दिया गया है।' : englishActionSummary;
     }
   } else if (intent === 'CALL_CONTROL') {
     if (callAction === 'end') {

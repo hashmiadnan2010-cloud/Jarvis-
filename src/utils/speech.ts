@@ -421,7 +421,7 @@ export class JarvisSpeechEngine {
       /\b(?:search|find|youtube|yt|instagram|insta|spotify|google|inside|send|whatsapp|message|msg|text|that|saying|naha|bath|busy|aur\s+bol)\b|सर्च|इंस्टाग्राम|यूट्यूब|मैसेज|भेजो|नहा/i.test(
         clean
       );
-    return isSearchOrMultiClause ? 1050 : 660;
+    return isSearchOrMultiClause ? 780 : 480;
   }
 
   private isOverheardChatterFragment(text: string): boolean {
@@ -526,7 +526,7 @@ export class JarvisSpeechEngine {
             }
             this.emitCommandDeduped(effectiveInterim, true);
           }
-        }, 190);
+        }, 130);
       } else {
         const waitMs = this.isBargeInStopPhrase(stripped)
           ? 90
