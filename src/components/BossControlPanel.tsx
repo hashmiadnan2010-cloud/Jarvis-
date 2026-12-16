@@ -3,6 +3,7 @@ import {
   Bell,
   CalendarClock,
   Check,
+  Film,
   LayoutGrid,
   Lock,
   MessageSquare,
@@ -21,6 +22,7 @@ import {
   deleteNativeReminder,
   enrollOwnerVoiceProfile,
   getNativeScheduledReminders,
+  importOwnerVoiceFromMedia,
   lockDeviceScreen,
   pinJarvisHomeWidget,
   requestAccessibilityAutoSendPermission,
@@ -374,6 +376,52 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={voiceAuthState.status === 'listening'}
+              onClick={() => {
+                if (!bgStatus.isNativeAndroid) {
+                  setVoiceAuthState({
+                    status: 'error',
+                    message: 'Full continuous voice capture requires the Android APK.',
+                  });
+                  return;
+                }
+                setVoiceAuthState({
+                  status: 'listening',
+                  message: 'Speak naturally for 5 sec (Hindi/English, soft + normal + loud tones)...',
+                });
+                enrollOwnerVoiceProfile('full_voice');
+              }}
+              className="min-h-[44px] px-3.5 rounded-xl border border-cyan-400/40 bg-cyan-950/40 hover:bg-cyan-900/50 disabled:opacity-50 text-cyan-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Mic className="w-4 h-4" />
+              <span>Add Full Voice (5s Any Tone)</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={voiceAuthState.status === 'listening'}
+              onClick={() => {
+                if (!bgStatus.isNativeAndroid) {
+                  setVoiceAuthState({
+                    status: 'error',
+                    message: 'Video / audio voice import requires the Android APK.',
+                  });
+                  return;
+                }
+                setVoiceAuthState({
+                  status: 'listening',
+                  message: 'Select a clear solo video or audio clip of your voice...',
+                });
+                importOwnerVoiceFromMedia();
+              }}
+              className="min-h-[44px] px-3.5 rounded-xl border border-sky-400/40 bg-sky-950/40 hover:bg-sky-900/50 disabled:opacity-50 text-sky-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Film className="w-4 h-4" />
+              <span>Import Voice from Video / Audio</span>
+            </button>
+
             <button
               type="button"
               disabled={voiceAuthState.status === 'listening'}

@@ -37,6 +37,7 @@ interface JarvisAndroidInterface {
   lockPhoneScreen?: () => string;
   enrollOwnerVoice?: () => boolean;
   enrollOwnerVoiceTone?: (toneLabel: string) => boolean;
+  importOwnerVoiceFromMedia?: () => boolean;
   testOwnerVoiceMatch?: () => boolean;
   setOwnerVoiceLockEnabled?: (enabled: boolean) => boolean;
   setOwnerCommandShieldEnabled?: (enabled: boolean) => boolean;
@@ -597,7 +598,7 @@ export function lockDeviceScreen(): string {
 }
 
 export function enrollOwnerVoiceProfile(
-  toneLabel: 'step1' | 'step2' | 'step3' | 'normal' | 'sleepy' | 'clarity' = 'normal'
+  toneLabel: 'step1' | 'step2' | 'step3' | 'normal' | 'sleepy' | 'clarity' | 'full_voice' = 'normal'
 ): boolean {
   if (typeof window === 'undefined') return false;
   try {
@@ -608,6 +609,15 @@ export function enrollOwnerVoiceProfile(
       return Boolean(window.JarvisAndroid.enrollOwnerVoice());
     }
     return false;
+  } catch {
+    return false;
+  }
+}
+
+export function importOwnerVoiceFromMedia(): boolean {
+  if (typeof window === 'undefined' || !window.JarvisAndroid?.importOwnerVoiceFromMedia) return false;
+  try {
+    return Boolean(window.JarvisAndroid.importOwnerVoiceFromMedia());
   } catch {
     return false;
   }
