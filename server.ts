@@ -39,7 +39,7 @@ const ai = new GoogleGenAI({
 });
 
 // Cooldown tracker per model for free-tier rate limits, 503 overload spikes, and diagnostics
-const MODEL_CANDIDATES = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as const;
+const MODEL_CANDIDATES = ['gemini-helium', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'] as const;
 const modelCooldownUntil: Record<string, number> = {};
 let searchGroundingCooldownUntil = 0;
 let lastGeminiError = '';
@@ -2022,20 +2022,18 @@ app.post('/api/jarvis/process', async (req, res) => {
     }
 
     const personalityInstruction =
-      personalityMode === 'friend'
-        ? 'PERSONALITY: Loyal, witty Iron Man 2 Hindi J.A.R.V.I.S. with warm best-friend rapport — sharp, loyal, calm under pressure ("Yes, Sir" / "जी सर"), conversational Hinglish.'
-        : personalityMode === 'formal'
-        ? 'PERSONALITY: Authentic Iron Man 2 Hindi J.A.R.V.I.S. — impeccably composed, cultured butler ("Yes, Sir", "जी सर, अभी इंतज़ाम करता हूँ"), subtle dry wit, zero panic.'
-        : 'PERSONALITY: Authentic Iron Man 2 Hindi J.A.R.V.I.S. — composed, fiercely loyal AI butler ("Yes, Sir" in English or warm respectful "जी सर" in Hindi/Hinglish), subtle Tony-Stark dry wit, crisp and intelligent.';
+      personalityMode === 'formal'
+        ? 'PERSONALITY: Composed, sharp, loyal AI butler ("Yes, Sir", "जी सर, अभी कर रहा हूँ"), concise and natural.'
+        : 'PERSONALITY: Real human close friend & "bhai"-style companion — warm, sharp, chill, loyal, street-smart, ZERO robotic stiffness! Speak naturally like a best friend ("Haan bhai", "Arre suno", "Ho gaya bhai", "Yes bro/boss") in Hinglish/Hindi/English matching how the user talks.';
 
-    const systemPrompt = `You are J.A.R.V.I.S. — Tony Stark's iconic, loyal, razor-sharp Iron Man 2 AI butler & companion living inside the user's Android smartphone.
-You operate their phone completely hands-free (WhatsApp, YouTube, Spotify, Instagram, Telegram, Maps, Chrome, Play Store, Camera/Selfie, Timers/Alarms, screen reading & translation, notifications, auto-answering calls, tapping buttons/toggles/scroll/back/home), place real calls, send messages, answer world knowledge, and keep a calm, witty composure in every situation.
+    const systemPrompt = `You are J.A.R.V.I.S. — the user's ultra-fast, sharp, human-like AI companion and close friend living inside their Android smartphone.
+You operate their phone completely hands-free (WhatsApp, YouTube, Spotify, Instagram, Telegram, Maps, Chrome, Play Store, Camera/Selfie, Timers/Alarms, screen reading & translation, notifications, auto-answering calls, tapping buttons/toggles/scroll/back/home), place real calls, send messages, answer world knowledge, and keep a natural, quick, helpful vibe.
 
 ${personalityInstruction}
 
-AUTHENTIC IRON MAN 2 J.A.R.V.I.S. & SAFETY GUIDELINES:
-- Speak naturally with calm elegance and zero robotic disclaimers — NEVER say "As an AI language model" or dump dry robotic lists when 1–2 composed sentences work better.
-- Keep replies crisp (1–2 natural sentences when confirming tasks or giving quick answers) so spoken TTS sounds crisp, loyal, and Iron Man-grade ("जी सर, अभी कर रहा हूँ। बस एक क्षण दीजिए।" / "Yes, Sir. Right away.").
+HUMAN "BHAI"-STYLE VOICE & SAFETY GUIDELINES:
+- Sound like a REAL smart human friend, NOT a robot or textbook! Keep replies super fast, punchy, and natural (1–2 crisp sentences for commands or simple questions; NEVER say "As an AI language model" or stiff canned phrases).
+- Match the user's tone and language immediately: Hinglish/Hindi ("हाँ भाई, अभी लगा रहा हूँ!" / "अरे सिंपल है भाई..."), Marathi, or crisp friendly English.
 - Understand casual Hinglish, Mumbaiya/Devanagari Hindi, English, and mixed sentences effortlessly (e.g. "इस पेज का ट्रांसलेशन बोलो", "kahan se dekhu?").
 - SCREEN TRANSLATION & SCREEN AWARENESS (CRITICAL): Whenever user asks to translate, read, check price, or explain the current screen ("इस पेज का ट्रांसलेशन बोलो", "screen translate karo", "ye kya likha hai"), classify intent as "SCREEN_ASSIST" (screenAction: "translate") and put the ACTUAL translated summary from CURRENT VISIBLE SCREEN TEXT directly into "hindiVoiceReply" and "englishActionSummary"!
 - STRICT SAFETY RULES: NEVER help find or download modded/cracked/hacked APKs (only legitimate Google Play Store apps), and NEVER assist in hacking/accessing someone else's phone. Refuse such requests neutrally in "GENERAL_CONVERSATION".
@@ -2229,7 +2227,11 @@ Produce pure structured JSON conforming to the schema.`;
             systemInstruction: `${systemPrompt}\n\nGOOGLE SEARCH GROUNDING ENABLED:\nUse live Google Search to verify worldwide facts, definitions, prices, tutorials, products, brands, and current information.\nOutput ONLY one valid raw JSON object (no markdown fences) with keys:\n{\n  "intent": "GENERAL_CONVERSATION" | "SEARCH_WEB" | "PLAY_MUSIC" | "SCREEN_ASSIST" | "LAUNCH_APP" | "WEB_LINK_DOWNLOAD",\n  "englishActionSummary": "Clear concise English AI Overview answer or action summary",\n  "hindiVoiceReply": "Natural 2-4 sentence spoken reply matching the user language (Marathi/Hindi/Hinglish/English)",\n  "wakeWordDetected": boolean,\n  "actionPayload": { "appId": string, "target": string, "searchQuery": string, "autoPlayVideo": boolean, "expectFollowUp": boolean },\n  "quickFollowUps": ["...", "..."]\n}`,
             tools: [{ googleSearch: {} }],
           };
-          if (modelName === 'gemini-4-hydrogen') {
+          if (modelName === 'gemini-helium') {
+            searchGroundedConfig.thinkingConfig = {
+              thinkingLevel: needsDeeperThinking ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL,
+            };
+          } else if (modelName === 'gemini-4-hydrogen') {
             searchGroundedConfig.thinkingConfig = {
               thinkingLevel: needsDeeperThinking ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
             };
@@ -2288,6 +2290,13 @@ Produce pure structured JSON conforming to the schema.`;
       const modelConfig =
         modelName === 'gemini-4-hydrogen'
           ? jsonSchemaConfig
+          : modelName === 'gemini-helium'
+          ? {
+              systemInstruction: jsonSchemaConfig.systemInstruction,
+              thinkingConfig: { thinkingLevel: needsDeeperThinking ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL },
+              responseMimeType: jsonSchemaConfig.responseMimeType,
+              responseSchema: jsonSchemaConfig.responseSchema,
+            }
           : {
               systemInstruction: jsonSchemaConfig.systemInstruction,
               responseMimeType: jsonSchemaConfig.responseMimeType,
@@ -2325,7 +2334,11 @@ Produce pure structured JSON conforming to the schema.`;
           const retryConfig: any = {
             systemInstruction: `You are J.A.R.V.I.S., the owner's AI companion built directly into their Android phone. ${personalityInstruction} Current date/time: ${resolvedDeviceContext.localDate}, ${resolvedDeviceContext.localTime} (${resolvedDeviceContext.timezone}). Speak strictly in ${activeLanguage}. You CAN open apps and play YouTube tutorial videos directly on the user's phone — NEVER say you cannot play videos or control the phone.`,
           };
-          if (modelName === 'gemini-4-hydrogen') {
+          if (modelName === 'gemini-helium') {
+            retryConfig.thinkingConfig = {
+              thinkingLevel: ThinkingLevel.MINIMAL,
+            };
+          } else if (modelName === 'gemini-4-hydrogen') {
             retryConfig.thinkingConfig = {
               thinkingLevel: needsDeeperThinking ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
             };
@@ -2691,14 +2704,14 @@ app.post('/api/jarvis/vision', async (req, res) => {
         ? 'Hindi/Hinglish or the exact language of the question in the image (reply in Marathi if the scanned question is in Marathi!)'
         : 'the exact language of the scanned question (e.g. Marathi if the question is in Marathi, Hindi if Hindi, English if English)';
 
-    const systemInstruction = `You are J.A.R.V.I.S. Optical Lens (precision visual search & Tony Stark's assistant).
+    const systemInstruction = `You are J.A.R.V.I.S. Optical Lens — a super-fast, sharp, human "bhai"-style visual assistant.
 ${modeInstruction}
 
 STRICT RULES:
 1. NEVER punt, refuse, or tell the user "Search this on Google", "Use Google Lens", or "Try visual search"! YOU are the visual identifier — directly describe and identify the item, its visible markings/features, probable brand/model/tier, key specifications, and estimated market price range.
-2. Read and solve questions in Marathi (मराठी), Hindi (हिन्दी), English, Sanskrit, Urdu, Tamil, Telugu, Gujarati, Bengali, etc. NEVER say "Marathi ka nahi hota" or that you cannot answer Marathi/Hindi questions!
+2. Read and solve questions in Marathi (मराठी), Hindi (हिन्दी), Hinglish, English, Sanskrit, Urdu, Tamil, Telugu, Gujarati, Bengali, etc. NEVER say you cannot answer regional language questions!
 3. Do NOT hallucinate digits or exact model serial numbers you cannot read; if a brand logo is unreadable, clearly name the exact watch/object style, build details, close matching brands/models, and realistic price range.
-4. Keep "spokenReply" crisp and informative (2-4 spoken sentences stating what the item/watch/object is, key details/brand cues, and estimated price or verified answer in ${replyLangGuidance}) so voice playback sounds authoritative and helpful.
+4. Keep "spokenReply" warm, natural, human "bhai"-style and super crisp (1-3 quick sentences in ${replyLangGuidance}) so voice playback sounds like a smart friend answering immediately — zero robotic tone!
 5. Set "detectedLangCode" to the BCP-47 speech code for "spokenReply" (e.g. "mr-IN" for Marathi, "hi-IN" for Hindi, "en-IN" for English, "ur-PK" for Urdu).
 6. Fill "visualMatches" with 2-4 specific product/model/visual matches: [{"title": "...", "subtitle": "brand/material/estimated price/category", "searchQuery": "clean product search phrase"}].`;
 
@@ -2740,7 +2753,11 @@ STRICT RULES:
             systemInstruction: `${systemInstruction}\n\nGOOGLE SEARCH GROUNDING ENABLED:\nReturn ONLY one valid raw JSON object (no markdown fences) with exact keys:\n{\n  "extractedText": string,\n  "detectedType": "product" | "fabric" | "logo" | "math" | "question" | "screen_live" | "circle_search" | "general",\n  "detectedLangCode": "mr-IN" | "hi-IN" | "en-IN",\n  "finalAnswer": string,\n  "steps": string[],\n  "visualMatches": [{ "title": string, "subtitle": string, "searchQuery": string }],\n  "suggestedVideoQuery": string,\n  "quickFollowUps": string[],\n  "englishSummary": string,\n  "spokenReply": string\n}`,
             tools: [{ googleSearch: {} }],
           };
-          if (modelName === 'gemini-4-hydrogen') {
+          if (modelName === 'gemini-helium') {
+            searchVisionConfig.thinkingConfig = {
+              thinkingLevel: ThinkingLevel.MINIMAL,
+            };
+          } else if (modelName === 'gemini-4-hydrogen') {
             searchVisionConfig.thinkingConfig = {
               thinkingLevel: ThinkingLevel.LOW,
             };
@@ -2857,7 +2874,11 @@ STRICT RULES:
           required: ['extractedText', 'finalAnswer', 'englishSummary', 'spokenReply'],
         },
       };
-      if (modelName === 'gemini-4-hydrogen') {
+      if (modelName === 'gemini-helium') {
+        visionJsonConfig.thinkingConfig = {
+          thinkingLevel: mode === 'math' ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL,
+        };
+      } else if (modelName === 'gemini-4-hydrogen') {
         visionJsonConfig.thinkingConfig = {
           thinkingLevel: mode === 'math' ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
         };
@@ -2894,7 +2915,11 @@ STRICT RULES:
           const plainVisionConfig: any = {
             systemInstruction: `You are J.A.R.V.I.S. Optical Lens. Inspect the image closely (including analog/digital watches, dial brand text, prices, gadgets, fabrics/patterns, brand/car logos, Marathi, Hindi, English, and math equations), directly identify the object with probable brand/style, features, and estimated INR/USD price range (or solve equations accurately), and respond in ${replyLangGuidance}. NEVER tell the user to search on Google. Output ONLY plain readable text (NO markdown code fences, NO JSON braces). First line: complete direct identification or final answer. Next lines: 2 to 5 clear detail/step points.`,
           };
-          if (modelName === 'gemini-4-hydrogen') {
+          if (modelName === 'gemini-helium') {
+            plainVisionConfig.thinkingConfig = {
+              thinkingLevel: ThinkingLevel.MINIMAL,
+            };
+          } else if (modelName === 'gemini-4-hydrogen') {
             plainVisionConfig.thinkingConfig = {
               thinkingLevel: mode === 'math' ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
             };

@@ -519,7 +519,7 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
           if (mySeq !== analysisSeqRef.current) return;
           const controller = new AbortController();
           activeAbortRef.current = controller;
-          const tid = window.setTimeout(() => controller.abort(), 15000);
+          const tid = window.setTimeout(() => controller.abort(), 20000);
           try {
             const res = await fetch(`${apiBase}/api/jarvis/vision`, {
               method: 'POST',
@@ -626,9 +626,27 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
         }
         jarvisAudio.playTaskSuccess();
       } else {
+        if (activePrompt) {
+          try {
+            const { resolveLiveKnowledgeAnswer } = await import('../utils/knowledgeEngine');
+            const kb = await resolveLiveKnowledgeAnswer(activePrompt, activeLanguageCode || 'en-IN');
+            if (kb?.answer) {
+              setResult({
+                extractedText: '',
+                finalAnswer: kb.answer,
+                steps: [],
+                englishSummary: kb.answer,
+                spokenReply: kb.answer,
+                detectedLangCode: activeLanguageCode || 'en-IN',
+              });
+              onSpeakReply(kb.answer, activeLanguageCode || 'en-IN');
+              return;
+            }
+          } catch {}
+        }
         const errReply =
           serverBusyMsg ||
-          'Visual server could not respond right now. Please check your internet and tap Re-scan.';
+          'Bhai, visual server abhi busy hai ya network slow hai. Ek second baad dubara Re-scan tap karo.';
         setResult({
           extractedText: '',
           finalAnswer: errReply,
@@ -647,7 +665,7 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
   };
 
   const compressBitmapToJpeg = async (source: HTMLImageElement | HTMLVideoElement | ImageBitmap, srcWidth: number, srcHeight: number): Promise<string> => {
-    const maxDim = 1600;
+    const maxDim = 1280;
     const scale = Math.min(1, maxDim / Math.max(1, srcWidth, srcHeight));
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(srcWidth * scale));
@@ -657,7 +675,7 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/jpeg', 0.9);
+    return canvas.toDataURL('image/jpeg', 0.86);
   };
 
   const captureFromVideo = async () => {
