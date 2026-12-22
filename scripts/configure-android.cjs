@@ -49,10 +49,10 @@ manifest = manifest.replace(
       additions += '\n            android:launchMode="singleTask"';
     }
     if (!/android:showWhenLocked=/.test(openTag)) {
-      additions += '\n            android:showWhenLocked="true"';
+      additions += '\n            android:showWhenLocked="false"';
     }
     if (!/android:turnScreenOn=/.test(openTag)) {
-      additions += '\n            android:turnScreenOn="true"';
+      additions += '\n            android:turnScreenOn="false"';
     }
     if (!/android:screenOrientation=/.test(openTag)) {
       additions += '\n            android:screenOrientation="portrait"';
@@ -4456,6 +4456,30 @@ public class JarvisCommandHelper {
         }
     }
 
+    public static boolean pauseActiveMediaSessions(Context ctx) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return false;
+        boolean pausedAny = false;
+        try {
+            if (!JarvisNotificationListenerService.isPermissionGranted(ctx)) return false;
+            MediaSessionManager msm = (MediaSessionManager) ctx.getSystemService(Context.MEDIA_SESSION_SERVICE);
+            if (msm == null) return false;
+            ComponentName nlComp = new ComponentName(ctx, JarvisNotificationListenerService.class);
+            List<MediaController> sessions = msm.getActiveSessions(nlComp);
+            if (sessions != null) {
+                for (MediaController mc : sessions) {
+                    if (mc == null) continue;
+                    if (isControllerPlaying(mc)) {
+                        try {
+                            mc.getTransportControls().pause();
+                            pausedAny = true;
+                        } catch (Throwable ignored) {}
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return pausedAny;
+    }
+
     private static boolean isExternalMusicPlaybackActive(Context ctx) {
         if (JarvisBackgroundService.isTtsSpeaking || (System.currentTimeMillis() - JarvisBackgroundService.lastTtsEndMs < 950L)) {
             return false;
@@ -5546,6 +5570,29 @@ public class JarvisBackgroundService extends Service {
         }
     }
 
+    private PowerManager.WakeLock standbyWakeLock;
+
+    private void syncContinuousStandbyWakeLock() {
+        try {
+            boolean wantHold = isServiceRunning && alwaysOnWakeWord && listeningDesired && hasMicPermission();
+            if (wantHold) {
+                if (standbyWakeLock == null) {
+                    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+                    if (pm != null) {
+                        standbyWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Jarvis::AlwaysOnStandbyCPU");
+                        standbyWakeLock.setReferenceCounted(false);
+                    }
+                }
+                if (standbyWakeLock != null && !standbyWakeLock.isHeld()) {
+                    // Renew in 10-min safe leases so Android/Samsung CPU never kills standby mid-sleep
+                    standbyWakeLock.acquire(10L * 60L * 1000L);
+                }
+            } else if (standbyWakeLock != null && standbyWakeLock.isHeld()) {
+                standbyWakeLock.release();
+            }
+        } catch (Throwable ignored) {}
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
@@ -5559,8 +5606,11 @@ public class JarvisBackgroundService extends Service {
         if (pm != null) {
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Jarvis::CoolStandbyLock");
             wakeLock.setReferenceCounted(false);
+            standbyWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Jarvis::AlwaysOnStandbyCPU");
+            standbyWakeLock.setReferenceCounted(false);
         }
         loadPrefs();
+        syncContinuousStandbyWakeLock();
         registerAudioPlaybackMonitor();
         registerScreenStateReceiver();
         registerPhoneStateReceiver();
@@ -5661,6 +5711,7 @@ public class JarvisBackgroundService extends Service {
                                     pauseRecognizerForMedia();
                                 }
                             } else {
+                                syncContinuousStandbyWakeLock();
                                 syncListeningPipeline();
                             }
                             promoteForegroundNotification();
@@ -7462,6 +7513,7 @@ public class JarvisBackgroundService extends Service {
                 checkProactiveScreenCoach();
                 checkDueScheduledReminders();
 
+                syncContinuousStandbyWakeLock();
                 syncListeningPipeline();
                 if (shouldListenNow() && !isActivityVisible && !isTtsSpeaking && !hasExternalMediaPlaybackActive((AudioManager) getSystemService(AUDIO_SERVICE))) {
                     if (bgCommandWindowUntil > now) {
@@ -7483,7 +7535,7 @@ public class JarvisBackgroundService extends Service {
                 }
                 PowerManager pmWatch = (PowerManager) getSystemService(POWER_SERVICE);
                 boolean screenInteractive = pmWatch != null && pmWatch.isInteractive();
-                long nextTickMs = (bgCommandWindowUntil > now) ? 750L : (isActivityVisible ? 2500L : (screenInteractive ? 5000L : 12000L));
+                long nextTickMs = (bgCommandWindowUntil > now) ? 750L : (isActivityVisible ? 2500L : (screenInteractive ? 4500L : 8000L));
                 mainHandler.postDelayed(this, nextTickMs);
             }
         }
@@ -7750,8 +7802,12 @@ public class JarvisBackgroundService extends Service {
             if (!musicPlaying) return;
             long now = System.currentTimeMillis();
             if (!pausedExternalMediaForCommand || (now - pausedExternalMediaAtMs) > 4000L) {
-                am.dispatchMediaKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_MEDIA_PAUSE));
-                am.dispatchMediaKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_MEDIA_PAUSE));
+                // Direct MediaSession pause first (pauses YouTube / Reels / Spotify reliably!) + media key fallback
+                boolean pausedViaSession = JarvisCommandHelper.pauseActiveMediaSessions(this);
+                if (!pausedViaSession) {
+                    am.dispatchMediaKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_MEDIA_PAUSE));
+                    am.dispatchMediaKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_MEDIA_PAUSE));
+                }
                 pausedExternalMediaForCommand = true;
                 pausedExternalMediaAtMs = now;
                 shouldResumeExternalMediaAfterReply = true;
@@ -8510,11 +8566,13 @@ public class JarvisBackgroundService extends Service {
             boolean ownerShieldActive = false;
             boolean ownerVerified = true;
 
-            JarvisCommandHelper.wakeScreenBriefly(this, 6000L);
-            if (!JarvisFloatingOrb.canAttachOverlay(this)) {
-                wakeMainActivityFromBackground("");
-            } else {
+            android.app.KeyguardManager kmWake = (android.app.KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+            boolean phoneLockedWake = (kmWake != null && kmWake.isKeyguardLocked());
+            JarvisCommandHelper.wakeScreenBriefly(this, 8000L);
+            if (JarvisFloatingOrb.canAttachOverlay(this)) {
                 showOrbIfChanged(ownerVerified ? promptText : "Confirming Owner Voice...", true);
+            } else if (!phoneLockedWake) {
+                wakeMainActivityFromBackground("");
             }
             if (!isFinal) {
                 if (ownerShieldActive && !ownerVerified) {
@@ -8529,11 +8587,11 @@ public class JarvisBackgroundService extends Service {
                             lastPartialTranscript = "";
                             bgCommandWindowUntil = t + 14000L;
                             acquireTempWakeLock(8000L);
-                            JarvisCommandHelper.wakeScreenBriefly(this, 6000L);
-                            if (!JarvisFloatingOrb.canAttachOverlay(this)) {
-                                wakeMainActivityFromBackground("");
-                            } else {
+                            JarvisCommandHelper.wakeScreenBriefly(this, 8000L);
+                            if (JarvisFloatingOrb.canAttachOverlay(this)) {
                                 showOrbIfChanged(promptText, true);
+                            } else if (!phoneLockedWake) {
+                                wakeMainActivityFromBackground("");
                             }
                             speakInBackground(promptText, promptRate, true);
                         }
@@ -8576,11 +8634,11 @@ public class JarvisBackgroundService extends Service {
                 lastPartialTranscript = "";
                 bgCommandWindowUntil = now + 14000L;
                 acquireTempWakeLock(8000L);
-                JarvisCommandHelper.wakeScreenBriefly(this, 6000L);
-                if (!JarvisFloatingOrb.canAttachOverlay(this)) {
-                    wakeMainActivityFromBackground("");
-                } else {
+                JarvisCommandHelper.wakeScreenBriefly(this, 8000L);
+                if (JarvisFloatingOrb.canAttachOverlay(this)) {
                     showOrbIfChanged(promptText, true);
+                } else if (!phoneLockedWake) {
+                    wakeMainActivityFromBackground("");
                 }
                 speakInBackground(promptText, promptRate, true);
             }
@@ -9187,15 +9245,20 @@ public class JarvisBackgroundService extends Service {
             && (lower.contains("play") || lower.contains("connect") || lower.contains("song") || lower.contains("music") || lower.contains("gaana") || lower.contains("chalao") || lower.contains("bajao"))
             && !lower.contains("search") && !lower.contains("find");
         boolean isNonMusicPlay = lower.matches(".*\\\\b(play\\\\s*store|playstore|game|games|video|youtube|yt|instagram|whatsapp|pubg|bgmi|free\\\\s*fire)\\\\b.*");
+        boolean isBareMediaControl = lower.matches("^(?:stop|pause|resume|next|skip|previous|prev|ruko|band\\\\s*karo|chup|silence|stop\\\\s+(?:song|music|video|it|playing|playback)|pause\\\\s+(?:song|music|video|it))$")
+            || cmd.matches("^(?:रुको|स्टॉप|पॉज़|गाना\\\\s*रोको|गाना\\\\s*बंद\\\\s*करो|बंद\\\\s*करो)$");
         if (explicitSpotifyPlay
-            || (!isNonMusicPlay && lower.matches(".*\\\\b(?:play|resume|pause|stop|next|skip|previous|bajao|chalao)\\\\s+.*"))
+            || isBareMediaControl
+            || (!isNonMusicPlay && lower.matches(".*\\\\b(?:play|resume|pause|stop|next|skip|previous|bajao|chalao)(?:\\\\s+.*|$)"))
             || lower.matches(".*\\\\b(?:song|music|gaana)\\\\s+(?:play|chalao|bajao)\\\\b.*")
-            || cmd.matches(".*(?:प्ले\\\\s*सॉन्ग|गाना\\\\s*चलाओ|गाना\\\\s*बजाओ|बजाओ).*")) {
-            final String action = lower.contains("stop") ? "stop"
-                : lower.contains("pause") ? "pause"
+            || cmd.matches(".*(?:प्ले\\\\s*सॉन्ग|गाना\\\\s*चलाओ|गाना\\\\s*बजाओ|बजाओ|रोको).*")) {
+            final String action = (lower.contains("stop") || lower.contains("band") || cmd.contains("बंद") || cmd.contains("स्टॉप") || cmd.contains("रोको") || cmd.contains("रुको")) ? "stop"
+                : (lower.contains("pause") || cmd.contains("पॉज़")) ? "pause"
                 : (lower.contains("next") || lower.contains("skip")) ? "next"
-                : lower.contains("previous") ? "previous" : "play";
-            final String songQuery = JarvisCommandHelper.extractSongQuery(cmd);
+                : (lower.contains("previous") || lower.contains("prev")) ? "previous" : "play";
+            final String songQuery = ("stop".equals(action) || "pause".equals(action) || "next".equals(action) || "previous".equals(action))
+                ? ""
+                : JarvisCommandHelper.extractSongQuery(cmd);
             runLockedActionWithVoiceCheck(isHindi, () -> {
                 bgCommandWindowUntil = 0L;
                 activeSpeechWindowUntilMs = 0L;
@@ -9207,6 +9270,8 @@ public class JarvisBackgroundService extends Service {
                 suppressBargeInForMediaLaunch = true;
                 if (!"pause".equals(action) && !"stop".equals(action)) {
                     postFalseMediaCooldownUntilMs = System.currentTimeMillis() + 5000L;
+                } else {
+                    JarvisCommandHelper.pauseActiveMediaSessions(this);
                 }
                 String songReply;
                 if ("play".equals(action)) {
@@ -9215,8 +9280,10 @@ public class JarvisBackgroundService extends Service {
                     } else {
                         songReply = isHindi ? ("जी सर, " + songQuery + " चला रहा हूँ।") : ("Right away, Sir. Playing " + songQuery + ".");
                     }
-                } else {
+                } else if ("next".equals(action) || "previous".equals(action)) {
                     songReply = isHindi ? "हो गया सर।" : "Done, Sir.";
+                } else {
+                    songReply = isHindi ? "जी सर, रोक दिया।" : "Stopped, Sir.";
                 }
                 speakInBackground(songReply, 1.12f);
                 JarvisCommandHelper.playMusicOrMedia(this, action, songQuery);
@@ -9969,6 +10036,12 @@ public class JarvisBackgroundService extends Service {
         if (wakeLock != null && wakeLock.isHeld()) {
             try {
                 wakeLock.release();
+            } catch (Exception ignored) {
+            }
+        }
+        if (standbyWakeLock != null && standbyWakeLock.isHeld()) {
+            try {
+                standbyWakeLock.release();
             } catch (Exception ignored) {
             }
         }
@@ -13507,11 +13580,13 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void enableLockScreenWakeFlags() {
+        // Keep the real Android Lock Screen visible when pressing the Power button!
+        // Only the floating Blue Globe overlay appears over the lock screen when "Hey Jarvis" is spoken.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            setShowWhenLocked(true);
-            setTurnScreenOn(true);
+            setShowWhenLocked(false);
+            setTurnScreenOn(false);
         } else {
-            getWindow().addFlags(
+            getWindow().clearFlags(
                 WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED |
                 WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
             );

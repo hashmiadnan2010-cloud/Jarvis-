@@ -91,7 +91,7 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
   const [musicReadyStatus, setMusicReadyStatus] = useState<MusicAppReadyStatus>(() =>
     checkMusicAppReady(getPreferredMusicApp())
   );
-  const [testSongInput, setTestSongInput] = useState<string>('Tu Hai Kahan');
+  const [testSongInput, setTestSongInput] = useState<string>('');
 
   // Guided 3-step Owner Voice Vault state + live audio level
   const [wizardStep, setWizardStep] = useState<number>(() => {
@@ -655,19 +655,25 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
           </div>
 
           <div className="pt-3 border-t border-white/10 space-y-2">
-            <div className="text-xs font-semibold text-slate-200">Test Direct Song Playback</div>
+            <div className="text-xs font-semibold text-slate-200">
+              Optional Playback Test (Works for ANY Song You Speak)
+            </div>
             <div className="flex gap-2">
               <input
                 type="text"
                 value={testSongInput}
                 onChange={(e) => setTestSongInput(e.target.value)}
-                placeholder="Song name (e.g. Tu Hai Kahan)"
+                placeholder="Type any song name (e.g. Jugni 2.0, Kesariya, any mood song)..."
                 className="flex-1 min-h-[44px] bg-black/55 border border-white/15 text-xs text-white px-3 rounded-xl focus:outline-none focus:border-emerald-400/60"
               />
               <button
                 type="button"
                 onClick={() => {
-                  const song = testSongInput.trim() || 'Tu Hai Kahan';
+                  const song = testSongInput.trim();
+                  if (!song) {
+                    setMusicConnectMsg('Please type any song name to test, or just speak it with "Hey Jarvis".');
+                    return;
+                  }
                   controlNativeMusicPlayback('play', song);
                   setMusicConnectMsg(`Sent direct play command for "${song}", Sir.`);
                   jarvisAudio.playTaskSuccess();
@@ -678,7 +684,7 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
               </button>
             </div>
             <p className="text-[11px] text-slate-400 leading-relaxed">
-              Tip: Sign in once inside Spotify or YouTube Music and enable Media Session Access above. On lock screen, Jarvis plays directly via background media control without unlocking the phone or opening Spotify search UI.
+              No song is locked or saved here—this box is only for testing. Just connect Spotify or YouTube Music once and enable Media Session Access above, then say any song or mood on the lock screen (e.g. &ldquo;Hey Jarvis, play Jugni 2.0&rdquo; or &ldquo;Jarvis, stop&rdquo;).
             </p>
           </div>
 
