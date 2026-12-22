@@ -4595,51 +4595,22 @@ public class JarvisCommandHelper {
                         // Verify actual player PlaybackState (never fooled by Jarvis TTS!)
                         mainH.postDelayed(() -> {
                             if (finished[0]) return;
-                            if (isControllerPlaying(controller)) {
+                            if (isControllerPlaying(controller) || isExternalMusicPlaybackActive(ctx)) {
                                 finishSuccess.run();
                                 return;
                             }
-                            if (!q.isEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                                try {
-                                    mb.search(q, null, new MediaBrowser.SearchCallback() {
-                                        @Override
-                                        public void onSearchResult(String query, Bundle sExtras, List<MediaBrowser.MediaItem> items) {
-                                            if (finished[0]) return;
-                                            if (items != null) {
-                                                for (MediaBrowser.MediaItem item : items) {
-                                                    if (item != null && item.isPlayable() && item.getMediaId() != null) {
-                                                        try {
-                                                            controller.getTransportControls().playFromMediaId(item.getMediaId(), extras);
-                                                            mainH.postDelayed(() -> {
-                                                                if (finished[0]) return;
-                                                                if (isControllerPlaying(controller) || isExternalMusicPlaybackActive(ctx)) {
-                                                                    finishSuccess.run();
-                                                                } else {
-                                                                    triggerFallback.run();
-                                                                }
-                                                            }, 1150L);
-                                                            return;
-                                                        } catch (Throwable ignored) {}
-                                                    }
-                                                }
-                                            }
-                                            triggerFallback.run();
-                                        }
-
-                                        @Override
-                                        public void onError(String query, Bundle sExtras) {
-                                            triggerFallback.run();
-                                        }
-                                    });
-                                    return;
-                                } catch (Throwable ignored) {}
-                            }
-                            if (isExternalMusicPlaybackActive(ctx)) {
-                                finishSuccess.run();
-                            } else {
-                                triggerFallback.run();
-                            }
-                        }, 1100L);
+                            try {
+                                controller.getTransportControls().play();
+                            } catch (Throwable ignored) {}
+                            mainH.postDelayed(() -> {
+                                if (finished[0]) return;
+                                if (isControllerPlaying(controller) || isExternalMusicPlaybackActive(ctx)) {
+                                    finishSuccess.run();
+                                } else {
+                                    triggerFallback.run();
+                                }
+                            }, 1150L);
+                        }, 1200L);
                     } catch (Throwable ignored) {
                         triggerFallback.run();
                     }
