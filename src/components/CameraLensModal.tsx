@@ -134,6 +134,10 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
   const [cameraActive, setCameraActive] = useState<boolean>(false);
   const [cameraError, setCameraError] = useState<string>('');
   const [torchOn, setTorchOn] = useState<boolean>(false);
+  const [zoomLevel, setZoomLevel] = useState<number>(1);
+  const [maxZoom, setMaxZoom] = useState<number>(4);
+  const [hwZoomSupported, setHwZoomSupported] = useState<boolean>(false);
+  const [hdEnhance, setHdEnhance] = useState<boolean>(true);
   const [focusPulse, setFocusPulse] = useState<{ x: number; y: number } | null>(null);
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
@@ -180,6 +184,8 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
     }
     setCameraActive(false);
     setTorchOn(false);
+    setZoomLevel(1);
+    setHwZoomSupported(false);
   }, []);
 
   const startCameraStream = useCallback(
@@ -233,6 +239,13 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
             if (caps?.whiteBalanceMode?.includes?.('continuous')) {
               adv.whiteBalanceMode = 'continuous';
             }
+            if (caps?.zoom && typeof caps.zoom.max === 'number' && caps.zoom.max > 1) {
+              setHwZoomSupported(true);
+              setMaxZoom(Math.min(8, Math.max(2, Math.floor(caps.zoom.max))));
+            } else {
+              setHwZoomSupported(false);
+              setMaxZoom(4);
+            }
             if (Object.keys(adv).length > 0) {
               await track.applyConstraints({ advanced: [adv as any] });
             }
@@ -270,6 +283,17 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
         await track.applyConstraints({ advanced: [{ focusMode: 'continuous' } as any] });
       }
     } catch {}
+  };
+
+  const applyLensZoom = async (target: number) => {
+    const clamped = Math.max(1, Math.min(maxZoom, target));
+    setZoomLevel(clamped);
+    const track = streamRef.current?.getVideoTracks()?.[0];
+    if (track && hwZoomSupported && typeof track.applyConstraints === 'function') {
+      try {
+        await track.applyConstraints({ advanced: [{ zoom: clamped } as any] });
+      } catch {}
+    }
   };
 
   const onStopSpeakingRef = useRef(onStopSpeaking);
@@ -464,10 +488,11 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
     jarvisAudio.playTerminalTick();
 
     try {
-      const effectiveDataUrl =
+      const croppedOrFull =
         useCropBox && cropDirty
           ? await cropDataUrlToSelection(dataUrl, cropBox)
           : dataUrl;
+      const effectiveDataUrl = await downscaleDataUrlIfNeeded(croppedOrFull, 1600, 0.90);
 
       if (mySeq !== analysisSeqRef.current) return;
 
@@ -664,8 +689,13 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
     }
   };
 
-  const compressBitmapToJpeg = async (source: HTMLImageElement | HTMLVideoElement | ImageBitmap, srcWidth: number, srcHeight: number): Promise<string> => {
-    const maxDim = 1280;
+  const compressBitmapToJpeg = async (
+    source: HTMLImageElement | HTMLVideoElement | ImageBitmap,
+    srcWidth: number,
+    srcHeight: number,
+    maxDim: number = 2048,
+    quality: number = 0.94
+  ): Promise<string> => {
     const scale = Math.min(1, maxDim / Math.max(1, srcWidth, srcHeight));
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(srcWidth * scale));
@@ -675,7 +705,34 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/jpeg', 0.86);
+    return canvas.toDataURL('image/jpeg', quality);
+  };
+
+  const downscaleDataUrlIfNeeded = async (
+    dataUrl: string,
+    maxDim: number = 1600,
+    quality: number = 0.90
+  ): Promise<string> => {
+    if (!dataUrl || !dataUrl.startsWith('data:image/')) return dataUrl;
+    return new Promise((resolve) => {
+      const img = new window.Image();
+      img.onload = async () => {
+        const w = img.naturalWidth || img.width;
+        const h = img.naturalHeight || img.height;
+        if (Math.max(w, h) <= maxDim && dataUrl.length < 1_400_000) {
+          resolve(dataUrl);
+          return;
+        }
+        try {
+          const out = await compressBitmapToJpeg(img, w, h, maxDim, quality);
+          resolve(out || dataUrl);
+        } catch {
+          resolve(dataUrl);
+        }
+      };
+      img.onerror = () => resolve(dataUrl);
+      img.src = dataUrl;
+    });
   };
 
   const captureFromVideo = async () => {
@@ -687,7 +744,20 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
       const ImageCaptureCtor = (window as any).ImageCapture;
       if (track && typeof ImageCaptureCtor === 'function') {
         const cap = new ImageCaptureCtor(track);
-        const photoBlob: Blob = await cap.takePhoto();
+        let photoBlob: Blob | null = null;
+        try {
+          if (typeof cap.getPhotoCapabilities === 'function') {
+            const pc = await cap.getPhotoCapabilities();
+            const photoSettings: Record<string, any> = {};
+            if (pc?.imageWidth?.max) photoSettings.imageWidth = Math.min(4096, pc.imageWidth.max);
+            if (pc?.imageHeight?.max) photoSettings.imageHeight = Math.min(4096, pc.imageHeight.max);
+            photoBlob = await cap.takePhoto(Object.keys(photoSettings).length > 0 ? photoSettings : undefined);
+          } else {
+            photoBlob = await cap.takePhoto();
+          }
+        } catch {
+          photoBlob = await cap.takePhoto();
+        }
         if (photoBlob && photoBlob.size > 0) {
           const objUrl = URL.createObjectURL(photoBlob);
           try {
@@ -697,7 +767,7 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
               img.onerror = () => reject(new Error('Image load failed'));
               img.src = objUrl;
             });
-            dataUrl = await compressBitmapToJpeg(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
+            dataUrl = await compressBitmapToJpeg(img, img.naturalWidth || img.width, img.naturalHeight || img.height, 2048, 0.94);
           } finally {
             URL.revokeObjectURL(objUrl);
           }
@@ -705,7 +775,30 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
       }
     } catch {}
     if (!dataUrl) {
-      dataUrl = await compressBitmapToJpeg(video, video.videoWidth, video.videoHeight);
+      if (!hwZoomSupported && zoomLevel > 1) {
+        const vw = video.videoWidth;
+        const vh = video.videoHeight;
+        const cropW = vw / zoomLevel;
+        const cropH = vh / zoomLevel;
+        const sx = (vw - cropW) / 2;
+        const sy = (vh - cropH) / 2;
+        const zCanvas = document.createElement('canvas');
+        const maxD = 2048;
+        const sc = Math.min(1, maxD / Math.max(1, cropW, cropH));
+        zCanvas.width = Math.max(1, Math.round(cropW * sc));
+        zCanvas.height = Math.max(1, Math.round(cropH * sc));
+        const zCtx = zCanvas.getContext('2d');
+        if (zCtx) {
+          zCtx.imageSmoothingEnabled = true;
+          zCtx.imageSmoothingQuality = 'high';
+          if (hdEnhance) zCtx.filter = 'contrast(1.06) saturate(1.06)';
+          zCtx.drawImage(video, sx, sy, cropW, cropH, 0, 0, zCanvas.width, zCanvas.height);
+          dataUrl = zCanvas.toDataURL('image/jpeg', 0.95);
+        }
+      }
+      if (!dataUrl) {
+        dataUrl = await compressBitmapToJpeg(video, video.videoWidth, video.videoHeight, 2048, 0.95);
+      }
     }
     if (!dataUrl) return;
     stopCameraStream();
@@ -960,13 +1053,47 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
               playsInline
               muted
               onClick={handleTapToFocus}
-              className="w-full h-full object-cover cursor-crosshair"
+              style={{
+                transform: !hwZoomSupported && zoomLevel > 1 ? `scale(${zoomLevel})` : undefined,
+                filter: hdEnhance ? 'contrast(1.06) saturate(1.06) brightness(1.02)' : undefined,
+              }}
+              className="w-full h-full object-cover cursor-crosshair transition-transform duration-150"
             />
             {focusPulse && (
               <div
                 style={{ left: `${focusPulse.x}%`, top: `${focusPulse.y}%` }}
                 className="absolute -translate-x-1/2 -translate-y-1/2 w-14 h-14 rounded-full border-2 border-cyan-300 pointer-events-none animate-ping"
               />
+            )}
+            {cameraActive && !result && (
+              <div className="absolute bottom-14 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/55 backdrop-blur-md border border-white/15 z-10">
+                {[1, 2, 3, 4].filter((z) => z <= maxZoom).map((z) => (
+                  <button
+                    key={z}
+                    type="button"
+                    onClick={() => applyLensZoom(z)}
+                    className={`min-w-[34px] h-7 rounded-full text-[11px] font-semibold transition-colors cursor-pointer ${
+                      Math.round(zoomLevel) === z
+                        ? 'bg-cyan-400 text-black'
+                        : 'text-white/85 hover:bg-white/15'
+                    }`}
+                  >
+                    {z}x
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setHdEnhance((v) => !v)}
+                  className={`ml-1 px-2 h-7 rounded-full text-[10px] font-bold border transition-colors cursor-pointer ${
+                    hdEnhance
+                      ? 'border-cyan-300/70 bg-cyan-500/25 text-cyan-200'
+                      : 'border-white/20 text-white/65 hover:text-white'
+                  }`}
+                  title="Toggle HD Clarity Boost"
+                >
+                  HDR+
+                </button>
+              </div>
             )}
             {cameraError && (
               <div className="absolute inset-0 flex items-center justify-center p-6 bg-black/80 text-center">

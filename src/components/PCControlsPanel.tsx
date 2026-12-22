@@ -42,6 +42,7 @@ interface PCControlsPanelProps {
     action: 'on' | 'off' | 'toggle' | 'open',
     label?: string
   ) => void;
+  onRunQuickProtocol?: (kind: 'briefing' | 'scan' | 'stealth') => void;
 }
 
 export const PCControlsPanel: React.FC<PCControlsPanelProps> = ({
@@ -57,6 +58,7 @@ export const PCControlsPanel: React.FC<PCControlsPanelProps> = ({
   onTogglePowerSaving,
   onSetRingerMode,
   onControlDeviceSetting,
+  onRunQuickProtocol,
 }) => {
   const [appSearch, setAppSearch] = useState<string>('');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
@@ -176,6 +178,88 @@ export const PCControlsPanel: React.FC<PCControlsPanelProps> = ({
               </div>
               <span className="text-[10px] text-slate-400 mt-1 block">{systemState.networkPing} ms</span>
             </div>
+          </div>
+
+          {/* Iron Man 2 Phone Core Diagnostics & Quick Protocols */}
+          <div className="glass-silver-card p-4 rounded-2xl space-y-3 border border-cyan-500/20">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-bold uppercase tracking-wider text-cyan-300">
+                Phone Core Diagnostics
+              </div>
+              <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono text-slate-300">
+                <span>
+                  Temp:{' '}
+                  <strong className={
+                    typeof systemState.batteryTempC === 'number' && systemState.batteryTempC >= 40
+                      ? 'text-red-300'
+                      : 'text-white'
+                  }>
+                    {typeof systemState.batteryTempC === 'number'
+                      ? `${systemState.batteryTempC}°C`
+                      : 'Normal'}
+                  </strong>
+                </span>
+                <span>
+                  Health:{' '}
+                  <strong className="text-emerald-300">
+                    {systemState.batteryHealth || 'Good'}
+                  </strong>
+                </span>
+                {typeof systemState.availableMemoryGb === 'number' && (
+                  <span>
+                    RAM Free:{' '}
+                    <strong className="text-sky-300">
+                      {systemState.availableMemoryGb} GB
+                    </strong>
+                  </span>
+                )}
+                {typeof systemState.freeStorageGb === 'number' && (
+                  <span>
+                    Storage Free:{' '}
+                    <strong className={
+                      systemState.freeStorageGb < 3 ? 'text-amber-300' : 'text-white'
+                    }>
+                      {systemState.freeStorageGb} GB
+                    </strong>
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {onRunQuickProtocol && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    jarvisAudio.playHardwareTick();
+                    onRunQuickProtocol('briefing');
+                  }}
+                  className="min-h-[42px] px-3 rounded-xl border border-cyan-400/35 bg-cyan-950/35 hover:bg-cyan-900/45 text-cyan-100 text-xs font-semibold cursor-pointer transition-colors"
+                >
+                  Start Work Briefing
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    jarvisAudio.playHardwareTick();
+                    onRunQuickProtocol('scan');
+                  }}
+                  className="min-h-[42px] px-3 rounded-xl border border-sky-400/30 bg-sky-950/30 hover:bg-sky-900/40 text-sky-100 text-xs font-semibold cursor-pointer transition-colors"
+                >
+                  Run Core Health Scan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    jarvisAudio.playHardwareTick();
+                    onRunQuickProtocol('stealth');
+                  }}
+                  className="min-h-[42px] px-3 rounded-xl border border-amber-400/30 bg-amber-950/30 hover:bg-amber-900/40 text-amber-100 text-xs font-semibold cursor-pointer transition-colors"
+                >
+                  Stealth Silence Mode
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Volume & Display Brightness */}

@@ -1587,6 +1587,12 @@ export interface LiveDeviceContext {
   hasDndAccess?: boolean;
   canWriteSettings?: boolean;
   userName?: string;
+  batteryTempC?: number;
+  batteryHealth?: string;
+  freeStorageGb?: number;
+  totalStorageGb?: number;
+  availableMemoryGb?: number;
+  totalMemoryGb?: number;
 }
 
 let cachedWebBattery: { level: number; charging: boolean } | null = null;
@@ -1714,6 +1720,12 @@ export function getLiveDeviceContext(): LiveDeviceContext {
       if (typeof parsed.volumePercent === 'number') ctx.volumePercent = parsed.volumePercent;
       if (typeof parsed.hasDndAccess === 'boolean') ctx.hasDndAccess = parsed.hasDndAccess;
       if (typeof parsed.canWriteSettings === 'boolean') ctx.canWriteSettings = parsed.canWriteSettings;
+      if (typeof parsed.batteryTempC === 'number') ctx.batteryTempC = parsed.batteryTempC;
+      if (parsed.batteryHealth) ctx.batteryHealth = String(parsed.batteryHealth);
+      if (typeof parsed.freeStorageGb === 'number') ctx.freeStorageGb = parsed.freeStorageGb;
+      if (typeof parsed.totalStorageGb === 'number') ctx.totalStorageGb = parsed.totalStorageGb;
+      if (typeof parsed.availableMemoryGb === 'number') ctx.availableMemoryGb = parsed.availableMemoryGb;
+      if (typeof parsed.totalMemoryGb === 'number') ctx.totalMemoryGb = parsed.totalMemoryGb;
     } catch {}
   }
 

@@ -98,6 +98,12 @@ export interface SystemState {
   ringerMode?: 'normal' | 'vibrate' | 'silent';
   wifiEnabled?: boolean;
   networkType?: string;
+  batteryTempC?: number;
+  batteryHealth?: string;
+  freeStorageGb?: number;
+  totalStorageGb?: number;
+  availableMemoryGb?: number;
+  totalMemoryGb?: number;
 }
 
 export type PersonalityMode = 'balanced' | 'friend' | 'formal';

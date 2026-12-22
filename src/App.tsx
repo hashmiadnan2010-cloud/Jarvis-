@@ -684,6 +684,19 @@ export default function App() {
         networkType: telemetry.networkType || s.networkType,
         volume:
           typeof telemetry.volumePercent === 'number' ? telemetry.volumePercent : s.volume,
+        batteryTempC:
+          typeof telemetry.batteryTempC === 'number' ? telemetry.batteryTempC : s.batteryTempC,
+        batteryHealth: telemetry.batteryHealth || s.batteryHealth,
+        freeStorageGb:
+          typeof telemetry.freeStorageGb === 'number' ? telemetry.freeStorageGb : s.freeStorageGb,
+        totalStorageGb:
+          typeof telemetry.totalStorageGb === 'number' ? telemetry.totalStorageGb : s.totalStorageGb,
+        availableMemoryGb:
+          typeof telemetry.availableMemoryGb === 'number'
+            ? telemetry.availableMemoryGb
+            : s.availableMemoryGb,
+        totalMemoryGb:
+          typeof telemetry.totalMemoryGb === 'number' ? telemetry.totalMemoryGb : s.totalMemoryGb,
       }));
     };
 
@@ -2653,6 +2666,18 @@ export default function App() {
                   onControlDeviceSetting={(settingType, action, label) =>
                     handleControlDeviceSetting(settingType, action, label, true)
                   }
+                  onRunQuickProtocol={(kind) => {
+                    if (kind === 'briefing') {
+                      setActiveTab('hud');
+                      processJarvisCommand('Chalo Jarvis kaam shuru karte hain, full status briefing do', false);
+                    } else if (kind === 'scan') {
+                      setActiveTab('hud');
+                      processJarvisCommand('Phone scan aur health check report do', false);
+                    } else if (kind === 'stealth') {
+                      handleManualStopSpeaking();
+                      handleSetRingerMode('silent', true);
+                    }
+                  }}
                 />
               )}
 
