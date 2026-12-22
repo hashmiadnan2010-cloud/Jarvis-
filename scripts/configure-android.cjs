@@ -3025,6 +3025,7 @@ const commandHelperPath = path.join(javaDir, 'JarvisCommandHelper.java');
 const commandHelperCode = `package com.jarvis.assistant;
 
 import android.Manifest;
+import android.app.ActivityManager;
 import android.app.ActivityOptions;
 import android.app.AlarmManager;
 import android.app.KeyguardManager;
@@ -3066,10 +3067,13 @@ import android.telecom.TelecomManager;
 import android.telephony.TelephonyManager;
 import android.view.KeyEvent;
 import androidx.core.content.ContextCompat;
+import java.text.SimpleDateFormat;
+import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.json.JSONObject;
 
 public class JarvisCommandHelper {
     public static boolean isNetworkAvailable(Context ctx) {
