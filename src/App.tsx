@@ -116,6 +116,12 @@ import {
   updateOwnerProfileField,
 } from './utils/androidBridge';
 import { resolveInstantKnowledgeAnswer, resolveLiveKnowledgeAnswer } from './utils/knowledgeEngine';
+import {
+  BehaviorCategory,
+  formatBehaviorReport,
+  getBehaviorInsights,
+  recordBehaviorEvent,
+} from './utils/behaviorEngine';
 
 function evaluateMathExpression(expr: string): number {
   const sanitized = expr.replace(/\s+/g, '');
@@ -1206,8 +1212,25 @@ export default function App() {
               localCandidate.actionPayload?.appId === 'playstore')) ||
           localCandidate.intent === 'WEB_LINK_DOWNLOAD';
 
+        const isBehaviorReportAsk =
+          /\b(?:analyze\s+(?:my\s+)?habits?|behaviou?r\s+report|my\s+patterns?|what\s+do\s+i\s+usually\s+do|meri\s+aadat|mujh?e\s+analyze\s+karo|pattern\s+batao|mera\s+data)\b/i.test(
+            clean
+          ) || /(?:मेरी आदतें|मुझे एनालाइज करो|पैटर्न बताओ|मेरा डेटा)/.test(clean);
+        if (isBehaviorReportAsk) {
+          const isHindiAsk = /[\u0900-\u097F]/.test(clean) || activeLang === 'Hindi' || activeLangCode.startsWith('hi');
+          const report = formatBehaviorReport(isHindiAsk);
+          data = {
+            intent: 'GENERAL_CONVERSATION',
+            englishActionSummary: formatBehaviorReport(false),
+            hindiVoiceReply: report,
+            wakeWordDetected: wakeTriggered,
+            actionPayload: {},
+            quickFollowUps: ['Phone scan', 'Start work briefing'],
+          };
+        }
+
         const activeDraft = pendingWhatsAppDraftRef.current;
-        if (activeDraft && Date.now() < activeDraft.expiresAt && !/^(?:cancel|nahi|mat|chhod|never\s*mind|stop)\b/i.test(clean)) {
+        if (!data && activeDraft && Date.now() < activeDraft.expiresAt && !/^(?:cancel|nahi|mat|chhod|never\s*mind|stop)\b/i.test(clean)) {
           const isExplicitOtherAction =
             localCandidate.intent !== 'GENERAL_CONVERSATION' && localCandidate.intent !== 'WHATSAPP_SEND';
           if (!isExplicitOtherAction) {
@@ -1322,6 +1345,7 @@ export default function App() {
                     activeLanguage: activeLang,
                     activeLanguageCode: activeLangCode,
                     conversationHistory: recentHistory,
+                    behaviorSummary: getBehaviorInsights().summaryForAi,
                   }),
                 });
                 window.clearTimeout(timeoutId);
@@ -1397,6 +1421,31 @@ export default function App() {
             ? data.actionPayload
             : {};
         const quickFollowUps = Array.isArray(data?.quickFollowUps) ? data.quickFollowUps : [];
+
+        // Record real user behavior locally (zero fake data or emotions)
+        const behaviorCategoryMap: Partial<Record<IntentType, BehaviorCategory>> = {
+          PLAY_MUSIC: 'music',
+          CALL_CONTACT: 'call',
+          WHATSAPP_SEND: 'whatsapp',
+          LAUNCH_APP: 'app',
+          SYSTEM_DIAGNOSTIC: 'diagnostics',
+          PROACTIVE_BRIEFING: 'diagnostics',
+          SEARCH_WEB: 'search',
+          DEVICE_SETTING: 'device',
+          CREATE_REMINDER: 'reminder',
+          SET_ALARM_TIMER: 'reminder',
+          GENERAL_CONVERSATION: 'question',
+        };
+        const mappedCat = behaviorCategoryMap[intent];
+        if (mappedCat) {
+          const behaviorTarget =
+            mappedCat === 'app'
+              ? String(actionPayload.target || actionPayload.appId || '')
+              : mappedCat === 'call' || mappedCat === 'whatsapp'
+              ? String(actionPayload.target || actionPayload.recipient || '')
+              : '';
+          recordBehaviorEvent(mappedCat, behaviorTarget);
+        }
 
         let finalEnglishSummary =
           String(data?.englishActionSummary || '') || `Processed command: "${clean}"`;
@@ -2245,7 +2294,7 @@ export default function App() {
           speakCoachPrompt();
         }
       }
-    }, 15000);
+    }, 30000);
 
     return () => {
       window.clearInterval(intervalId);

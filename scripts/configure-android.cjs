@@ -2209,16 +2209,20 @@ public class JarvisKnowledgeEngine {
 
             String ddg = "";
             try {
-                ddg = ddgFuture.get(1950L, TimeUnit.MILLISECONDS);
+                ddg = ddgFuture.get(1550L, TimeUnit.MILLISECONDS);
             } catch (Exception ignored) {
             }
-            if (ddg != null && !ddg.isEmpty()) return ddg;
+            if (ddg != null && !ddg.isEmpty()) {
+                wikiFuture.cancel(true);
+                return ddg;
+            }
 
             String wiki = "";
             try {
-                wiki = wikiFuture.get(3200L, TimeUnit.MILLISECONDS);
+                wiki = wikiFuture.get(2100L, TimeUnit.MILLISECONDS);
             } catch (Exception ignored) {
             }
+            ddgFuture.cancel(true);
             if (wiki != null && !wiki.isEmpty()) return wiki;
         } catch (Exception ignored) {
         }
@@ -2368,6 +2372,12 @@ public class JarvisKnowledgeEngine {
                     }
                 }
                 payload.put("deviceContext", devCtx);
+                if (ctx != null) {
+                    String bSummary = JarvisCommandHelper.getBehaviorContextSummary(ctx);
+                    if (bSummary != null && !bSummary.isEmpty()) {
+                        payload.put("behaviorSummary", bSummary);
+                    }
+                }
 
                 byte[] outBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
                 try (OutputStream os = conn.getOutputStream()) {
@@ -2551,12 +2561,92 @@ public class JarvisKnowledgeEngine {
                 return isHindi ? "इसका उत्तर " + formatted + " है, सर।" : "The answer is " + formatted + ", sir.";
             }
 
-            // Square root: "sqrt 144" or "square root of 144"
+            // Square root & cube root
             Matcher sqrtMatch = Pattern.compile("(?:square\\\\s*root\\\\s*(?:of)?|sqrt)\\\\s+(\\\\d+(?:\\\\.\\\\d+)?)").matcher(lower);
             if (sqrtMatch.find()) {
                 double v = Math.sqrt(Double.parseDouble(sqrtMatch.group(1)));
                 String formatted = formatMathResult(v);
                 return isHindi ? "वर्गमूल " + formatted + " है, सर।" : "The square root is " + formatted + ", sir.";
+            }
+            Matcher cbrtMatch = Pattern.compile("(?:cube\\\\s*root\\\\s*(?:of)?|cbrt)\\\\s+(\\\\d+(?:\\\\.\\\\d+)?)").matcher(lower);
+            if (cbrtMatch.find()) {
+                double v = Math.cbrt(Double.parseDouble(cbrtMatch.group(1)));
+                String formatted = formatMathResult(v);
+                return isHindi ? "घनमूल " + formatted + " है, सर।" : "The cube root is " + formatted + ", sir.";
+            }
+            Matcher sqMatch = Pattern.compile("(?:square\\\\s+of)\\\\s+(\\\\d+(?:\\\\.\\\\d+)?)").matcher(lower);
+            if (sqMatch.find()) {
+                double num = Double.parseDouble(sqMatch.group(1));
+                String formatted = formatMathResult(num * num);
+                return isHindi ? "इसका वर्ग " + formatted + " है, सर।" : "The square is " + formatted + ", sir.";
+            }
+            Matcher cubeMatch = Pattern.compile("(?:cube\\\\s+of)\\\\s+(\\\\d+(?:\\\\.\\\\d+)?)").matcher(lower);
+            if (cubeMatch.find()) {
+                double num = Double.parseDouble(cubeMatch.group(1));
+                String formatted = formatMathResult(num * num * num);
+                return isHindi ? "इसका घन " + formatted + " है, सर।" : "The cube is " + formatted + ", sir.";
+            }
+
+            // Discount / GST markup: "1500 minus 15%" or "1500 plus 18%"
+            Matcher discMatch = Pattern.compile("^(\\\\d+(?:\\\\.\\\\d+)?)\\\\s*(?:minus|-|discount|off|less)\\\\s*(\\\\d+(?:\\\\.\\\\d+)?)\\\\s*(?:%|percent|प्रतिशत)\\\\s*(?:discount|off)?$").matcher(lower);
+            if (discMatch.find()) {
+                double base = Double.parseDouble(discMatch.group(1));
+                double pct = Double.parseDouble(discMatch.group(2));
+                String resStr = formatMathResult(base - (base * pct / 100.0));
+                String saveStr = formatMathResult(base * pct / 100.0);
+                return isHindi ? (pct + "% छूट के बाद " + resStr + " होगा (बचत " + saveStr + "), सर।") : ("After " + formatMathResult(pct) + "% off, that is " + resStr + " (saving " + saveStr + "), sir.");
+            }
+            Matcher addPctMatch = Pattern.compile("^(\\\\d+(?:\\\\.\\\\d+)?)\\\\s*(?:plus|\\\\+|add)\\\\s*(\\\\d+(?:\\\\.\\\\d+)?)\\\\s*(?:%|percent|प्रतिशत)(?:\\\\s*gst)?$").matcher(lower);
+            if (addPctMatch.find()) {
+                double base = Double.parseDouble(addPctMatch.group(1));
+                double pct = Double.parseDouble(addPctMatch.group(2));
+                String resStr = formatMathResult(base + (base * pct / 100.0));
+                return isHindi ? (pct + "% जोड़ने के बाद " + resStr + " होगा, सर।") : ("Adding " + formatMathResult(pct) + "% gives " + resStr + ", sir.");
+            }
+
+            // Ratio percentage: "450 out of 600 percent"
+            Matcher ratioPct = Pattern.compile("(\\\\d+(?:\\\\.\\\\d+)?)\\\\s+(?:out\\\\s+of|me\\\\s+se|में\\\\s+से)\\\\s+(\\\\d+(?:\\\\.\\\\d+)?)\\\\s*(?:%|percent|percentage|प्रतिशत)?").matcher(lower);
+            if (ratioPct.find() && (lower.contains("%") || lower.contains("percent") || lower.contains("प्रतिशत"))) {
+                double part = Double.parseDouble(ratioPct.group(1));
+                double whole = Double.parseDouble(ratioPct.group(2));
+                if (whole != 0) {
+                    String formatted = formatMathResult((part / whole) * 100.0);
+                    return isHindi ? ("यह " + formatted + " प्रतिशत है, सर।") : ("That is " + formatted + " percent, sir.");
+                }
+            }
+
+            // Fast zero-lag unit conversions (km/miles, kg/lbs, C/F, GB/MB, ft/m, inch/cm, USD/INR approx)
+            Matcher convMatch = Pattern.compile("(?:convert\\\\s+)?(-?\\\\d+(?:\\\\.\\\\d+)?)\\\\s*(km|kilometers?|किलोमीटर|miles?|माइल|kg|kilos?|kilograms?|किलो|lbs?|pounds?|°?c|celsius|°?f|fahrenheit|gb|mb|ft|feet|meters?|inch|inches|cm|minutes?|mins?|hours?|hrs?|usd|dollars?|inr|rupees?)\\\\s+(?:to|in|into|में)\\\\s*(km|kilometers?|किलोमीटर|miles?|माइल|kg|kilos?|kilograms?|किलो|lbs?|pounds?|°?c|celsius|°?f|fahrenheit|gb|mb|ft|feet|meters?|inch|inches|cm|minutes?|mins?|hours?|hrs?|usd|dollars?|inr|rupees?)").matcher(lower);
+            if (convMatch.find()) {
+                double val = Double.parseDouble(convMatch.group(1));
+                String u1 = convMatch.group(2);
+                String u2 = convMatch.group(3);
+                double converted = Double.NaN;
+                String outUnit = u2;
+                boolean isKm1 = u1.startsWith("km") || u1.startsWith("kilo") && u1.contains("meter") || u1.equals("किलोमीटर");
+                boolean isMi1 = u1.startsWith("mile") || u1.equals("माइल");
+                boolean isKm2 = u2.startsWith("km") || u2.startsWith("kilo") && u2.contains("meter") || u2.equals("किलोमीटर");
+                boolean isMi2 = u2.startsWith("mile") || u2.equals("माइल");
+                if (isKm1 && isMi2) { converted = val * 0.621371; outUnit = "miles"; }
+                else if (isMi1 && isKm2) { converted = val * 1.60934; outUnit = "km"; }
+                else if ((u1.startsWith("kg") || u1.equals("kilo") || u1.equals("kilos") || u1.equals("kilogram") || u1.equals("kilograms") || u1.equals("किलो")) && (u2.startsWith("lb") || u2.startsWith("pound"))) { converted = val * 2.20462; outUnit = "lbs"; }
+                else if ((u1.startsWith("lb") || u1.startsWith("pound")) && (u2.startsWith("kg") || u2.startsWith("kilo") || u2.equals("किलो"))) { converted = val / 2.20462; outUnit = "kg"; }
+                else if ((u1.equals("c") || u1.equals("°c") || u1.equals("celsius")) && (u2.equals("f") || u2.equals("°f") || u2.equals("fahrenheit"))) { converted = (val * 9.0 / 5.0) + 32.0; outUnit = "°F"; }
+                else if ((u1.equals("f") || u1.equals("°f") || u1.equals("fahrenheit")) && (u2.equals("c") || u2.equals("°c") || u2.equals("celsius"))) { converted = (val - 32.0) * 5.0 / 9.0; outUnit = "°C"; }
+                else if (u1.equals("gb") && u2.equals("mb")) { converted = val * 1024.0; outUnit = "MB"; }
+                else if (u1.equals("mb") && u2.equals("gb")) { converted = val / 1024.0; outUnit = "GB"; }
+                else if ((u1.equals("ft") || u1.equals("feet")) && u2.startsWith("meter")) { converted = val * 0.3048; outUnit = "meters"; }
+                else if (u1.startsWith("meter") && (u2.equals("ft") || u2.equals("feet"))) { converted = val / 0.3048; outUnit = "feet"; }
+                else if (u1.startsWith("inch") && u2.equals("cm")) { converted = val * 2.54; outUnit = "cm"; }
+                else if (u1.equals("cm") && u2.startsWith("inch")) { converted = val / 2.54; outUnit = "inches"; }
+                else if (u1.startsWith("min") && (u2.startsWith("hour") || u2.startsWith("hr"))) { converted = val / 60.0; outUnit = "hours"; }
+                else if ((u1.startsWith("hour") || u1.startsWith("hr")) && u2.startsWith("min")) { converted = val * 60.0; outUnit = "minutes"; }
+                else if ((u1.equals("usd") || u1.startsWith("dollar")) && (u2.equals("inr") || u2.startsWith("rupee"))) { converted = val * 84.0; outUnit = "INR (approx)"; }
+                else if ((u1.equals("inr") || u1.startsWith("rupee")) && (u2.equals("usd") || u2.startsWith("dollar"))) { converted = val / 84.0; outUnit = "USD (approx)"; }
+                if (!Double.isNaN(converted)) {
+                    String formatted = formatMathResult(converted);
+                    return isHindi ? (formatted + " " + outUnit + " होता है, सर।") : ("That equals " + formatted + " " + outUnit + ", sir.");
+                }
             }
 
             String expr = lower
@@ -3805,6 +3895,124 @@ public class JarvisCommandHelper {
             sb.append(isHindi ? "चेतावनी सर: बैटरी ओवरहीट हो रही है।" : "Warning Sir: battery is reporting overheat status.");
         }
         return sb.toString().trim();
+    }
+
+    // Real on-device adaptive behavior & pattern tracker (zero fake emotions, zero background threads)
+    private static String getBehaviorTimeSlot() {
+        int h = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
+        if (h >= 5 && h < 12) return "Morning";
+        if (h >= 12 && h < 17) return "Afternoon";
+        if (h >= 17 && h < 22) return "Evening";
+        return "Night";
+    }
+
+    private static String findTopJsonKey(JSONObject obj) {
+        String bestKey = "";
+        int bestVal = 0;
+        if (obj == null) return "";
+        java.util.Iterator<String> it = obj.keys();
+        while (it.hasNext()) {
+            String k = it.next();
+            int v = obj.optInt(k, 0);
+            if (v > bestVal) {
+                bestVal = v;
+                bestKey = k;
+            }
+        }
+        return bestKey;
+    }
+
+    public static synchronized void recordBehaviorEvent(Context ctx, String category, String target) {
+        if (ctx == null || category == null || category.trim().isEmpty()) return;
+        try {
+            SharedPreferences p = ctx.getSharedPreferences("jarvis_behavior", Context.MODE_PRIVATE);
+            int total = p.getInt("total_events", 0) + 1;
+            JSONObject cats = new JSONObject(p.getString("cats_json", "{}"));
+            JSONObject slots = new JSONObject(p.getString("slots_json", "{}"));
+            JSONObject apps = new JSONObject(p.getString("apps_json", "{}"));
+            JSONObject contacts = new JSONObject(p.getString("contacts_json", "{}"));
+
+            String catKey = category.trim().toLowerCase(Locale.ROOT);
+            cats.put(catKey, cats.optInt(catKey, 0) + 1);
+            String slot = getBehaviorTimeSlot();
+            slots.put(slot, slots.optInt(slot, 0) + 1);
+
+            String cleanTarget = target == null ? "" : target.trim().replaceAll("\\\\s+", " ");
+            if (cleanTarget.length() > 36) cleanTarget = cleanTarget.substring(0, 36);
+            if (!cleanTarget.isEmpty()) {
+                if ("app".equals(catKey) && apps.length() < 30) {
+                    apps.put(cleanTarget, apps.optInt(cleanTarget, 0) + 1);
+                } else if (("call".equals(catKey) || "whatsapp".equals(catKey)) && contacts.length() < 30) {
+                    contacts.put(cleanTarget, contacts.optInt(cleanTarget, 0) + 1);
+                }
+            }
+
+            p.edit()
+                .putInt("total_events", total)
+                .putString("cats_json", cats.toString())
+                .putString("slots_json", slots.toString())
+                .putString("apps_json", apps.toString())
+                .putString("contacts_json", contacts.toString())
+                .apply();
+        } catch (Throwable ignored) {}
+    }
+
+    public static String getBehaviorContextSummary(Context ctx) {
+        if (ctx == null) return "";
+        try {
+            SharedPreferences p = ctx.getSharedPreferences("jarvis_behavior", Context.MODE_PRIVATE);
+            int total = p.getInt("total_events", 0);
+            if (total <= 0) return "";
+            String peak = findTopJsonKey(new JSONObject(p.getString("slots_json", "{}")));
+            String topCat = findTopJsonKey(new JSONObject(p.getString("cats_json", "{}")));
+            String topApp = findTopJsonKey(new JSONObject(p.getString("apps_json", "{}")));
+            String topContact = findTopJsonKey(new JSONObject(p.getString("contacts_json", "{}")));
+            StringBuilder sb = new StringBuilder();
+            sb.append("analyzedCommands=").append(total);
+            if (!peak.isEmpty()) sb.append(" | peakTime=").append(peak);
+            if (!topCat.isEmpty()) sb.append(" | topTask=").append(topCat);
+            if (!topApp.isEmpty()) sb.append(" | topApp=").append(topApp);
+            if (!topContact.isEmpty()) sb.append(" | topContact=").append(topContact);
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    public static String getBehaviorReport(Context ctx, boolean isHindi) {
+        if (ctx == null) return "";
+        try {
+            SharedPreferences p = ctx.getSharedPreferences("jarvis_behavior", Context.MODE_PRIVATE);
+            int total = p.getInt("total_events", 0);
+            if (total < 1) {
+                return isHindi
+                    ? "सर, अभी आपका पैटर्न डेटा इकट्ठा हो रहा है। कुछ कमांड इस्तेमाल करने के बाद मैं आपकी आदतों का सटीक विश्लेषण बता पाऊँगा।"
+                    : "Sir, I am still collecting your real usage patterns. After a few commands, I can share an accurate data-driven report.";
+            }
+            String peak = findTopJsonKey(new JSONObject(p.getString("slots_json", "{}")));
+            String topCat = findTopJsonKey(new JSONObject(p.getString("cats_json", "{}")));
+            String topApp = findTopJsonKey(new JSONObject(p.getString("apps_json", "{}")));
+            String topContact = findTopJsonKey(new JSONObject(p.getString("contacts_json", "{}")));
+            if (isHindi) {
+                String peakHi = "Morning".equals(peak) ? "सुबह" : "Afternoon".equals(peak) ? "दोपहर" : "Evening".equals(peak) ? "शाम" : "रात";
+                StringBuilder sb = new StringBuilder("सर, आपके पिछले " + total + " कमांड के डेटा के अनुसार");
+                if (!peak.isEmpty()) sb.append(", आप सबसे ज़्यादा ").append(peakHi).append(" सक्रिय रहते हैं");
+                if (!topCat.isEmpty()) sb.append(", मुख्य कार्य ").append(topCat).append(" है");
+                if (!topApp.isEmpty()) sb.append(", सबसे ज़्यादा खोला गया ऐप ").append(topApp).append(" है");
+                if (!topContact.isEmpty()) sb.append(", और सबसे ज़्यादा संपर्क ").append(topContact).append(" से हुआ है");
+                sb.append("।");
+                return sb.toString();
+            }
+            StringBuilder sb = new StringBuilder("Based on " + total + " analyzed commands, Sir");
+            if (!peak.isEmpty()) sb.append(", your peak active window is ").append(peak);
+            if (!topCat.isEmpty()) sb.append(", top task is ").append(topCat);
+            if (!topApp.isEmpty()) sb.append(", most opened app is ").append(topApp);
+            if (!topContact.isEmpty()) sb.append(", and most frequent contact is ").append(topContact);
+            sb.append(".");
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return isHindi ? "सर, डेटा रिपोर्ट पढ़ने में समस्या आई।" : "Sir, I could not read the behavior report.";
+        }
     }
 
     public static String setRingerMode(Context ctx, String mode) {
@@ -7423,7 +7631,10 @@ public class JarvisBackgroundService extends Service {
             int speechStreak = 0;
             int warmupFrames = 2; // 128ms quick settle
             int mediaPollCounter = 0;
+            int thermalPollCounter = 0;
             int zeroFrames = 0;
+            boolean coolDownThrottle = false;
+            PowerManager localPm = (PowerManager) getSystemService(POWER_SERVICE);
 
             while (standbyGateRunning && shouldListenNow() && !isInActiveSpeechSession() && !isVoiceAuthSampling && !isTtsSpeaking) {
                 if (mediaActiveNow && System.currentTimeMillis() < postFalseMediaCooldownUntilMs) {
@@ -7438,11 +7649,17 @@ public class JarvisBackgroundService extends Service {
                     try { Thread.sleep(10L); } catch (InterruptedException ignored) {}
                     continue;
                 }
-                for (int i = 0; i < read; i++) {
-                    ringBuf[ringWritePos] = frame[i];
-                    ringWritePos = (ringWritePos + 1) % ringBuf.length;
-                    ringTotalCollected++;
+
+                // Fast native System.arraycopy into ring buffer (eliminates 1024 modulo ops per frame -> lower CPU & heat)
+                int copyLen = Math.min(read, ringBuf.length);
+                int firstPart = Math.min(copyLen, ringBuf.length - ringWritePos);
+                System.arraycopy(frame, 0, ringBuf, ringWritePos, firstPart);
+                if (firstPart < copyLen) {
+                    System.arraycopy(frame, firstPart, ringBuf, 0, copyLen - firstPart);
                 }
+                ringWritePos = (ringWritePos + copyLen) % ringBuf.length;
+                ringTotalCollected += copyLen;
+
                 if (warmupFrames > 0) {
                     warmupFrames--;
                     continue;
@@ -7450,6 +7667,13 @@ public class JarvisBackgroundService extends Service {
 
                 if ((++mediaPollCounter % 4) == 0) {
                     mediaActiveNow = hasExternalMediaPlaybackActive(localAm);
+                }
+                // Check thermal & low-battery throttle every ~2s so phone stays cool and battery lasts longer
+                if ((++thermalPollCounter % 32) == 0) {
+                    double battTemp = JarvisCommandHelper.getBatteryTempCelsius(this);
+                    int battPct = JarvisCommandHelper.getBatteryPercent(this);
+                    boolean screenInteractive = localPm == null || localPm.isInteractive();
+                    coolDownThrottle = (battTemp >= 39.5) || (!screenInteractive && battPct >= 0 && battPct < 18);
                 }
 
                 double sumSq = 0.0;
@@ -7460,7 +7684,8 @@ public class JarvisBackgroundService extends Service {
                 int rawZc = 0;
                 double prevClarity = 0.0;
                 int processedCount = 0;
-                for (int i = 0; i < read; i += 2) {
+                int sampleStep = coolDownThrottle ? 4 : 2;
+                for (int i = 0; i < read; i += sampleStep) {
                     processedCount++;
                     double x = frame[i] / 32768.0;
                     double hp = 0.96 * (prevHp + x - prevIn);
@@ -9143,13 +9368,23 @@ public class JarvisBackgroundService extends Service {
             || cmd.contains("फोन स्कैन") || cmd.contains("सिस्टम स्कैन") || cmd.contains("स्टोरेज") || cmd.contains("रैम") || cmd.contains("तापमान") || cmd.contains("गर्म") || cmd.contains("हेल्थ चेक");
         if (wantsPhoneDiagnostics) {
             reopenFollowUpAfterTts = true;
+            JarvisCommandHelper.recordBehaviorEvent(this, "diagnostics", "Phone Scan");
             String diagMsg = JarvisCommandHelper.getPhoneDiagnosticsSummary(this, isHindi, false);
             speakInBackground(diagMsg, 1.18f);
+            return;
+        }
+        boolean wantsBehaviorReport = lower.matches(".*\\\\b(?:analyze\\\\s+(?:my\\\\s+)?habits?|behaviou?r\\\\s+report|my\\\\s+patterns?|what\\\\s+do\\\\s+i\\\\s+usually\\\\s+do|meri\\\\s+aadat|mujh?e\\\\s+analyze\\\\s+karo|pattern\\\\s+batao|mera\\\\s+data)\\\\b.*")
+            || cmd.contains("मेरी आदतें") || cmd.contains("मुझे एनालाइज करो") || cmd.contains("पैटर्न बताओ") || cmd.contains("मेरा डेटा");
+        if (wantsBehaviorReport) {
+            reopenFollowUpAfterTts = true;
+            String reportMsg = JarvisCommandHelper.getBehaviorReport(this, isHindi);
+            speakInBackground(reportMsg, 1.18f);
             return;
         }
         boolean wantsNightFocusMode = lower.matches(".*\\\\b(?:night\\\\s+mode|sleep\\\\s+mode|study\\\\s+mode|focus\\\\s+mode)\\\\b.*")
             || cmd.contains("नाइट मोड") || cmd.contains("स्लीप मोड") || cmd.contains("स्टडी मोड") || cmd.contains("फोकस मोड");
         if (wantsNightFocusMode) {
+            JarvisCommandHelper.recordBehaviorEvent(this, "device", "Focus Mode");
             JarvisCommandHelper.setRingerMode(this, "vibrate");
             JarvisCommandHelper.controlDeviceSetting(this, "dnd", "on");
             speakInBackground(
@@ -9443,6 +9678,7 @@ public class JarvisBackgroundService extends Service {
                     songReply = isHindi ? "जी सर, रोक दिया।" : "Stopped, Sir.";
                 }
                 speakInBackground(songReply, 1.20f);
+                JarvisCommandHelper.recordBehaviorEvent(this, "music", songQuery);
                 JarvisCommandHelper.playMusicOrMedia(this, action, songQuery);
             });
             return;
@@ -9463,6 +9699,7 @@ public class JarvisBackgroundService extends Service {
                     pausedExternalMediaForCommand = false;
                     suppressBargeInForMediaLaunch = true;
                     speakInBackground("Yes sir, calling " + person + " directly.", 1.08f);
+                    JarvisCommandHelper.recordBehaviorEvent(this, "call", person);
                     String callRes = JarvisCommandHelper.makeDirectCall(this, "", person);
                     if ("no_number".equals(callRes)) {
                         speakInBackground("Sir, I could not find " + person + " in your contacts.", 1.05f);
@@ -9487,6 +9724,7 @@ public class JarvisBackgroundService extends Service {
                 suppressBargeInForMediaLaunch = true;
                 String res = JarvisCommandHelper.sendWhatsAppDirect(this, "", body, person);
                 if (!"deduped".equals(res)) {
+                    JarvisCommandHelper.recordBehaviorEvent(this, "whatsapp", person);
                     speakInBackground("Yes sir, sending WhatsApp message to " + (person.isEmpty() ? "contact" : person) + ".", 1.12f);
                 }
             });
@@ -9579,6 +9817,7 @@ public class JarvisBackgroundService extends Service {
                     suppressBargeInForMediaLaunch = true;
                     boolean opened = JarvisCommandHelper.openAppByName(this, appQuery, "", "");
                     if (opened) {
+                        JarvisCommandHelper.recordBehaviorEvent(this, "app", appQuery);
                         speakInBackground(isHindi ? "जी सर, " + appQuery + " खोल रहा हूँ।" : "Yes sir, opening " + appQuery + ".", 1.25f);
                     } else {
                         speakInBackground(isHindi ? "सर, बैकग्राउंड से ऐप खोलने के लिए Display Over Other Apps या Accessibility चालू करें।" : "Sir, please enable Display Over Other Apps or Accessibility Service so I can launch " + appQuery + " from background.", 1.15f);

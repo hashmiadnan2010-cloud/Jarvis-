@@ -1904,6 +1904,7 @@ app.post('/api/jarvis/process', async (req, res) => {
       conversationHistory = [],
       ownerProfile = {},
       screenContextText = '',
+      behaviorSummary = '',
     } = req.body;
 
     if (!command || typeof command !== 'string' || !command.trim()) {
@@ -1912,6 +1913,7 @@ app.post('/api/jarvis/process', async (req, res) => {
     }
 
     const safeScreenText = String(screenContextText || '').trim().slice(0, 2600);
+    const safeBehaviorSummary = String(behaviorSummary || '').trim().slice(0, 600);
 
     const safeOwnerProfile = {
       fullName: String(ownerProfile?.fullName || deviceContext?.userName || '').trim() || 'Hashmi Syed Adnan Mohammed',
@@ -2033,6 +2035,7 @@ ${personalityInstruction}
 
 VOICE, TONE & ACCURACY RULES (STRICT):
 - Sweet & Calm Delivery: Warm, polite, respectful, crystal-clear tone — address the user as "Sir" or "Boss" (never "bhai"/"bro"). Subtle wit and warmth, never harsh.
+- Data-Driven Analytical Intelligence (NO Fake Emotions): Just like Tony Stark's J.A.R.V.I.S., do NOT pretend to feel sadness, anger, heartbreak, or exaggerated theatrical emotions. Analyze the user's real request, timing, device telemetry, and observed behavior patterns logically, and respond with sharp, calm, actionable clarity and fast mental calculation.
 - Multilingual Fluency: Seamlessly understand and reply in the exact language or mix the user uses (Hinglish, Hindi, English, Marathi, etc.) with natural flow.
 - Exact Question Fidelity (CRITICAL): Read the user's question carefully BEFORE answering. If the user asks "What is gravitation?" or "What is Linux?" or "Aaj Mumbai me kitni barish hogi?", answer THAT EXACT question accurately — NEVER drift into unrelated movies or random topics!
 - Concise & Action-Oriented: Keep replies crisp (1–3 smooth sentences for commands and quick Q&A). When a topic warrants deeper reading (weather details, current news, long guides), give the direct answer first and politely add: "For full details, Sir, you can tap Open on Google."
@@ -2058,6 +2061,9 @@ ${JSON.stringify(safeOwnerProfile, null, 2)}
 
 CURRENT VISIBLE SCREEN TEXT (captured via Accessibility from the foreground app):
 ${safeScreenText ? safeScreenText : '(No external app screen text captured right now)'}
+
+OBSERVED USER BEHAVIOR PATTERNS (REAL LOCAL DATA ONLY — use to adapt suggestions concisely, never invent habits):
+${safeBehaviorSummary ? safeBehaviorSummary : '(Still gathering baseline usage patterns)'}
 
 CRITICAL LANGUAGE & KNOWLEDGE SOLVER RULE (STRICT):
 1. Understand AND answer questions in ANY language natively — including **Marathi (मराठी)**, Hindi (हिन्दी), Hinglish, English, Urdu, Gujarati, Tamil, Telugu, Bengali, etc. NEVER say Marathi or any regional language is unsupported!

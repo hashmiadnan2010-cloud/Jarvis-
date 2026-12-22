@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Volume2,
   VolumeX,
@@ -21,9 +21,16 @@ import {
   Signal,
   Smartphone,
   Search,
+  Activity,
+  Trash2,
 } from 'lucide-react';
 import { SystemState, PCApp } from '../types/jarvis';
 import { jarvisAudio } from '../utils/audioFx';
+import {
+  BehaviorInsights,
+  clearBehaviorData,
+  getBehaviorInsights,
+} from '../utils/behaviorEngine';
 
 interface PCControlsPanelProps {
   section?: 'device' | 'apps' | 'all';
@@ -62,6 +69,17 @@ export const PCControlsPanel: React.FC<PCControlsPanelProps> = ({
 }) => {
   const [appSearch, setAppSearch] = useState<string>('');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
+  const [behavior, setBehavior] = useState<BehaviorInsights>(() => getBehaviorInsights());
+
+  useEffect(() => {
+    const sync = () => setBehavior(getBehaviorInsights());
+    window.addEventListener('jarvis-behavior-updated', sync);
+    window.addEventListener('focus', sync);
+    return () => {
+      window.removeEventListener('jarvis-behavior-updated', sync);
+      window.removeEventListener('focus', sync);
+    };
+  }, []);
 
   const categories = useMemo(() => {
     const unique = Array.from(new Set(apps.map((a) => a.category).filter(Boolean)));
@@ -258,6 +276,88 @@ export const PCControlsPanel: React.FC<PCControlsPanelProps> = ({
                 >
                   Stealth Silence Mode
                 </button>
+              </div>
+            )}
+          </div>
+
+          {/* Adaptive Behavior & Pattern Analysis (Real local data only) */}
+          <div className="glass-silver-card p-4 rounded-2xl space-y-3 border border-indigo-400/20">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-indigo-300">
+                <Activity className="w-3.5 h-3.5" />
+                <span>Adaptive Behavior Analysis</span>
+              </div>
+              <div className="flex items-center gap-3 text-[11px] font-mono text-slate-300">
+                <span>
+                  Events: <strong className="text-white">{behavior.totalEvents}</strong>
+                </span>
+                {behavior.peakSlot && (
+                  <span>
+                    Peak: <strong className="text-cyan-300">{behavior.peakSlot}</strong>
+                  </span>
+                )}
+                {behavior.totalEvents > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      jarvisAudio.playHardwareTick();
+                      clearBehaviorData();
+                    }}
+                    className="flex items-center gap-1 px-2 py-1 rounded-lg border border-white/15 bg-black/40 hover:bg-red-950/40 text-slate-300 hover:text-red-200 text-[10px] font-sans cursor-pointer transition-colors"
+                    title="Reset analyzed behavior data"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    Reset
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {behavior.totalEvents === 0 ? (
+              <p className="text-xs text-slate-400">
+                No patterns recorded yet. As you run voice commands, J.A.R.V.I.S. tracks your real usage locally to adapt answers without fake emotions.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                <div className="rounded-xl bg-black/40 border border-white/10 p-2.5 space-y-1">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">Top Tasks</div>
+                  {behavior.topCategories.length === 0 ? (
+                    <div className="text-slate-500">—</div>
+                  ) : (
+                    behavior.topCategories.map((item) => (
+                      <div key={item.label} className="flex justify-between gap-2 text-slate-200">
+                        <span className="truncate capitalize">{item.label}</span>
+                        <span className="font-mono text-cyan-300">{item.count}</span>
+                      </div>
+                    ))
+                  )}
+                </div>
+                <div className="rounded-xl bg-black/40 border border-white/10 p-2.5 space-y-1">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">Top Apps</div>
+                  {behavior.topApps.length === 0 ? (
+                    <div className="text-slate-500">—</div>
+                  ) : (
+                    behavior.topApps.map((item) => (
+                      <div key={item.label} className="flex justify-between gap-2 text-slate-200">
+                        <span className="truncate">{item.label}</span>
+                        <span className="font-mono text-sky-300">{item.count}</span>
+                      </div>
+                    ))
+                  )}
+                </div>
+                <div className="rounded-xl bg-black/40 border border-white/10 p-2.5 space-y-1">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">Top Contacts</div>
+                  {behavior.topContacts.length === 0 ? (
+                    <div className="text-slate-500">—</div>
+                  ) : (
+                    behavior.topContacts.map((item) => (
+                      <div key={item.label} className="flex justify-between gap-2 text-slate-200">
+                        <span className="truncate">{item.label}</span>
+                        <span className="font-mono text-emerald-300">{item.count}</span>
+                      </div>
+                    ))
+                  )}
+                </div>
               </div>
             )}
           </div>
