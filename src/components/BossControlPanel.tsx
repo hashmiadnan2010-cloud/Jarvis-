@@ -8,6 +8,7 @@ import {
   Lock,
   MessageSquare,
   Mic,
+  Music,
   PhoneCall,
   Plus,
   ShieldCheck,
@@ -17,13 +18,19 @@ import {
 import { jarvisAudio } from '../utils/audioFx';
 import {
   AndroidBackgroundStatus,
+  MusicAppReadyStatus,
+  PreferredMusicAppId,
   ScheduledReminderItem,
+  checkMusicAppReady,
   clearOwnerVoiceProfile,
+  controlNativeMusicPlayback,
   deleteNativeReminder,
   enrollOwnerVoiceProfile,
   getNativeScheduledReminders,
+  getPreferredMusicApp,
   importOwnerVoiceFromMedia,
   lockDeviceScreen,
+  openMusicAppToConnect,
   pinJarvisHomeWidget,
   requestAccessibilityAutoSendPermission,
   requestNotificationListenerPermission,
@@ -35,6 +42,7 @@ import {
   setBusyCallWhatsAppMessage,
   setOwnerCommandShieldEnabled,
   setOwnerVoiceLockEnabled,
+  setPreferredMusicApp,
   setProactiveCoachConfig,
   testOwnerVoiceMatch,
   testProactiveCoachNow,
@@ -46,7 +54,7 @@ interface BossControlPanelProps {
   onLockScreenUi?: () => void;
 }
 
-type BossSectionTab = 'voice_vault' | 'call_lock' | 'coach_routines';
+type BossSectionTab = 'voice_vault' | 'call_lock' | 'music_link' | 'coach_routines';
 
 const VOICE_MATCH_STEPS: Array<{
   stepKey: 'step1' | 'step2' | 'step3';
@@ -76,6 +84,14 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
   const [pinSavedMsg, setPinSavedMsg] = useState<string>('');
   const [lockActionMsg, setLockActionMsg] = useState<string>('');
   const [callSavedMsg, setCallSavedMsg] = useState<string>('');
+  const [preferredMusicApp, setPreferredMusicAppState] = useState<PreferredMusicAppId>(() =>
+    getPreferredMusicApp()
+  );
+  const [musicConnectMsg, setMusicConnectMsg] = useState<string>('');
+  const [musicReadyStatus, setMusicReadyStatus] = useState<MusicAppReadyStatus>(() =>
+    checkMusicAppReady(getPreferredMusicApp())
+  );
+  const [testSongInput, setTestSongInput] = useState<string>('Tu Hai Kahan');
 
   // Guided 3-step Owner Voice Vault state + live audio level
   const [wizardStep, setWizardStep] = useState<number>(() => {
@@ -203,7 +219,7 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
           <div>
             <h2 className="text-base font-bold tracking-tight text-white">Boss Vault &amp; Security Centre</h2>
             <p className="text-xs text-slate-400">
-              Owner Voice Biometrics, Auto Call Handler, Screen Lock PIN &amp; Daily Coach
+              Owner Voice Biometrics, Busy Call WhatsApp, Direct Music Link, Screen PIN &amp; Daily Coach
             </p>
           </div>
         </div>
@@ -226,16 +242,17 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
                 : 'border-white/15 bg-white/5 text-slate-300'
             }`}
           >
-            Auto Call: {bgStatus.busyCallAutoEnabled ? 'ON' : 'OFF'}
+            Busy Reply: {bgStatus.busyCallAutoEnabled ? 'ON' : 'OFF'}
           </span>
         </div>
       </div>
 
       {/* Separated Section Tabs inside Boss Vault */}
-      <div className="grid grid-cols-3 gap-2">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
         {[
-          { id: 'voice_vault' as const, label: 'Owner Voice Vault', icon: Mic },
-          { id: 'call_lock' as const, label: 'Auto Call & Lock', icon: PhoneCall },
+          { id: 'voice_vault' as const, label: 'Voice Vault', icon: Mic },
+          { id: 'call_lock' as const, label: 'Busy Call & Lock', icon: PhoneCall },
+          { id: 'music_link' as const, label: 'Music Link', icon: Music },
           { id: 'coach_routines' as const, label: 'Coach & Routines', icon: CalendarClock },
         ].map((tab) => {
           const Icon = tab.icon;
@@ -529,6 +546,145 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
               {voiceAuthState.message}
             </div>
           )}
+
+        </div>
+      )}
+
+      {/* SUB-TAB 3: DIRECT MUSIC PLAYER LINK */}
+      {activeSubTab === 'music_link' && (
+        <div className="glass-silver-card rounded-2xl p-4 sm:p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/10">
+            <div className="flex items-center gap-2">
+              <Music className="w-4 h-4 text-emerald-300" />
+              <div>
+                <h3 className="text-sm font-bold text-white">Direct Lock-Screen Music Link</h3>
+                <p className="text-xs text-slate-400">
+                  Plays songs directly in the background without unlocking or opening the player screen
+                </p>
+              </div>
+            </div>
+            <span
+              className={`text-xs px-2.5 py-1 rounded-lg border font-medium ${
+                musicReadyStatus === 'headless_ready'
+                  ? 'border-emerald-500/40 bg-emerald-950/60 text-emerald-300'
+                  : musicReadyStatus === 'not_installed'
+                  ? 'border-red-500/40 bg-red-950/40 text-red-200'
+                  : 'border-sky-500/40 bg-sky-950/40 text-sky-200'
+              }`}
+            >
+              {musicReadyStatus === 'headless_ready'
+                ? 'Direct Play Ready'
+                : musicReadyStatus === 'installed_headless'
+                ? 'Enable Notification Access'
+                : musicReadyStatus === 'installed_ui_mode'
+                ? 'YouTube App Ready'
+                : musicReadyStatus === 'not_installed'
+                ? 'Player Not Installed'
+                : bgStatus.isNativeAndroid
+                ? 'Open Once to Link'
+                : 'APK Required'}
+            </span>
+          </div>
+
+          <div className="space-y-2">
+            <div className="text-xs font-semibold text-slate-200">Preferred Player</div>
+            <div className="flex flex-wrap gap-2">
+              {(
+                [
+                  { id: 'spotify', label: 'Spotify' },
+                  { id: 'ytmusic', label: 'YouTube Music' },
+                  { id: 'youtube', label: 'YouTube' },
+                ] as const
+              ).map((player) => {
+                const selected = preferredMusicApp === player.id;
+                return (
+                  <button
+                    key={player.id}
+                    type="button"
+                    onClick={() => {
+                      setPreferredMusicAppState(player.id);
+                      setPreferredMusicApp(player.id);
+                      setMusicReadyStatus(checkMusicAppReady(player.id));
+                      setMusicConnectMsg(`${player.label} set as your direct music player, Sir.`);
+                      jarvisAudio.playTaskSuccess();
+                    }}
+                    className={`min-h-[42px] px-4 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${
+                      selected
+                        ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
+                        : 'border-white/15 bg-white/5 hover:bg-white/10 text-slate-200'
+                    }`}
+                  >
+                    {selected ? `✓ ${player.label}` : player.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const ok = openMusicAppToConnect(preferredMusicApp);
+                setMusicReadyStatus(checkMusicAppReady(preferredMusicApp));
+                setMusicConnectMsg(
+                  ok
+                    ? `Opened ${preferredMusicApp === 'ytmusic' ? 'YouTube Music' : preferredMusicApp === 'youtube' ? 'YouTube' : 'Spotify'}. Sign in once so background lock-screen play works directly.`
+                    : 'Please install Spotify or YouTube Music on this phone first.'
+                );
+              }}
+              className="min-h-[44px] px-4 rounded-xl border border-sky-400/40 bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 text-xs font-semibold cursor-pointer"
+            >
+              Connect / Open Player
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                jarvisAudio.playTerminalTick();
+                requestNotificationListenerPermission();
+              }}
+              className={`min-h-[44px] px-4 rounded-xl border text-xs font-semibold cursor-pointer ${
+                bgStatus.hasNotificationListenerPermission
+                  ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-300'
+                  : 'border-amber-500/40 bg-amber-950/30 text-amber-200'
+              }`}
+            >
+              Media Session Access:{' '}
+              {bgStatus.isNativeAndroid ? (bgStatus.hasNotificationListenerPermission ? 'Active' : 'Enable') : 'APK'}
+            </button>
+          </div>
+
+          <div className="pt-3 border-t border-white/10 space-y-2">
+            <div className="text-xs font-semibold text-slate-200">Test Direct Song Playback</div>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={testSongInput}
+                onChange={(e) => setTestSongInput(e.target.value)}
+                placeholder="Song name (e.g. Tu Hai Kahan)"
+                className="flex-1 min-h-[44px] bg-black/55 border border-white/15 text-xs text-white px-3 rounded-xl focus:outline-none focus:border-emerald-400/60"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const song = testSongInput.trim() || 'Tu Hai Kahan';
+                  controlNativeMusicPlayback('play', song);
+                  setMusicConnectMsg(`Sent direct play command for "${song}", Sir.`);
+                  jarvisAudio.playTaskSuccess();
+                }}
+                className="min-h-[44px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-bold cursor-pointer"
+              >
+                Play Now
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              Tip: Sign in once inside Spotify or YouTube Music and enable Media Session Access above. On lock screen, Jarvis plays directly via background media control without unlocking the phone or opening Spotify search UI.
+            </p>
+          </div>
+
+          {musicConnectMsg && (
+            <div className="text-xs font-medium text-emerald-300">{musicConnectMsg}</div>
+          )}
         </div>
       )}
 
@@ -563,7 +719,7 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
             </div>
 
             <p className="text-xs text-slate-300 leading-relaxed">
-              When Busy Mode is ON, incoming calls finish naturally — then Jarvis silently unlocks (with your saved PIN), sends your WhatsApp message to the caller, and locks immediately. If anyone touches the screen during dispatch, Jarvis aborts and re-locks.
+              When Busy Mode is ON, missed/unanswered calls trigger an automatic WhatsApp message to the caller — answered calls are ignored. If the phone was locked, Jarvis unlocks with your PIN, sends the message, and re-locks immediately (if it was already unlocked, it stays unlocked). If the number isn&apos;t on WhatsApp or anyone touches the screen, Jarvis aborts immediately.
             </p>
 
             <div className="flex flex-wrap gap-2">

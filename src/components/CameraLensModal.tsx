@@ -646,7 +646,7 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
         }
         const errReply =
           serverBusyMsg ||
-          'Bhai, visual server abhi busy hai ya network slow hai. Ek second baad dubara Re-scan tap karo.';
+          'Apologies, Sir. The visual server is momentarily busy or unreachable. Please tap Re-scan in a moment.';
         setResult({
           extractedText: '',
           finalAnswer: errReply,

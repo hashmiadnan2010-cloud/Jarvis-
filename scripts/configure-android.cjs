@@ -481,21 +481,49 @@ if (fs.existsSync(stringsXmlPath)) {
   fs.writeFileSync(stringsXmlPath, defaultStringsXml);
 }
 
-// 2. Copy Arc Reactor PNG icon into Android mipmap launcher folders
-const iconSrc = path.join('public', 'pwa-512x512.png');
-if (fs.existsSync(iconSrc)) {
-  const resDir = path.join('android', 'app', 'src', 'main', 'res');
+// 2. Copy exact user-provided Jarvis AI logo into Android mipmap launcher folders & configure Adaptive Icons
+const iconSquareSrc = path.join('public', 'pwa-512x512.png');
+const iconRoundSrc = path.join('public', 'pwa-maskable-512x512.png');
+const iconAdaptiveFgSrc = path.join('public', 'android-adaptive-fg.png');
+const resDir = path.join('android', 'app', 'src', 'main', 'res');
+if (fs.existsSync(iconSquareSrc) && fs.existsSync(resDir)) {
   for (const folder of fs.readdirSync(resDir)) {
-    if (folder.startsWith('mipmap-')) {
+    if (folder.startsWith('mipmap-') && !folder.includes('anydpi')) {
       const targetDir = path.join(resDir, folder);
-      for (const targetName of ['ic_launcher.png', 'ic_launcher_round.png', 'ic_launcher_foreground.png']) {
-        const dest = path.join(targetDir, targetName);
-        if (fs.existsSync(dest)) {
-          fs.copyFileSync(iconSrc, dest);
-        }
+      const destMain = path.join(targetDir, 'ic_launcher.png');
+      const destRound = path.join(targetDir, 'ic_launcher_round.png');
+      const destFg = path.join(targetDir, 'ic_launcher_foreground.png');
+      if (fs.existsSync(destMain) || folder.startsWith('mipmap-')) {
+        fs.copyFileSync(iconSquareSrc, destMain);
       }
+      fs.copyFileSync(fs.existsSync(iconRoundSrc) ? iconRoundSrc : iconSquareSrc, destRound);
+      fs.copyFileSync(fs.existsSync(iconAdaptiveFgSrc) ? iconAdaptiveFgSrc : iconSquareSrc, destFg);
     }
   }
+  const valuesDir = path.join(resDir, 'values');
+  fs.mkdirSync(valuesDir, { recursive: true });
+  const bgXmlPath = path.join(valuesDir, 'ic_launcher_background.xml');
+  const bgXml = [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    '<resources>',
+    '    <color name="ic_launcher_background">#000000</color>',
+    '</resources>',
+    '',
+  ].join('\n');
+  fs.writeFileSync(bgXmlPath, bgXml);
+
+  const anyDpiDir = path.join(resDir, 'mipmap-anydpi-v26');
+  fs.mkdirSync(anyDpiDir, { recursive: true });
+  const adaptiveIconXml = [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">',
+    '    <background android:drawable="@color/ic_launcher_background"/>',
+    '    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>',
+    '</adaptive-icon>',
+    '',
+  ].join('\n');
+  fs.writeFileSync(path.join(anyDpiDir, 'ic_launcher.xml'), adaptiveIconXml);
+  fs.writeFileSync(path.join(anyDpiDir, 'ic_launcher_round.xml'), adaptiveIconXml);
 }
 
 const javaDir = path.join('android', 'app', 'src', 'main', 'java', 'com', 'jarvis', 'assistant');
@@ -812,9 +840,10 @@ public class JarvisVoiceAuth {
 
     public static double getMatchedThreshold(Context ctx) {
         int cnt = getOwnerProfileSampleCount(ctx);
-        if (cnt >= 4) return 0.50;
-        if (cnt >= 2) return 0.53;
-        return 0.56;
+        // Calibrated for tilt-invariant vocal-tract formant matching across loud, soft, low, angry, sleepy tones
+        if (cnt >= 4) return 0.47;
+        if (cnt >= 2) return 0.49;
+        return 0.52;
     }
 
     public static void feedRollingStandbyAudio(short[] ringBuf, int writePos, int totalCollected) {
@@ -870,7 +899,7 @@ public class JarvisVoiceAuth {
                 }
             }
         }
-        double threshold = Math.max(0.55, getMatchedThreshold(appCtx) - 0.02);
+        double threshold = Math.max(0.45, getMatchedThreshold(appCtx) - 0.02);
         if (bestScore >= threshold) {
             markOwnerVerifiedNow();
             return true;
@@ -1994,6 +2023,32 @@ public class JarvisVoiceAuth {
         return new double[]{ -1.0, bestCorr };
     }
 
+    private static double[] removeSpectralTiltUnit(double[] vec) {
+        int n = vec.length;
+        double[] out = new double[n];
+        double mean = 0.0;
+        for (int i = 0; i < n; i++) mean += vec[i];
+        mean /= Math.max(1, n);
+        // Fit & subtract linear spectral tilt so soft/whisper/sleepy vs loud/angry voices share the same vocal-tract shape
+        double xMean = (n - 1.0) / 2.0;
+        double num = 0.0;
+        double den = 0.0;
+        for (int i = 0; i < n; i++) {
+            double dx = i - xMean;
+            num += dx * (vec[i] - mean);
+            den += dx * dx;
+        }
+        double slope = den > 1e-8 ? (num / den) : 0.0;
+        double normSq = 0.0;
+        for (int i = 0; i < n; i++) {
+            out[i] = (vec[i] - mean) - slope * (i - xMean);
+            normSq += out[i] * out[i];
+        }
+        double norm = Math.sqrt(Math.max(1e-8, normSq));
+        for (int i = 0; i < n; i++) out[i] /= norm;
+        return out;
+    }
+
     private static double computeSimilarity(
         double[] storedBands, double[] storedContrast, double[] storedMel, double[] storedMelContrast,
         double storedPitch, double storedZcr, double storedBright, double storedHnr,
@@ -2002,33 +2057,42 @@ public class JarvisVoiceAuth {
     ) {
         double dot = 0.0;
         double contrastDot = 0.0;
+        double[] sTilt = removeSpectralTiltUnit(storedBands);
+        double[] lTilt = removeSpectralTiltUnit(liveBands);
+        double tiltDot = 0.0;
         for (int i = 0; i < storedBands.length; i++) {
             dot += storedBands[i] * liveBands[i];
             contrastDot += storedContrast[i] * liveContrast[i];
+            tiltDot += sTilt[i] * lTilt[i];
         }
         double spectralSim = Math.max(0.0, Math.min(1.0, dot));
-        double contrastSim = Math.max(0.0, Math.min(1.0, contrastDot));
+        double contrastSim = Math.max(0.0, Math.min(1.0, (contrastDot * 0.45) + (tiltDot * 0.55)));
 
         if (storedMel != null && liveMel != null && storedMelContrast != null && liveMelContrast != null
                 && storedMel.length == liveMel.length) {
             double mDot = 0.0;
             double mCDot = 0.0;
+            double[] sMelTilt = removeSpectralTiltUnit(storedMel);
+            double[] lMelTilt = removeSpectralTiltUnit(liveMel);
+            double mTiltDot = 0.0;
             for (int i = 0; i < storedMel.length; i++) {
                 mDot += storedMel[i] * liveMel[i];
                 mCDot += storedMelContrast[i] * liveMelContrast[i];
+                mTiltDot += sMelTilt[i] * lMelTilt[i];
             }
             double melSpectralSim = Math.max(0.0, Math.min(1.0, mDot));
-            double melContrastSim = Math.max(0.0, Math.min(1.0, mCDot));
-            contrastSim = (melContrastSim * 0.68) + (contrastSim * 0.32);
+            double melContrastSim = Math.max(0.0, Math.min(1.0, (mCDot * 0.42) + (mTiltDot * 0.58)));
+            contrastSim = (melContrastSim * 0.72) + (contrastSim * 0.28);
             spectralSim = (melSpectralSim * 0.68) + (spectralSim * 0.32);
         }
 
+        // Low pitch weight so low/soft/sleepy/angry/loud emotional shifts never reject the true owner
         double semitones = 12.0 * Math.abs(Math.log(Math.max(55.0, livePitch) / Math.max(55.0, storedPitch))) / Math.log(2.0);
-        double pitchSim = Math.exp(-semitones / 18.0);
-        double zcrSim = Math.exp(-Math.abs(storedZcr - liveZcr) / 0.16);
-        double brightSim = Math.exp(-Math.abs(storedBright - liveBright) / 0.50);
-        double hnrSim = Math.exp(-Math.abs(storedHnr - liveHnr) / 0.55);
-        return (contrastSim * 0.50) + (spectralSim * 0.28) + (pitchSim * 0.10) + (brightSim * 0.05) + (zcrSim * 0.04) + (hnrSim * 0.03);
+        double pitchSim = Math.exp(-semitones / 28.0);
+        double zcrSim = Math.exp(-Math.abs(storedZcr - liveZcr) / 0.22);
+        double brightSim = Math.exp(-Math.abs(storedBright - liveBright) / 0.65);
+        double hnrSim = Math.exp(-Math.abs(storedHnr - liveHnr) / 0.70);
+        return (contrastSim * 0.66) + (spectralSim * 0.22) + (pitchSim * 0.04) + (brightSim * 0.03) + (zcrSim * 0.03) + (hnrSim * 0.02);
     }
 }
 `;
@@ -2890,6 +2954,8 @@ import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.media.browse.MediaBrowser;
 import android.media.session.MediaController;
+import android.media.session.MediaSessionManager;
+import android.media.session.PlaybackState;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -4390,12 +4456,78 @@ public class JarvisCommandHelper {
         }
     }
 
-    private static void tryHeadlessMediaBrowserPlay(Context ctx, String targetPkg, String songQuery, Runnable onFallback) {
+    private static boolean isExternalMusicPlaybackActive(Context ctx) {
+        if (JarvisBackgroundService.isTtsSpeaking || (System.currentTimeMillis() - JarvisBackgroundService.lastTtsEndMs < 950L)) {
+            return false;
+        }
+        try {
+            AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+            if (am != null && am.isMusicActive()) {
+                return true;
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private static boolean isControllerPlaying(MediaController controller) {
+        if (controller == null) return false;
+        try {
+            PlaybackState ps = controller.getPlaybackState();
+            if (ps == null) return false;
+            int st = ps.getState();
+            return st == PlaybackState.STATE_PLAYING
+                || st == PlaybackState.STATE_BUFFERING
+                || st == PlaybackState.STATE_CONNECTING
+                || st == PlaybackState.STATE_SKIPPING_TO_QUEUE_ITEM;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean tryActiveMediaSessionPlay(Context ctx, String targetPkg, String songQuery) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return false;
+        try {
+            if (!JarvisNotificationListenerService.isPermissionGranted(ctx)) return false;
+            MediaSessionManager msm = (MediaSessionManager) ctx.getSystemService(Context.MEDIA_SESSION_SERVICE);
+            if (msm == null) return false;
+            ComponentName nlComp = new ComponentName(ctx, JarvisNotificationListenerService.class);
+            List<MediaController> sessions = msm.getActiveSessions(nlComp);
+            if (sessions == null || sessions.isEmpty()) return false;
+            for (MediaController mc : sessions) {
+                if (mc == null) continue;
+                if (targetPkg != null && !targetPkg.isEmpty() && !targetPkg.equals(mc.getPackageName())) continue;
+                Bundle extras = new Bundle();
+                if (songQuery != null && !songQuery.trim().isEmpty()) {
+                    String q = songQuery.trim();
+                    extras.putString(SearchManager.QUERY, q);
+                    extras.putString("android.intent.extra.user_query", q);
+                    mc.getTransportControls().playFromSearch(q, extras);
+                } else {
+                    mc.getTransportControls().play();
+                }
+                return true;
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private static void tryHeadlessMediaBrowserPlay(Context ctx, String targetPkg, String songQuery, Runnable onSuccess, Runnable onFallback) {
         final Handler mainH = new Handler(Looper.getMainLooper());
         final boolean[] finished = new boolean[]{ false };
+        final MediaBrowser[] holder = new MediaBrowser[1];
+        final Runnable finishSuccess = () -> {
+            if (!finished[0]) {
+                finished[0] = true;
+                mainH.postDelayed(() -> {
+                    try { if (holder[0] != null) holder[0].disconnect(); } catch (Throwable ignored) {}
+                }, 3200L);
+                if (onSuccess != null) onSuccess.run();
+            }
+        };
         final Runnable triggerFallback = () -> {
             if (!finished[0]) {
                 finished[0] = true;
+                try { if (holder[0] != null) holder[0].disconnect(); } catch (Throwable ignored) {}
                 if (onFallback != null) onFallback.run();
             }
         };
@@ -4409,15 +4541,11 @@ public class JarvisCommandHelper {
                 return;
             }
             ComponentName comp = new ComponentName(targetPkg, services.get(0).serviceInfo.name);
-            final MediaBrowser[] holder = new MediaBrowser[1];
             mainH.postDelayed(() -> {
                 if (!finished[0]) {
-                    try {
-                        if (holder[0] != null) holder[0].disconnect();
-                    } catch (Throwable ignored) {}
                     triggerFallback.run();
                 }
-            }, 2400L);
+            }, 3400L);
 
             MediaBrowser.ConnectionCallback connCb = new MediaBrowser.ConnectionCallback() {
                 @Override
@@ -4429,20 +4557,65 @@ public class JarvisCommandHelper {
                             triggerFallback.run();
                             return;
                         }
-                        MediaController controller = new MediaController(ctx.getApplicationContext(), mb.getSessionToken());
-                        Bundle extras = new Bundle();
-                        extras.putString(SearchManager.QUERY, songQuery);
-                        extras.putString("android.intent.extra.user_query", songQuery);
-                        if (songQuery != null && !songQuery.trim().isEmpty()) {
-                            controller.getTransportControls().playFromSearch(songQuery.trim(), extras);
+                        final MediaController controller = new MediaController(ctx.getApplicationContext(), mb.getSessionToken());
+                        final Bundle extras = new Bundle();
+                        final String q = songQuery != null ? songQuery.trim() : "";
+                        if (!q.isEmpty()) {
+                            extras.putString(SearchManager.QUERY, q);
+                            extras.putString("android.intent.extra.user_query", q);
+                            controller.getTransportControls().playFromSearch(q, extras);
                         } else {
                             controller.getTransportControls().play();
                         }
-                        finished[0] = true;
-                        // Disconnect cleanly after Spotify/YT Music spins up playback headlessly
+
+                        // Verify actual player PlaybackState (never fooled by Jarvis TTS!)
                         mainH.postDelayed(() -> {
-                            try { mb.disconnect(); } catch (Throwable ignored) {}
-                        }, 3500L);
+                            if (finished[0]) return;
+                            if (isControllerPlaying(controller)) {
+                                finishSuccess.run();
+                                return;
+                            }
+                            if (!q.isEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                                try {
+                                    mb.search(q, null, new MediaBrowser.SearchCallback() {
+                                        @Override
+                                        public void onSearchResult(String query, Bundle sExtras, List<MediaBrowser.MediaItem> items) {
+                                            if (finished[0]) return;
+                                            if (items != null) {
+                                                for (MediaBrowser.MediaItem item : items) {
+                                                    if (item != null && item.isPlayable() && item.getMediaId() != null) {
+                                                        try {
+                                                            controller.getTransportControls().playFromMediaId(item.getMediaId(), extras);
+                                                            mainH.postDelayed(() -> {
+                                                                if (finished[0]) return;
+                                                                if (isControllerPlaying(controller) || isExternalMusicPlaybackActive(ctx)) {
+                                                                    finishSuccess.run();
+                                                                } else {
+                                                                    triggerFallback.run();
+                                                                }
+                                                            }, 1150L);
+                                                            return;
+                                                        } catch (Throwable ignored) {}
+                                                    }
+                                                }
+                                            }
+                                            triggerFallback.run();
+                                        }
+
+                                        @Override
+                                        public void onError(String query, Bundle sExtras) {
+                                            triggerFallback.run();
+                                        }
+                                    });
+                                    return;
+                                } catch (Throwable ignored) {}
+                            }
+                            if (isExternalMusicPlaybackActive(ctx)) {
+                                finishSuccess.run();
+                            } else {
+                                triggerFallback.run();
+                            }
+                        }, 1100L);
                     } catch (Throwable ignored) {
                         triggerFallback.run();
                     }
@@ -4469,6 +4642,54 @@ public class JarvisCommandHelper {
         } catch (Throwable ignored) {
             triggerFallback.run();
         }
+    }
+
+    public static String getPreferredMusicApp(Context ctx) {
+        if (ctx == null) return "spotify";
+        String val = ctx.getSharedPreferences("jarvis_prefs", Context.MODE_PRIVATE).getString("preferredMusicApp", "spotify");
+        return (val == null || val.trim().isEmpty()) ? "spotify" : val.trim().toLowerCase(Locale.US);
+    }
+
+    public static void setPreferredMusicApp(Context ctx, String appId) {
+        if (ctx == null) return;
+        String clean = (appId == null || appId.trim().isEmpty()) ? "spotify" : appId.trim().toLowerCase(Locale.US);
+        ctx.getSharedPreferences("jarvis_prefs", Context.MODE_PRIVATE).edit().putString("preferredMusicApp", clean).apply();
+    }
+
+    public static String checkMusicAppReady(Context ctx, String appId) {
+        if (ctx == null) return "not_installed";
+        String clean = (appId == null || appId.trim().isEmpty()) ? getPreferredMusicApp(ctx) : appId.trim().toLowerCase(Locale.US);
+        String pkg = "ytmusic".equals(clean) ? "com.google.android.apps.youtube.music"
+            : "youtube".equals(clean) ? "com.google.android.youtube"
+            : "com.spotify.music";
+        if (!isPackageInstalled(ctx, pkg)) return "not_installed";
+        if ("com.google.android.youtube".equals(pkg)) return "installed_ui_mode";
+        try {
+            Intent browseIntent = new Intent("android.media.browse.MediaBrowserService");
+            browseIntent.setPackage(pkg);
+            List<ResolveInfo> services = ctx.getPackageManager().queryIntentServices(browseIntent, 0);
+            if (services != null && !services.isEmpty()) {
+                return JarvisNotificationListenerService.isPermissionGranted(ctx) ? "headless_ready" : "installed_headless";
+            }
+        } catch (Throwable ignored) {}
+        return "installed_open_to_link";
+    }
+
+    public static boolean openMusicAppToConnect(Context ctx, String appId) {
+        if (ctx == null) return false;
+        String clean = (appId == null || appId.trim().isEmpty()) ? getPreferredMusicApp(ctx) : appId.trim().toLowerCase(Locale.US);
+        setPreferredMusicApp(ctx, clean);
+        String pkg = "ytmusic".equals(clean) ? "com.google.android.apps.youtube.music"
+            : "youtube".equals(clean) ? "com.google.android.youtube"
+            : "com.spotify.music";
+        try {
+            Intent launch = ctx.getPackageManager().getLaunchIntentForPackage(pkg);
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                return launchIntentSafely(ctx, launch);
+            }
+        } catch (Throwable ignored) {}
+        return false;
     }
 
     public static boolean playMusicOrMedia(Context ctx, String action, String songQuery) {
@@ -4499,91 +4720,153 @@ public class JarvisCommandHelper {
 
             if (q.isEmpty() && am != null) {
                 sendMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY);
-                if (am.isMusicActive()) {
+                if (isExternalMusicPlaybackActive(ctx)) {
                     return true;
                 }
             }
 
-            // Headless background playback FIRST (no unlock & no Spotify UI popup!)
+            final String prefMusic = getPreferredMusicApp(ctx);
             final boolean hasSpotify = isPackageInstalled(ctx, "com.spotify.music");
             final boolean hasYtMusic = isPackageInstalled(ctx, "com.google.android.apps.youtube.music");
-            final Runnable uiFallback = () -> runAfterUnlockOrNow(ctx, () -> {
-                if (!q.isEmpty()) {
-                    if (hasSpotify) {
-                        JarvisAccessibilityService.armSpotifyAutoPlay(q);
-                        boolean openedSpotify = false;
-                        try {
-                            Intent playIntent = new Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH);
-                            playIntent.setPackage("com.spotify.music");
-                            playIntent.putExtra(SearchManager.QUERY, q);
-                            playIntent.putExtra("android.intent.extra.user_query", q);
-                            playIntent.putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*");
-                            openedSpotify = launchIntentSafely(ctx, playIntent);
-                        } catch (Exception ignored) {}
-                        if (!openedSpotify) {
-                            try {
-                                Intent spSearch = new Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:" + Uri.encode(q)));
-                                spSearch.setPackage("com.spotify.music");
-                                openedSpotify = launchIntentSafely(ctx, spSearch);
-                            } catch (Exception ignored) {}
-                        }
-                        if (openedSpotify) {
-                            if (am != null) {
-                                new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                                    if (!am.isMusicActive() && !JarvisBackgroundService.isTtsSpeaking) sendMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY);
-                                }, 1400L);
-                            }
+            final boolean hasYouTube = isPackageInstalled(ctx, "com.google.android.youtube");
+
+            KeyguardManager kmNow = (KeyguardManager) ctx.getSystemService(Context.KEYGUARD_SERVICE);
+            PowerManager pmNow = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+            final boolean isLockedNow = (kmNow != null && kmNow.isKeyguardLocked())
+                || (pmNow != null && !pmNow.isInteractive());
+
+            // Strict preference order (fixes bug where ytmusic fell back to spotify first!)
+            final String[] orderedPkgs = "ytmusic".equals(prefMusic)
+                ? new String[]{ "com.google.android.apps.youtube.music", "com.spotify.music", "com.google.android.youtube" }
+                : "youtube".equals(prefMusic)
+                ? new String[]{ "com.google.android.youtube", "com.google.android.apps.youtube.music", "com.spotify.music" }
+                : new String[]{ "com.spotify.music", "com.google.android.apps.youtube.music", "com.google.android.youtube" };
+
+            final Handler mainH = new Handler(Looper.getMainLooper());
+            final Runnable uiFallback = () -> {
+                // On LOCK SCREEN: NEVER unlock the phone, open Spotify, search, or tap Play UI!
+                // Try direct background MediaSession & media key only when locked.
+                if (isLockedNow) {
+                    for (String pkg : orderedPkgs) {
+                        if (isPackageInstalled(ctx, pkg) && tryActiveMediaSessionPlay(ctx, pkg, q)) {
                             return;
                         }
                     }
-                    String[] fallbackPkgs = new String[]{
-                        "com.google.android.apps.youtube.music",
-                        "com.google.android.youtube"
-                    };
-                    for (String pkg : fallbackPkgs) {
-                        if (isPackageInstalled(ctx, pkg)) {
+                    if (am != null) sendMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY);
+                    return;
+                }
+
+                if (!q.isEmpty()) {
+                    for (String pkg : orderedPkgs) {
+                        if (!isPackageInstalled(ctx, pkg)) continue;
+                        if ("com.spotify.music".equals(pkg)) {
                             JarvisAccessibilityService.armSpotifyAutoPlay(q);
+                            boolean openedSpotify = false;
                             try {
                                 Intent playIntent = new Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH);
                                 playIntent.setPackage(pkg);
                                 playIntent.putExtra(SearchManager.QUERY, q);
+                                playIntent.putExtra("android.intent.extra.user_query", q);
                                 playIntent.putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*");
-                                if (launchIntentSafely(ctx, playIntent)) return;
+                                openedSpotify = launchIntentSafely(ctx, playIntent);
                             } catch (Exception ignored) {}
+                            if (!openedSpotify) {
+                                try {
+                                    Intent spSearch = new Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:" + Uri.encode(q)));
+                                    spSearch.setPackage(pkg);
+                                    openedSpotify = launchIntentSafely(ctx, spSearch);
+                                } catch (Exception ignored) {}
+                            }
+                            if (openedSpotify) {
+                                if (am != null) {
+                                    mainH.postDelayed(() -> {
+                                        if (!isExternalMusicPlaybackActive(ctx)) sendMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY);
+                                    }, 1600L);
+                                    mainH.postDelayed(() -> {
+                                        if (!isExternalMusicPlaybackActive(ctx)) sendMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY);
+                                    }, 3100L);
+                                }
+                                return;
+                            }
+                        } else if ("com.google.android.apps.youtube.music".equals(pkg)) {
+                            try {
+                                Intent playIntent = new Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH);
+                                playIntent.setPackage(pkg);
+                                playIntent.putExtra(SearchManager.QUERY, q);
+                                playIntent.putExtra("android.intent.extra.user_query", q);
+                                playIntent.putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*");
+                                if (launchIntentSafely(ctx, playIntent)) {
+                                    if (am != null) {
+                                        mainH.postDelayed(() -> {
+                                            if (!isExternalMusicPlaybackActive(ctx)) sendMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY);
+                                        }, 1700L);
+                                    }
+                                    return;
+                                }
+                            } catch (Exception ignored) {}
+                        } else if ("com.google.android.youtube".equals(pkg)) {
+                            JarvisAccessibilityService.armYouTubeAutoPlay(q);
+                            searchInApp(ctx, "youtube", q + " song", "https://www.youtube.com/results?search_query=" + Uri.encode(q), true);
+                            return;
                         }
                     }
-                    JarvisAccessibilityService.armSpotifyAutoPlay(q);
-                    searchInApp(ctx, "youtube", q + " song", "https://www.youtube.com/results?search_query=" + Uri.encode(q));
+                    searchInApp(ctx, "youtube", q + " song", "https://www.youtube.com/results?search_query=" + Uri.encode(q), true);
                     return;
                 }
-                if (hasSpotify) {
-                    JarvisAccessibilityService.armSpotifyAutoPlay("");
+                if (hasSpotify && "spotify".equals(prefMusic)) {
                     if (am != null) sendMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY);
                     Intent spotifyLaunch = ctx.getPackageManager().getLaunchIntentForPackage("com.spotify.music");
-                    if (spotifyLaunch != null) {
-                        launchIntentSafely(ctx, spotifyLaunch);
-                        return;
-                    }
+                    if (spotifyLaunch != null) launchIntentSafely(ctx, spotifyLaunch);
+                    return;
+                }
+                if (hasYtMusic && "ytmusic".equals(prefMusic)) {
+                    if (am != null) sendMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY);
+                    Intent ytLaunch = ctx.getPackageManager().getLaunchIntentForPackage("com.google.android.apps.youtube.music");
+                    if (ytLaunch != null) launchIntentSafely(ctx, ytLaunch);
+                    return;
                 }
                 if (am != null) sendMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY);
-            });
+            };
 
-            if (hasSpotify) {
-                tryHeadlessMediaBrowserPlay(ctx, "com.spotify.music", q, () -> {
-                    if (hasYtMusic && !q.isEmpty()) {
-                        tryHeadlessMediaBrowserPlay(ctx, "com.google.android.apps.youtube.music", q, uiFallback);
+            // 1. Try active MediaSession first (instant, zero unlock, zero app launch!)
+            final String primaryPkg = orderedPkgs[0];
+            if (isPackageInstalled(ctx, primaryPkg) && tryActiveMediaSessionPlay(ctx, primaryPkg, q)) {
+                if (am != null) {
+                    mainH.postDelayed(() -> {
+                        if (!isExternalMusicPlaybackActive(ctx)) {
+                            if ("com.spotify.music".equals(primaryPkg) || "com.google.android.apps.youtube.music".equals(primaryPkg)) {
+                                tryHeadlessMediaBrowserPlay(ctx, primaryPkg, q, null, uiFallback);
+                            } else {
+                                uiFallback.run();
+                            }
+                        }
+                    }, 1850L);
+                }
+                return true;
+            }
+
+            // 2. Try headless MediaBrowser (Spotify / YT Music) — plays DIRECTLY from lock screen!
+            final String headlessFirst = ("com.spotify.music".equals(primaryPkg) && hasSpotify)
+                ? "com.spotify.music"
+                : ("com.google.android.apps.youtube.music".equals(primaryPkg) && hasYtMusic)
+                ? "com.google.android.apps.youtube.music"
+                : null;
+            if (headlessFirst != null) {
+                final String headlessSecond = "com.spotify.music".equals(headlessFirst) && hasYtMusic
+                    ? "com.google.android.apps.youtube.music"
+                    : ("com.google.android.apps.youtube.music".equals(headlessFirst) && hasSpotify ? "com.spotify.music" : null);
+                tryHeadlessMediaBrowserPlay(ctx, headlessFirst, q, null, () -> {
+                    if (headlessSecond != null && isLockedNow) {
+                        tryHeadlessMediaBrowserPlay(ctx, headlessSecond, q, null, uiFallback);
                     } else {
                         uiFallback.run();
                     }
                 });
                 return true;
             }
-            if (hasYtMusic && !q.isEmpty()) {
-                tryHeadlessMediaBrowserPlay(ctx, "com.google.android.apps.youtube.music", q, uiFallback);
-                return true;
-            }
+
             uiFallback.run();
-            return true;
+            return hasYouTube || hasSpotify || hasYtMusic;
         } catch (Exception e) {
             return false;
         }
@@ -5469,7 +5752,7 @@ public class JarvisBackgroundService extends Service {
 
     private void maybeDispatchBusyCallWhatsApp() {
         try {
-            if (activeCallWaDispatched || !wasBusyCallInProgress) return;
+            if (activeCallWaDispatched || !wasBusyCallInProgress || pendingCallWasAnsweredOffhook) return;
             if (!JarvisCommandHelper.isBusyCallAutoEnabled(this) || !JarvisCommandHelper.isAutoWhatsAppAfterBusyCall(this)) {
                 return;
             }
@@ -5516,10 +5799,11 @@ public class JarvisBackgroundService extends Service {
             if (key.equals(waSentForCallKey) && (now - waSentForCallAtMs) < 25000L) {
                 return;
             }
+            // Only re-lock after sending if the phone was ACTUALLY locked before the call came in
+            final boolean shouldRelockAfterWa = wasLockedBeforeBusyCall;
             activeCallWaDispatched = true;
             wasBusyCallInProgress = false;
             wasLockedBeforeBusyCall = false;
-            final boolean shouldRelockAfterWa = true;
             waSentForCallKey = key;
             waSentForCallAtMs = now;
             final String targetNum = num;
@@ -5651,6 +5935,7 @@ public class JarvisBackgroundService extends Service {
 
                     if (TelephonyManager.EXTRA_STATE_IDLE.equals(state)) {
                         boolean hadBusy = wasBusyCallInProgress;
+                        boolean wasAnswered = pendingCallWasAnsweredOffhook;
                         lastCallState = TelephonyManager.EXTRA_STATE_IDLE;
                         isPhoneCallActive = false;
                         pendingCallWasAnsweredOffhook = false;
@@ -5664,13 +5949,16 @@ public class JarvisBackgroundService extends Service {
                             busyCallHardHangupRunnable = null;
                         }
                         JarvisCommandHelper.enableSpeakerForCall(JarvisBackgroundService.this, false);
-                        if (hadBusy && !activeCallWaDispatched && JarvisCommandHelper.isBusyCallAutoEnabled(JarvisBackgroundService.this)) {
+                        if (hadBusy && !wasAnswered && !activeCallWaDispatched && JarvisCommandHelper.isBusyCallAutoEnabled(JarvisBackgroundService.this)) {
                             if (JarvisCommandHelper.isAutoWhatsAppAfterBusyCall(JarvisBackgroundService.this)) {
                                 mainHandler.postDelayed(() -> maybeDispatchBusyCallWhatsApp(), 350L);
                             } else if (wasLockedBeforeBusyCall) {
                                 wasLockedBeforeBusyCall = false;
                                 mainHandler.postDelayed(JarvisAccessibilityService::lockPhoneScreenNow, 380L);
                             }
+                        } else if (wasAnswered) {
+                            wasBusyCallInProgress = false;
+                            wasLockedBeforeBusyCall = false;
                         }
                         mainHandler.postDelayed(() -> {
                             syncListeningPipeline();
@@ -5682,6 +5970,9 @@ public class JarvisBackgroundService extends Service {
                         lastCallState = state;
                         isPhoneCallActive = true;
                         pendingCallWasAnsweredOffhook = true;
+                        // Call was actually answered by the user -> NEVER send Busy WhatsApp reply when it ends!
+                        wasBusyCallInProgress = false;
+                        wasLockedBeforeBusyCall = false;
                         callAnnouncementFinishedForCall = true;
                         pendingBusyCallMessage = "";
                         stopStandbyGateSync();
@@ -6469,12 +6760,22 @@ public class JarvisBackgroundService extends Service {
                 activeSpeechWindowUntilMs = 0L;
                 manualWindowUntilMs = 0L;
                 suppressBargeInForMediaLaunch = true;
-                showOrbIfChanged(isHindi ? "ओनर की आवाज मैच नहीं हुई" : "Owner voice did not match", false);
-                speakInBackground(
-                    isHindi ? "ओनर की आवाज मैच नहीं हुई। फोन लॉक ही रहेगा।" : "Owner voice did not match. Access denied.",
-                    1.04f,
-                    false
-                );
+                boolean unclearCapture = "no_speech".equals(reason) || "mic_unavailable".equals(reason) || "error".equals(reason);
+                if (unclearCapture) {
+                    showOrbIfChanged(isHindi ? "आवाज़ साफ़ नहीं आई, सर" : "Didn't catch that clearly, Sir", false);
+                    speakInBackground(
+                        isHindi ? "माफ़ कीजिए सर, आवाज़ साफ़ नहीं आई। कृपया एक बार फिर बोलिए।" : "Pardon me, Sir—I did not catch your voice clearly. Please try once more.",
+                        1.05f,
+                        false
+                    );
+                } else {
+                    showOrbIfChanged(isHindi ? "ओनर की आवाज मैच नहीं हुई" : "Owner voice did not match", false);
+                    speakInBackground(
+                        isHindi ? "क्षमा कीजिए, ओनर की आवाज सत्यापित नहीं हुई। फोन सुरक्षित रूप से लॉक रहेगा।" : "Apologies—owner voice was not verified. The device remains locked.",
+                        1.04f,
+                        false
+                    );
+                }
             }
         });
     }
@@ -6884,10 +7185,10 @@ public class JarvisBackgroundService extends Service {
             if (minBuf <= 0) minBuf = 3200;
             int bufBytes = Math.max(minBuf, 4096);
 
-            // Try CAMCORDER (hardware far-field + AGC on Samsung/Redmi), MIC, then VOICE_RECOGNITION
+            // Prefer VOICE_RECOGNITION first (official Android far-field assistant input — avoids Samsung CAMCORDER conflicts during Reels/screen-off)
             int[] sources = preferMicSourceInVad
-                ? new int[]{ MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.CAMCORDER, MediaRecorder.AudioSource.VOICE_RECOGNITION }
-                : new int[]{ MediaRecorder.AudioSource.CAMCORDER, MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.VOICE_RECOGNITION };
+                ? new int[]{ MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.CAMCORDER }
+                : new int[]{ MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.CAMCORDER };
             for (int src : sources) {
                 try {
                     AudioRecord candidate = new AudioRecord(
@@ -7041,15 +7342,16 @@ public class JarvisBackgroundService extends Service {
                 double rawZcr = (double) rawZc / processedCount;
 
                 if (mediaActiveNow) {
-                    double mediaMult = 2.65 + (Math.min(4, mediaFalseTriggerLevel) * 0.55);
-                    double mediaTrig = Math.max(0.045, Math.min(0.65, mediaFloor * mediaMult));
+                    // Responsive media/Instagram Reels gate so "Hey Jarvis" breaks through cleanly without false loops
+                    double mediaMult = 1.65 + (Math.min(3, mediaFalseTriggerLevel) * 0.25);
+                    double mediaTrig = Math.max(0.022, Math.min(0.18, mediaFloor * mediaMult));
                     boolean validMediaSpeech = rawRms > mediaTrig
-                        && rawZcr >= 0.020
-                        && rawZcr <= 0.48
-                        && diffRms > (rawRms * 0.20);
+                        && rawZcr >= 0.014
+                        && rawZcr <= 0.56
+                        && diffRms > (rawRms * 0.12);
                     if (validMediaSpeech) {
                         speechStreak++;
-                        if (speechStreak >= 3) {
+                        if (speechStreak >= 2) {
                             JarvisVoiceAuth.feedRollingStandbyAudio(ringBuf, ringWritePos, ringTotalCollected);
                             voiceTriggered = true;
                             break;
@@ -7057,9 +7359,9 @@ public class JarvisBackgroundService extends Service {
                     } else {
                         if (speechStreak > 0) speechStreak--;
                         if (rawRms > 0.0005) {
-                            mediaFloor = mediaFloor * 0.92 + rawRms * 0.08;
+                            mediaFloor = mediaFloor * 0.90 + rawRms * 0.10;
                             if (mediaFloor < 0.0020) mediaFloor = 0.0020;
-                            if (mediaFloor > 0.85) mediaFloor = 0.85;
+                            if (mediaFloor > 0.22) mediaFloor = 0.22;
                         }
                     }
                 } else {
@@ -7116,9 +7418,11 @@ public class JarvisBackgroundService extends Service {
                 try { localRec.release(); } catch (Throwable ignored) {}
             }
             if (openFailed) {
-                standbyGateFailCount = Math.min(standbyGateFailCount + 1, 10);
-                vadMicBlockedBySystem = true;
-                long backoffMs = standbyGateFailCount <= 1 ? 15000L : (standbyGateFailCount == 2 ? 30000L : 60000L);
+                standbyGateFailCount = Math.min(standbyGateFailCount + 1, 6);
+                preferMicSourceInVad = !preferMicSourceInVad;
+                // Only show paused state briefly on repeated failures; auto-retry fast so Samsung One UI never gets stuck
+                vadMicBlockedBySystem = standbyGateFailCount >= 2;
+                long backoffMs = standbyGateFailCount <= 1 ? 2500L : (standbyGateFailCount == 2 ? 5000L : 10000L);
                 vadGateCooldownUntilMs = System.currentTimeMillis() + backoffMs;
             }
             if (voiceTriggered && mainHandler != null && shouldListenNow() && !isVoiceAuthSampling && !isTtsSpeaking) {
@@ -7530,7 +7834,7 @@ public class JarvisBackgroundService extends Service {
             return "Cool Standby Mode (Mic Off) • Tap Wake JARVIS anytime";
         }
         if (vadMicBlockedBySystem) {
-            return "Mic paused (system restricted) • Open JARVIS to resume";
+            return "Always-On Standby • Reconnecting mic automatically...";
         }
         if (!isActivityVisible && System.currentTimeMillis() >= bgCommandWindowUntil && !isSafeToPollMicInBackground()) {
             return "Standby (Paused cleanly during call / screen off)";
@@ -8907,14 +9211,14 @@ public class JarvisBackgroundService extends Service {
                 String songReply;
                 if ("play".equals(action)) {
                     if (songQuery.isEmpty()) {
-                        songReply = isHindi ? "हाँ भाई, गाना चला रहा हूँ।" : "Got it bro, playing music.";
+                        songReply = isHindi ? "जी सर, म्यूजिक चला रहा हूँ।" : "Right away, Sir. Playing music now.";
                     } else {
-                        songReply = isHindi ? ("हाँ भाई, " + songQuery + " चला रहा हूँ।") : ("Playing " + songQuery + ".");
+                        songReply = isHindi ? ("जी सर, " + songQuery + " चला रहा हूँ।") : ("Right away, Sir. Playing " + songQuery + ".");
                     }
                 } else {
-                    songReply = isHindi ? "हो गया भाई।" : "Done.";
+                    songReply = isHindi ? "हो गया सर।" : "Done, Sir.";
                 }
-                speakInBackground(songReply, 1.15f);
+                speakInBackground(songReply, 1.12f);
                 JarvisCommandHelper.playMusicOrMedia(this, action, songQuery);
             });
             return;
@@ -12400,6 +12704,40 @@ public class JarvisAccessibilityService extends AccessibilityService {
         if (root == null) return;
 
         try {
+            // Abort immediately (don't freeze 35s!) if WhatsApp says the number isn't on WhatsApp or invalid
+            StringBuilder screenCheck = new StringBuilder();
+            collectNodeTextBrief(root, screenCheck, 0);
+            String screenLower = screenCheck.toString().toLowerCase(Locale.ROOT);
+            boolean isWaFailureDialog = screenLower.contains("isn't on whatsapp")
+                || screenLower.contains("is not on whatsapp")
+                || screenLower.contains("not on whatsapp")
+                || screenLower.contains("invalid phone number")
+                || screenLower.contains("phone number shared via url is invalid")
+                || screenLower.contains("couldn't find")
+                || screenLower.contains("invite to whatsapp");
+            if (isWaFailureDialog) {
+                final boolean relockNow = pendingRelockAfterWhatsAppSend;
+                pendingWhatsAppSend = false;
+                whatsappSendDispatched = true;
+                waSendVerificationPending = false;
+                pendingRelockAfterWhatsAppSend = false;
+                pendingMessageText = "";
+                pendingContactName = "";
+                hasPickedWhatsAppShare = false;
+                handler.removeCallbacks(whatsappRetryPollRunnable);
+                handler.removeCallbacks(hardSecurityRelockRunnable);
+                AccessibilityNodeInfo okBtn = findClickableByTextOrDescContains(root, "ok");
+                if (okBtn != null) okBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                JarvisFloatingOrb.setProgrammaticTapActive(false);
+                JarvisFloatingOrb.hideSecureTouchShield();
+                if (relockNow) {
+                    JarvisFloatingOrb.hideNow();
+                    performGlobalAction(GLOBAL_ACTION_HOME);
+                    handler.postDelayed(JarvisAccessibilityService::lockPhoneScreenNow, 260L);
+                }
+                return;
+            }
+
             AccessibilityNodeInfo entry = findEditableById(root, pkg + ":id/entry");
             if (entry == null) entry = findEditableById(root, "com.whatsapp:id/entry");
             if (entry == null) entry = findEditableById(root, "com.whatsapp.w4b:id/entry");
@@ -14782,6 +15120,27 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public boolean setOwnerCommandShieldEnabled(boolean enabled) {
             return JarvisVoiceAuth.setOwnerCommandShieldEnabled(MainActivity.this, enabled);
+        }
+
+        @JavascriptInterface
+        public boolean setPreferredMusicApp(String appId) {
+            JarvisCommandHelper.setPreferredMusicApp(MainActivity.this, appId);
+            return true;
+        }
+
+        @JavascriptInterface
+        public String getPreferredMusicApp() {
+            return JarvisCommandHelper.getPreferredMusicApp(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public boolean openMusicAppToConnect(String appId) {
+            return JarvisCommandHelper.openMusicAppToConnect(MainActivity.this, appId);
+        }
+
+        @JavascriptInterface
+        public String checkMusicAppReady(String appId) {
+            return JarvisCommandHelper.checkMusicAppReady(MainActivity.this, appId);
         }
 
         @JavascriptInterface

@@ -338,8 +338,8 @@ export const SearchModal: React.FC<SearchModalProps> = ({
         jarvisAudio.playTaskSuccess();
       } else {
         finishWithResult({
-          spokenText: `No instant summary returned for "${clean}". Tap "Open on Google" below for full web results.`,
-          englishText: `Open Google web results for "${clean}".`,
+          spokenText: `Sir, I could not fetch an instant summary for "${clean}" right now. For full details, tap Open on Google below.`,
+          englishText: `For full details on "${clean}", tap Open on Google below.`,
         });
       }
     } finally {

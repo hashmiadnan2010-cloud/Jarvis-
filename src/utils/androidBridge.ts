@@ -41,6 +41,10 @@ interface JarvisAndroidInterface {
   testOwnerVoiceMatch?: () => boolean;
   setOwnerVoiceLockEnabled?: (enabled: boolean) => boolean;
   setOwnerCommandShieldEnabled?: (enabled: boolean) => boolean;
+  setPreferredMusicApp?: (appId: string) => boolean;
+  getPreferredMusicApp?: () => string;
+  openMusicAppToConnect?: (appId: string) => boolean;
+  checkMusicAppReady?: (appId: string) => string;
   clearOwnerVoiceProfile?: () => boolean;
   answerIncomingCall?: (spokenReason: string) => string;
   endActivePhoneCall?: () => string;
@@ -618,6 +622,82 @@ export function importOwnerVoiceFromMedia(): boolean {
   if (typeof window === 'undefined' || !window.JarvisAndroid?.importOwnerVoiceFromMedia) return false;
   try {
     return Boolean(window.JarvisAndroid.importOwnerVoiceFromMedia());
+  } catch {
+    return false;
+  }
+}
+
+export type PreferredMusicAppId = 'spotify' | 'ytmusic' | 'youtube';
+
+export function getPreferredMusicApp(): PreferredMusicAppId {
+  if (typeof window !== 'undefined') {
+    try {
+      const nativeVal = window.JarvisAndroid?.getPreferredMusicApp?.();
+      if (nativeVal === 'spotify' || nativeVal === 'ytmusic' || nativeVal === 'youtube') {
+        return nativeVal;
+      }
+      const saved = localStorage.getItem('jarvis_preferred_music_app');
+      if (saved === 'spotify' || saved === 'ytmusic' || saved === 'youtube') {
+        return saved;
+      }
+    } catch {}
+  }
+  return 'spotify';
+}
+
+export function setPreferredMusicApp(appId: PreferredMusicAppId): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    localStorage.setItem('jarvis_preferred_music_app', appId);
+    if (window.JarvisAndroid?.setPreferredMusicApp) {
+      return Boolean(window.JarvisAndroid.setPreferredMusicApp(appId));
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export type MusicAppReadyStatus =
+  | 'headless_ready'
+  | 'installed_headless'
+  | 'installed_ui_mode'
+  | 'installed_open_to_link'
+  | 'not_installed'
+  | 'web_preview';
+
+export function checkMusicAppReady(appId: PreferredMusicAppId): MusicAppReadyStatus {
+  if (typeof window === 'undefined') return 'web_preview';
+  try {
+    const res = String(window.JarvisAndroid?.checkMusicAppReady?.(appId) || '');
+    if (
+      res === 'headless_ready' ||
+      res === 'installed_headless' ||
+      res === 'installed_ui_mode' ||
+      res === 'installed_open_to_link' ||
+      res === 'not_installed'
+    ) {
+      return res;
+    }
+  } catch {}
+  return 'web_preview';
+}
+
+export function openMusicAppToConnect(appId: PreferredMusicAppId): boolean {
+  setPreferredMusicApp(appId);
+  if (typeof window === 'undefined') return false;
+  try {
+    if (window.JarvisAndroid?.openMusicAppToConnect) {
+      return Boolean(window.JarvisAndroid.openMusicAppToConnect(appId));
+    }
+    const url =
+      appId === 'ytmusic'
+        ? 'https://music.youtube.com'
+        : appId === 'youtube'
+        ? 'https://www.youtube.com'
+        : 'https://open.spotify.com';
+    openExternalWebOrApp(url);
+    return true;
   } catch {
     return false;
   }
@@ -1416,10 +1496,23 @@ export function controlNativeMusicPlayback(
       console.warn('Native playMusicOrMedia failed:', e);
     }
   }
+  const pref = getPreferredMusicApp();
   if (songQuery) {
-    searchInsidePhoneApp('spotify', songQuery);
+    searchInsidePhoneApp(pref, songQuery);
   } else {
-    openAnyPhoneApp('spotify', 'com.spotify.music', 'https://open.spotify.com');
+    const pkg =
+      pref === 'ytmusic'
+        ? 'com.google.android.apps.youtube.music'
+        : pref === 'youtube'
+        ? 'com.google.android.youtube'
+        : 'com.spotify.music';
+    const url =
+      pref === 'ytmusic'
+        ? 'https://music.youtube.com'
+        : pref === 'youtube'
+        ? 'https://www.youtube.com'
+        : 'https://open.spotify.com';
+    openAnyPhoneApp(pref, pkg, url);
   }
   return 'web_fallback';
 }
