@@ -34,6 +34,10 @@ interface JarvisAndroidInterface {
   saveDeviceLockPin?: (pin: string) => boolean;
   hasDeviceLockPin?: () => boolean;
   unlockPhoneScreen?: () => string;
+  saveOwnerFacePhoto?: (dataUrl: string) => string;
+  verifyOwnerFacePhoto?: (dataUrl: string) => string;
+  clearOwnerFacePhoto?: () => boolean;
+  setFaceWakeUnlockEnabled?: (enabled: boolean) => boolean;
   lockPhoneScreen?: () => string;
   enrollOwnerVoice?: () => boolean;
   enrollOwnerVoiceTone?: (toneLabel: string) => boolean;
@@ -329,6 +333,8 @@ export interface AndroidBackgroundStatus {
   screenBreakMinutes: number;
   screenBreakMessage: string;
   customSuggestionsJson: string;
+  hasOwnerFaceProfile?: boolean;
+  faceWakeUnlockEnabled?: boolean;
   customServerUrl?: string;
 }
 
@@ -403,6 +409,8 @@ export function getAndroidBackgroundStatus(): AndroidBackgroundStatus {
     screenBreakMinutes: webCoach.breakMinutes,
     screenBreakMessage: webCoach.message,
     customSuggestionsJson: webCoach.suggestionsJson,
+    hasOwnerFaceProfile: typeof window !== 'undefined' && Boolean(localStorage.getItem('jarvis_owner_face_vector_v1')),
+    faceWakeUnlockEnabled: typeof window !== 'undefined' && localStorage.getItem('jarvis_face_wake_enabled_v1') === 'true',
   };
   if (typeof window === 'undefined' || !window.JarvisAndroid?.getBackgroundStatus) {
     return fallback;
@@ -442,6 +450,8 @@ export function getAndroidBackgroundStatus(): AndroidBackgroundStatus {
       screenBreakMinutes: Math.max(1, Number(parsed.screenBreakMinutes || 25)),
       screenBreakMessage: String(parsed.screenBreakMessage || webCoach.message),
       customSuggestionsJson: String(parsed.customSuggestionsJson || webCoach.suggestionsJson),
+      hasOwnerFaceProfile: Boolean(parsed.hasOwnerFaceProfile),
+      faceWakeUnlockEnabled: Boolean(parsed.faceWakeUnlockEnabled),
       customServerUrl: String(parsed.customServerUrl || ''),
     };
   } catch {
@@ -1851,3 +1861,141 @@ export function stopNativeLiveScreenShare(): boolean {
   }
 }
 
+// --- On-Device Owner Face Scan Helpers (Android JarvisFaceAuth + Web Canvas Descriptor Fallback) ---
+const WEB_FACE_VEC_KEY = 'jarvis_owner_face_vector_v1';
+const WEB_FACE_THUMB_KEY = 'jarvis_owner_face_thumb_v1';
+const WEB_FACE_ENABLED_KEY = 'jarvis_face_wake_enabled_v1';
+
+async function extractWebFaceVector(dataUrl: string): Promise<number[] | null> {
+  return new Promise((resolve) => {
+    try {
+      const img = new Image();
+      img.onload = () => {
+        const size = 8;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return resolve(null);
+        const minSide = Math.min(img.width, img.height);
+        const sx = (img.width - minSide) / 2;
+        const sy = Math.max(0, (img.height - minSide) / 3);
+        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+        const px = ctx.getImageData(0, 0, size, size).data;
+        const dim = size * size;
+        const lum = new Array<number>(dim);
+        const vec = new Array<number>(dim * 4).fill(0);
+        let lumSum = 0;
+        for (let i = 0; i < dim; i++) {
+          const r = px[i * 4] / 255;
+          const g = px[i * 4 + 1] / 255;
+          const b = px[i * 4 + 2] / 255;
+          const l = 0.299 * r + 0.587 * g + 0.114 * b;
+          lum[i] = l;
+          lumSum += l;
+          vec[dim + i] = r - g;
+          vec[dim * 2 + i] = 0.5 * (r + g) - b;
+        }
+        const mean = lumSum / dim;
+        for (let y = 0; y < size; y++) {
+          for (let x = 0; x < size; x++) {
+            const idx = y * size + x;
+            vec[idx] = lum[idx] - mean;
+            const right = x + 1 < size ? lum[idx + 1] : lum[idx];
+            const down = y + 1 < size ? lum[idx + size] : lum[idx];
+            vec[dim * 3 + idx] = Math.abs(right - lum[idx]) + Math.abs(down - lum[idx]);
+          }
+        }
+        const norm = Math.sqrt(Math.max(1e-8, vec.reduce((s, v) => s + v * v, 0)));
+        resolve(vec.map((v) => v / norm));
+      };
+      img.onerror = () => resolve(null);
+      img.src = dataUrl;
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export function getSavedOwnerFaceThumb(): string {
+  try {
+    return localStorage.getItem(WEB_FACE_THUMB_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export async function saveOwnerFaceProfile(
+  dataUrl: string
+): Promise<{ ok: boolean; faceDetected?: boolean; reason?: string }> {
+  try {
+    localStorage.setItem(WEB_FACE_THUMB_KEY, dataUrl.slice(0, 120000));
+  } catch {}
+  if (typeof window !== 'undefined' && window.JarvisAndroid?.saveOwnerFacePhoto) {
+    try {
+      const parsed = JSON.parse(window.JarvisAndroid.saveOwnerFacePhoto(dataUrl) || '{}');
+      if (parsed.ok) {
+        try { localStorage.setItem(WEB_FACE_VEC_KEY, 'native'); } catch {}
+      }
+      return { ok: Boolean(parsed.ok), faceDetected: Boolean(parsed.faceDetected), reason: parsed.reason };
+    } catch {
+      return { ok: false, reason: 'native_error' };
+    }
+  }
+  const vec = await extractWebFaceVector(dataUrl);
+  if (!vec) return { ok: false, reason: 'extract_failed' };
+  try {
+    localStorage.setItem(WEB_FACE_VEC_KEY, JSON.stringify(vec));
+  } catch {}
+  return { ok: true, faceDetected: true };
+}
+
+export async function verifyOwnerFaceLive(
+  dataUrl: string
+): Promise<{ matched: boolean; score: number; reason?: string }> {
+  if (typeof window !== 'undefined' && window.JarvisAndroid?.verifyOwnerFacePhoto) {
+    try {
+      const parsed = JSON.parse(window.JarvisAndroid.verifyOwnerFacePhoto(dataUrl) || '{}');
+      return {
+        matched: Boolean(parsed.matched),
+        score: Number(parsed.score || 0),
+        reason: String(parsed.reason || ''),
+      };
+    } catch {
+      return { matched: false, score: 0, reason: 'native_error' };
+    }
+  }
+  const raw = localStorage.getItem(WEB_FACE_VEC_KEY);
+  if (!raw || raw === 'native') return { matched: false, score: 0, reason: 'not_enrolled' };
+  const stored = JSON.parse(raw) as number[];
+  const live = await extractWebFaceVector(dataUrl);
+  if (!live || stored.length !== live.length) return { matched: false, score: 0, reason: 'extract_failed' };
+  let dot = 0;
+  for (let i = 0; i < live.length; i++) dot += live[i] * stored[i];
+  const score = Math.max(0, Math.min(100, Math.round(dot * 100)));
+  return { matched: dot >= 0.68, score, reason: dot >= 0.68 ? 'owner_face_verified' : 'face_mismatch' };
+}
+
+export function clearOwnerFaceProfile(): boolean {
+  try {
+    localStorage.removeItem(WEB_FACE_VEC_KEY);
+    localStorage.removeItem(WEB_FACE_THUMB_KEY);
+    localStorage.setItem(WEB_FACE_ENABLED_KEY, 'false');
+  } catch {}
+  try {
+    window.JarvisAndroid?.clearOwnerFacePhoto?.();
+  } catch {}
+  return true;
+}
+
+export function setOwnerFaceWakeUnlockEnabled(enabled: boolean): boolean {
+  try {
+    localStorage.setItem(WEB_FACE_ENABLED_KEY, enabled ? 'true' : 'false');
+  } catch {}
+  try {
+    if (window.JarvisAndroid?.setFaceWakeUnlockEnabled) {
+      return Boolean(window.JarvisAndroid.setFaceWakeUnlockEnabled(enabled));
+    }
+  } catch {}
+  return true;
+}

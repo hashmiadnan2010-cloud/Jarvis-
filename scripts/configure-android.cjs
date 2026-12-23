@@ -840,10 +840,10 @@ public class JarvisVoiceAuth {
 
     public static double getMatchedThreshold(Context ctx) {
         int cnt = getOwnerProfileSampleCount(ctx);
-        // Calibrated for tilt-invariant vocal-tract formant matching across loud, soft, low, angry, sleepy tones
-        if (cnt >= 4) return 0.47;
-        if (cnt >= 2) return 0.49;
-        return 0.52;
+        // Calibrated for noisy real-world rooms, college echo, and emotional/tone variations while still rejecting distinct strangers
+        if (cnt >= 4) return 0.40;
+        if (cnt >= 2) return 0.43;
+        return 0.46;
     }
 
     public static void feedRollingStandbyAudio(short[] ringBuf, int writePos, int totalCollected) {
@@ -899,7 +899,7 @@ public class JarvisVoiceAuth {
                 }
             }
         }
-        double threshold = Math.max(0.45, getMatchedThreshold(appCtx) - 0.02);
+        double threshold = Math.max(0.38, getMatchedThreshold(appCtx) - 0.03);
         if (bestScore >= threshold) {
             markOwnerVerifiedNow();
             return true;
@@ -2091,12 +2091,212 @@ public class JarvisVoiceAuth {
         double pitchSim = Math.exp(-semitones / 28.0);
         double zcrSim = Math.exp(-Math.abs(storedZcr - liveZcr) / 0.22);
         double brightSim = Math.exp(-Math.abs(storedBright - liveBright) / 0.65);
-        double hnrSim = Math.exp(-Math.abs(storedHnr - liveHnr) / 0.70);
-        return (contrastSim * 0.66) + (spectralSim * 0.22) + (pitchSim * 0.04) + (brightSim * 0.03) + (zcrSim * 0.03) + (hnrSim * 0.02);
+        double hnrSim = Math.exp(-Math.abs(storedHnr - liveHnr) / 0.75);
+        return (contrastSim * 0.56) + (spectralSim * 0.34) + (pitchSim * 0.04) + (brightSim * 0.02) + (zcrSim * 0.02) + (hnrSim * 0.02);
     }
 }
 `;
 fs.writeFileSync(voiceAuthPath, voiceAuthCode);
+
+// 3a-2. Generate JarvisFaceAuth.java (pure built-in Android Bitmap + FaceDetector; ZERO extra Gradle dependencies)
+const faceAuthPath = path.join(javaDir, 'JarvisFaceAuth.java');
+const faceAuthCode = `package com.jarvis.assistant;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.PointF;
+import android.media.FaceDetector;
+import android.util.Base64;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+public class JarvisFaceAuth {
+    private static final String PREF_NAME = "jarvis_face_auth";
+    private static final String KEY_VECTOR = "owner_face_vector";
+    private static final String KEY_ENABLED = "face_wake_unlock_enabled";
+    private static final int GRID_SIZE = 8; // 8x8 luminance + R-G + B-Y + edge = 256 normalized dims
+
+    public static boolean hasOwnerFace(Context ctx) {
+        if (ctx == null) return false;
+        String raw = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).getString(KEY_VECTOR, "");
+        return raw != null && raw.length() > 20;
+    }
+
+    public static boolean isFaceWakeUnlockEnabled(Context ctx) {
+        if (ctx == null) return false;
+        return ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).getBoolean(KEY_ENABLED, false);
+    }
+
+    public static boolean setFaceWakeUnlockEnabled(Context ctx, boolean enabled) {
+        if (ctx == null) return false;
+        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_ENABLED, enabled).apply();
+        return true;
+    }
+
+    public static boolean clearOwnerFace(Context ctx) {
+        if (ctx == null) return false;
+        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit().remove(KEY_VECTOR).putBoolean(KEY_ENABLED, false).apply();
+        return true;
+    }
+
+    private static Bitmap decodeDataUrl(String dataUrl) {
+        if (dataUrl == null || dataUrl.trim().isEmpty()) return null;
+        try {
+            String clean = dataUrl.trim();
+            int comma = clean.indexOf(',');
+            if (comma >= 0) clean = clean.substring(comma + 1);
+            byte[] bytes = Base64.decode(clean, Base64.DEFAULT);
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inPreferredConfig = Bitmap.Config.RGB_565;
+            Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+            if (bmp == null) return null;
+            int maxDim = 320;
+            int w = bmp.getWidth();
+            int h = bmp.getHeight();
+            if (w > maxDim || h > maxDim) {
+                float scale = Math.min((float) maxDim / w, (float) maxDim / h);
+                int nw = Math.max(32, Math.round(w * scale));
+                int nh = Math.max(32, Math.round(h * scale));
+                Bitmap scaled = Bitmap.createScaledBitmap(bmp, nw, nh, true);
+                if (scaled != bmp) bmp.recycle();
+                return scaled;
+            }
+            return bmp;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static float[] extractFaceDescriptor(Bitmap input, boolean[] faceFoundOut) {
+        if (input == null) return null;
+        Bitmap work = input;
+        if (work.getWidth() % 2 != 0) {
+            work = Bitmap.createScaledBitmap(work, Math.max(16, work.getWidth() - 1), work.getHeight(), true);
+        }
+        Bitmap crop = work;
+        boolean found = false;
+        try {
+            Bitmap rgb565 = work.getConfig() == Bitmap.Config.RGB_565 ? work : work.copy(Bitmap.Config.RGB_565, false);
+            if (rgb565 != null) {
+                FaceDetector detector = new FaceDetector(rgb565.getWidth(), rgb565.getHeight(), 1);
+                FaceDetector.Face[] faces = new FaceDetector.Face[1];
+                int n = detector.findFaces(rgb565, faces);
+                if (n > 0 && faces[0] != null) {
+                    found = true;
+                    PointF mid = new PointF();
+                    faces[0].getMidPoint(mid);
+                    float eyeDist = faces[0].eyesDistance();
+                    int side = Math.max(32, Math.round(eyeDist * 2.8f));
+                    int left = Math.max(0, Math.round(mid.x - side / 2f));
+                    int top = Math.max(0, Math.round(mid.y - side * 0.44f));
+                    int cw = Math.min(side, rgb565.getWidth() - left);
+                    int ch = Math.min(side, rgb565.getHeight() - top);
+                    if (cw >= 24 && ch >= 24) {
+                        crop = Bitmap.createBitmap(rgb565, left, top, cw, ch);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        if (faceFoundOut != null && faceFoundOut.length > 0) faceFoundOut[0] = found;
+        if (crop == work) {
+            int minS = Math.min(work.getWidth(), work.getHeight());
+            int x = (work.getWidth() - minS) / 2;
+            int y = Math.max(0, (work.getHeight() - minS) / 3);
+            crop = Bitmap.createBitmap(work, x, Math.min(y, work.getHeight() - minS), minS, minS);
+        }
+        Bitmap small = Bitmap.createScaledBitmap(crop, GRID_SIZE, GRID_SIZE, true);
+        int dim = GRID_SIZE * GRID_SIZE;
+        float[] vec = new float[dim * 4];
+        float lumSum = 0f;
+        float[] lum = new float[dim];
+        for (int y = 0; y < GRID_SIZE; y++) {
+            for (int x = 0; x < GRID_SIZE; x++) {
+                int p = small.getPixel(x, y);
+                float r = ((p >> 16) & 0xff) / 255f;
+                float g = ((p >> 8) & 0xff) / 255f;
+                float b = (p & 0xff) / 255f;
+                float l = 0.299f * r + 0.587f * g + 0.114f * b;
+                int idx = y * GRID_SIZE + x;
+                lum[idx] = l;
+                lumSum += l;
+                vec[dim + idx] = r - g;
+                vec[dim * 2 + idx] = (0.5f * (r + g)) - b;
+            }
+        }
+        float meanLum = lumSum / dim;
+        for (int y = 0; y < GRID_SIZE; y++) {
+            for (int x = 0; x < GRID_SIZE; x++) {
+                int idx = y * GRID_SIZE + x;
+                vec[idx] = lum[idx] - meanLum;
+                float right = x + 1 < GRID_SIZE ? lum[idx + 1] : lum[idx];
+                float down = y + 1 < GRID_SIZE ? lum[idx + GRID_SIZE] : lum[idx];
+                vec[dim * 3 + idx] = Math.abs(right - lum[idx]) + Math.abs(down - lum[idx]);
+            }
+        }
+        double normSq = 0.0;
+        for (float v : vec) normSq += v * v;
+        double norm = Math.sqrt(Math.max(1e-8, normSq));
+        for (int i = 0; i < vec.length; i++) vec[i] = (float) (vec[i] / norm);
+        return vec;
+    }
+
+    public static String saveOwnerFaceBase64(Context ctx, String dataUrl) {
+        JSONObject out = new JSONObject();
+        try {
+            if (ctx == null) { out.put("ok", false); out.put("reason", "no_context"); return out.toString(); }
+            Bitmap bmp = decodeDataUrl(dataUrl);
+            if (bmp == null) { out.put("ok", false); out.put("reason", "decode_failed"); return out.toString(); }
+            boolean[] found = new boolean[1];
+            float[] vec = extractFaceDescriptor(bmp, found);
+            if (vec == null) { out.put("ok", false); out.put("reason", "extract_failed"); return out.toString(); }
+            JSONArray arr = new JSONArray();
+            for (float v : vec) arr.put(Math.round(v * 10000.0) / 10000.0);
+            ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit().putString(KEY_VECTOR, arr.toString()).apply();
+            out.put("ok", true);
+            out.put("faceDetected", found[0]);
+        } catch (Throwable e) {
+            try { out.put("ok", false); out.put("reason", "error"); } catch (Throwable ignored) {}
+        }
+        return out.toString();
+    }
+
+    public static String verifyFaceBase64(Context ctx, String dataUrl) {
+        JSONObject out = new JSONObject();
+        try {
+            if (ctx == null || !hasOwnerFace(ctx)) {
+                out.put("matched", false); out.put("score", 0); out.put("reason", "not_enrolled");
+                return out.toString();
+            }
+            Bitmap bmp = decodeDataUrl(dataUrl);
+            if (bmp == null) {
+                out.put("matched", false); out.put("score", 0); out.put("reason", "decode_failed");
+                return out.toString();
+            }
+            boolean[] found = new boolean[1];
+            float[] live = extractFaceDescriptor(bmp, found);
+            JSONArray storedArr = new JSONArray(ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).getString(KEY_VECTOR, "[]"));
+            if (live == null || storedArr.length() != live.length) {
+                out.put("matched", false); out.put("score", 0); out.put("reason", "dimension_mismatch");
+                return out.toString();
+            }
+            double dot = 0.0;
+            for (int i = 0; i < live.length; i++) dot += live[i] * storedArr.optDouble(i, 0.0);
+            int pct = (int) Math.max(0, Math.min(100, Math.round(dot * 100.0)));
+            boolean matched = dot >= 0.68;
+            out.put("matched", matched);
+            out.put("score", pct);
+            out.put("faceDetected", found[0]);
+            out.put("reason", matched ? "owner_face_verified" : "face_mismatch");
+        } catch (Throwable e) {
+            try { out.put("matched", false); out.put("score", 0); out.put("reason", "error"); } catch (Throwable ignored) {}
+        }
+        return out.toString();
+    }
+}
+`;
+fs.writeFileSync(faceAuthPath, faceAuthCode);
 
 // 3b. Generate JarvisKnowledgeEngine.java for direct APK-side general knowledge (curated + Wikipedia/DuckDuckGo)
 const knowledgeEnginePath = path.join(javaDir, 'JarvisKnowledgeEngine.java');
@@ -5176,7 +5376,7 @@ public class JarvisCommandHelper {
                                 uiFallback.run();
                             }
                         }
-                    }, isLockedNow ? 1400L : 1150L);
+                    }, isLockedNow ? 850L : 700L);
                 }
                 return true;
             }
@@ -5529,8 +5729,9 @@ public class JarvisCommandHelper {
     }
 
     public static String extractSongQuery(String cmd) {
-        String s = cmd.replaceAll("(?i)\\\\b(hey|hay|he|ok|okay|jarvis|play|resume|pause|stop|next|skip|previous|connect|spotify|lock\\\\s*screen|lockscreen|lock|screen|direct|directly|koi\\\\s*bhi|kaun\\\\s*se\\\\s*bhi|kuch|on|in|pe|par|se|ke\\\\s*upar|karke|and|to|with|a|the|some|any|song|songs|music|track|gaana|gana|chalao|chala\\\\s*do|bajao|baja|lagao|sunao|suna\\\\s*do|suna|karo|please)\\\\b", " ")
-            .replaceAll("(प्ले\\\\s*सॉन्ग|प्ले|गाना|चलाओ|बजाओ|बजा|लगाओ|सुनाओ|सॉन्ग|म्यूजिक|स्पॉटिफाई|से|कनेक्ट|करके|लॉक\\\\s*स्क्रीन|लॉक|स्क्रीन|के\\\\s*ऊपर|पर|में|पे|डायरेक्ट|कुछ|कोई\\\\s*भी)", " ")
+        String s = cmd.replaceAll("(?i)\\\\b(hey|hay|he|ok|okay|jarvis|play|resume|pause|stop|next|skip|previous|connect|spotify|lock\\\\s*screen|lockscreen|direct|directly|koi\\\\s*bhi|kaun\\\\s*se\\\\s*bhi|kuch|song|songs|music|track|gaana|gana|chalao|chala\\\\s*do|bajao|baja|lagao|sunao|suna\\\\s*do|suna|karo|please)\\\\b", " ")
+            .replaceAll("(प्ले\\\\s*सॉन्ग|प्ले|गाना|चलाओ|बजाओ|बजा|लगाओ|सुनाओ|सॉन्ग|म्यूजिक|स्पॉटिफाई|कनेक्ट|करके|लॉक\\\\s*स्क्रीन|डायरेक्ट|कुछ|कोई\\\\s*भी)", " ")
+            .replaceAll("\\\\b(?:on\\\\s+spotify|in\\\\s+spotify|pe\\\\s+spotify|on\\\\s+youtube)\\\\b", " ")
             .replaceAll("\\\\s+", " ")
             .trim();
         return s;
@@ -6049,9 +6250,11 @@ public class JarvisBackgroundService extends Service {
                                 }
                                 mainHandler.postDelayed(JarvisBackgroundService.this::checkMorningBriefingOnUnlock, 1100L);
                                 mainHandler.postDelayed(JarvisBackgroundService.this::checkProactiveScreenCoach, 2400L);
+                                mainHandler.postDelayed(JarvisBackgroundService.this::announceRecentBusyCallOnWake, 500L);
                             } else if (!vadMicBlockedBySystem) {
                                 standbyGateFailCount = 0;
                                 vadGateCooldownUntilMs = 0L;
+                                mainHandler.postDelayed(JarvisBackgroundService.this::announceRecentBusyCallOnWake, 450L);
                             }
                             syncListeningPipeline();
                             promoteForegroundNotification();
@@ -6172,9 +6375,55 @@ public class JarvisBackgroundService extends Service {
             final String targetNum = num;
             final String targetName = name;
             final String waBody = JarvisCommandHelper.getBusyCallWhatsAppMessage(this);
+            // Save busy/missed caller log so Jarvis announces it with the glowing Orb when Sir wakes the phone!
+            try {
+                getSharedPreferences("jarvis_prefs", MODE_PRIVATE).edit()
+                    .putString("lastBusyCallerName", targetName == null ? "" : targetName)
+                    .putString("lastBusyCallerNumber", targetNum == null ? "" : targetNum)
+                    .putLong("lastBusyCallAtMs", now)
+                    .putBoolean("lastBusyCallWaSent", true)
+                    .putBoolean("lastBusyCallAnnounced", false)
+                    .apply();
+            } catch (Throwable ignored) {}
             mainHandler.postDelayed(() -> JarvisCommandHelper.sendWhatsAppDirect(JarvisBackgroundService.this, targetNum, waBody, targetName, true, shouldRelockAfterWa), 240L);
         } catch (Throwable ignored) {
         }
+    }
+
+    private void announceRecentBusyCallOnWake() {
+        try {
+            SharedPreferences p = getSharedPreferences("jarvis_prefs", MODE_PRIVATE);
+            if (p.getBoolean("lastBusyCallAnnounced", true)) return;
+            long callAt = p.getLong("lastBusyCallAtMs", 0L);
+            long elapsed = System.currentTimeMillis() - callAt;
+            // Ignore calls older than 12 hours or currently sending (<12s ago)
+            if (callAt <= 0L || elapsed < 12000L || elapsed > 12L * 3600L * 1000L) return;
+            if (isPhoneCallActive || isTtsSpeaking) return;
+            String callerName = p.getString("lastBusyCallerName", "").trim();
+            String callerNum = p.getString("lastBusyCallerNumber", "").trim();
+            String label = !callerName.isEmpty() ? callerName : (!callerNum.isEmpty() ? callerNum : "Unknown caller");
+            boolean waSent = p.getBoolean("lastBusyCallWaSent", false);
+            p.edit().putBoolean("lastBusyCallAnnounced", true).apply();
+
+            long mins = Math.max(0L, elapsed / 60000L);
+            boolean isHindiPref = recognitionLang != null && recognitionLang.toLowerCase(Locale.ROOT).startsWith("hi");
+            String agoText;
+            if (isHindiPref) {
+                if (mins < 1) agoText = "अभी थोड़ी देर पहले";
+                else if (mins < 60) agoText = mins + " मिनट पहले";
+                else agoText = (mins / 60) + " घंटे पहले";
+            } else {
+                if (mins < 1) agoText = "just a moment ago";
+                else if (mins < 60) agoText = mins + " minute" + (mins == 1 ? "" : "s") + " ago";
+                else agoText = (mins / 60) + " hour" + ((mins / 60) == 1 ? "" : "s") + " ago";
+            }
+            String msg = isHindiPref
+                ? ("जी सर, " + agoText + " " + label + " का कॉल आया था।" + (waSent ? " ऑटो व्हाट्सएप मैसेज भेज दिया गया है।" : ""))
+                : ("Sir, " + label + " called " + agoText + "." + (waSent ? " Your auto WhatsApp message was sent." : ""));
+            showOrbIfChanged(msg, true);
+            orbHoldUntilMs = System.currentTimeMillis() + 7500L;
+            speakInBackground(msg, 1.18f);
+        } catch (Throwable ignored) {}
     }
 
     private boolean isTelephonyCallActuallyAnswered() {
@@ -7672,12 +7921,12 @@ public class JarvisBackgroundService extends Service {
                 if ((++mediaPollCounter % 4) == 0) {
                     mediaActiveNow = hasExternalMediaPlaybackActive(localAm);
                 }
-                // Check thermal & low-battery throttle every ~2s so phone stays cool and battery lasts longer
+                // Only throttle sampling when screen is OFF and battery is critically low or device is very hot
                 if ((++thermalPollCounter % 32) == 0) {
                     double battTemp = JarvisCommandHelper.getBatteryTempCelsius(this);
                     int battPct = JarvisCommandHelper.getBatteryPercent(this);
                     boolean screenInteractive = localPm == null || localPm.isInteractive();
-                    coolDownThrottle = (battTemp >= 39.5) || (!screenInteractive && battPct >= 0 && battPct < 18);
+                    coolDownThrottle = (!screenInteractive) && (battTemp >= 42.0 || (battPct >= 0 && battPct < 15));
                 }
 
                 double sumSq = 0.0;
@@ -7737,16 +7986,16 @@ public class JarvisBackgroundService extends Service {
                 double rawZcr = (double) rawZc / processedCount;
 
                 if (mediaActiveNow) {
-                    // Strict media/YouTube/Instagram Reels gate so videos & Reels NEVER pause in a loop
-                    double mediaMult = 2.65 + (Math.min(4, mediaFalseTriggerLevel) * 0.45);
-                    double mediaTrig = Math.max(0.055, Math.min(0.32, mediaFloor * mediaMult));
+                    // Balanced YouTube / Reels / Spotify gate: ignores steady music, wakes fast on deliberate "Hey Jarvis"!
+                    double mediaMult = 1.95 + (Math.min(2, mediaFalseTriggerLevel) * 0.25);
+                    double mediaTrig = Math.max(0.036, Math.min(0.22, mediaFloor * mediaMult));
                     boolean validMediaSpeech = rawRms > mediaTrig
-                        && rawZcr >= 0.016
-                        && rawZcr <= 0.54
-                        && diffRms > (rawRms * 0.16);
+                        && rawZcr >= 0.014
+                        && rawZcr <= 0.58
+                        && diffRms > (rawRms * 0.13);
                     if (validMediaSpeech) {
                         speechStreak++;
-                        if (speechStreak >= 5) {
+                        if (speechStreak >= 3) {
                             JarvisVoiceAuth.feedRollingStandbyAudio(ringBuf, ringWritePos, ringTotalCollected);
                             voiceTriggered = true;
                             break;
@@ -7754,22 +8003,22 @@ public class JarvisBackgroundService extends Service {
                     } else {
                         if (speechStreak > 0) speechStreak--;
                         if (rawRms > 0.0005) {
-                            mediaFloor = mediaFloor * 0.94 + rawRms * 0.06;
-                            if (mediaFloor < 0.0080) mediaFloor = 0.0080;
-                            if (mediaFloor > 0.28) mediaFloor = 0.28;
+                            mediaFloor = mediaFloor * 0.92 + rawRms * 0.08;
+                            if (mediaFloor < 0.0070) mediaFloor = 0.0070;
+                            if (mediaFloor > 0.22) mediaFloor = 0.22;
                         }
                     }
                 } else {
-                    // Boosted far-field quiet standby detection so "Hey Jarvis" / "Chalo Jarvis" works from across the room
-                    double triggerThresh = Math.max(0.000058, Math.min(0.0018, noiseFloor * 1.08));
-                    boolean validSpeechZcr = zcr >= 0.003 && zcr <= 0.65;
-                    if (validSpeechZcr && (rms > triggerThresh * 1.28 || peakAbs > triggerThresh * 1.78)) {
+                    // Ultra-fast Siri-grade quiet standby trigger: responds on the FIRST call
+                    double triggerThresh = Math.max(0.000048, Math.min(0.0016, noiseFloor * 1.04));
+                    boolean validSpeechZcr = zcr >= 0.002 && zcr <= 0.68;
+                    if (validSpeechZcr && (rms > triggerThresh * 1.15 || peakAbs > triggerThresh * 1.50)) {
                         JarvisVoiceAuth.feedRollingStandbyAudio(ringBuf, ringWritePos, ringTotalCollected);
                         voiceTriggered = true;
                         break;
-                    } else if (validSpeechZcr && (rms > triggerThresh * 1.04 || peakAbs > triggerThresh * 1.45)) {
+                    } else if (validSpeechZcr && (rms > triggerThresh * 1.02 || peakAbs > triggerThresh * 1.32)) {
                         speechStreak++;
-                        if (speechStreak >= 2) {
+                        if (speechStreak >= 1) {
                             JarvisVoiceAuth.feedRollingStandbyAudio(ringBuf, ringWritePos, ringTotalCollected);
                             voiceTriggered = true;
                             break;
@@ -8383,9 +8632,9 @@ public class JarvisBackgroundService extends Service {
         recognizerIntent.putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false);
         recognizerIntent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
         recognizerIntent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
-        recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L);
-        recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 700L);
-        recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1000L);
+        recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 850L);
+        recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 550L);
+        recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 750L);
         if (preferOfflineSpeech || !JarvisCommandHelper.isNetworkAvailable(this)) {
             recognizerIntent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
         } else {
@@ -8553,10 +8802,10 @@ public class JarvisBackgroundService extends Service {
                         silenceRecognizerBeep(false);
                         long retrySyncMs = isTimeoutOrNoMatch ? 60L : 650L;
                         if (mediaPlayingOrRecent && !vadWakeMatchedInWindow) {
-                            mediaFalseTriggerLevel = Math.min(4, mediaFalseTriggerLevel + 1);
-                            long coolMs = 8000L + (mediaFalseTriggerLevel * 3000L);
+                            mediaFalseTriggerLevel = Math.min(2, mediaFalseTriggerLevel + 1);
+                            long coolMs = 1600L + (mediaFalseTriggerLevel * 500L);
                             postFalseMediaCooldownUntilMs = now + coolMs;
-                            retrySyncMs = coolMs + 80L;
+                            retrySyncMs = coolMs + 60L;
                             resetRecognizerInstance();
                         }
                         activeSpeechWindowUntilMs = 0L;
@@ -8617,10 +8866,10 @@ public class JarvisBackgroundService extends Service {
                         silenceRecognizerBeep(false);
                         long retrySyncMs = 80L;
                         if (mediaPlayingOrRecent && !vadWakeMatchedInWindow) {
-                            mediaFalseTriggerLevel = Math.min(4, mediaFalseTriggerLevel + 1);
-                            long coolMs = 8000L + (mediaFalseTriggerLevel * 3000L);
+                            mediaFalseTriggerLevel = Math.min(2, mediaFalseTriggerLevel + 1);
+                            long coolMs = 1600L + (mediaFalseTriggerLevel * 500L);
                             postFalseMediaCooldownUntilMs = now + coolMs;
-                            retrySyncMs = coolMs + 80L;
+                            retrySyncMs = coolMs + 60L;
                             resetRecognizerInstance();
                         }
                         activeSpeechWindowUntilMs = 0L;
@@ -8668,6 +8917,15 @@ public class JarvisBackgroundService extends Service {
         if (matches == null || matches.isEmpty()) return "";
         for (String m : matches) {
             if (m != null && !m.trim().isEmpty() && containsWakeWord(m)) {
+                return m.trim();
+            }
+        }
+        // Prefer any hypothesis containing a crisp actionable command over random phonetic noise
+        for (String m : matches) {
+            if (m == null) continue;
+            String ml = m.toLowerCase(Locale.ROOT);
+            if (ml.matches(".*\\\\b(play|song|gaana|gana|spotify|youtube|whatsapp|call|dial|unlock|lock|open|launch|timer|alarm|scan|battery|storage|ram|habit|pattern)\\\\b.*")
+                || m.contains("गाना") || m.contains("प्ले") || m.contains("कॉल") || m.contains("व्हाट्सएप") || m.contains("खोलो") || m.contains("अनलॉक")) {
                 return m.trim();
             }
         }
@@ -15099,6 +15357,8 @@ public class MainActivity extends BridgeActivity {
                 obj.put("screenBreakMinutes", JarvisCommandHelper.getScreenBreakMinutes(MainActivity.this));
                 obj.put("screenBreakMessage", JarvisCommandHelper.getScreenBreakMessage(MainActivity.this));
                 obj.put("customSuggestionsJson", JarvisCommandHelper.getCustomSuggestionsJson(MainActivity.this));
+                obj.put("hasOwnerFaceProfile", JarvisFaceAuth.hasOwnerFace(MainActivity.this));
+                obj.put("faceWakeUnlockEnabled", JarvisFaceAuth.isFaceWakeUnlockEnabled(MainActivity.this));
                 obj.put("customServerUrl", getSharedPreferences("jarvis_prefs", MODE_PRIVATE).getString("customServerUrl", ""));
             } catch (Exception ignored) {
             }
@@ -15792,6 +16052,26 @@ public class MainActivity extends BridgeActivity {
                 }, 1150L);
             }
             return quickRes;
+        }
+
+        @JavascriptInterface
+        public String saveOwnerFacePhoto(String dataUrl) {
+            return JarvisFaceAuth.saveOwnerFaceBase64(MainActivity.this, dataUrl);
+        }
+
+        @JavascriptInterface
+        public String verifyOwnerFacePhoto(String dataUrl) {
+            return JarvisFaceAuth.verifyFaceBase64(MainActivity.this, dataUrl);
+        }
+
+        @JavascriptInterface
+        public boolean clearOwnerFacePhoto() {
+            return JarvisFaceAuth.clearOwnerFace(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public boolean setFaceWakeUnlockEnabled(boolean enabled) {
+            return JarvisFaceAuth.setFaceWakeUnlockEnabled(MainActivity.this, enabled);
         }
 
         @JavascriptInterface

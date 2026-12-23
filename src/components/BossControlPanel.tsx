@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Bell,
   CalendarClock,
+  Camera,
   Check,
   Film,
   LayoutGrid,
@@ -11,9 +12,11 @@ import {
   Music,
   PhoneCall,
   Plus,
+  ScanFace,
   ShieldCheck,
   Sparkles,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import { jarvisAudio } from '../utils/audioFx';
 import {
@@ -46,6 +49,11 @@ import {
   setProactiveCoachConfig,
   testOwnerVoiceMatch,
   testProactiveCoachNow,
+  clearOwnerFaceProfile,
+  getSavedOwnerFaceThumb,
+  saveOwnerFaceProfile,
+  setOwnerFaceWakeUnlockEnabled,
+  verifyOwnerFaceLive,
 } from '../utils/androidBridge';
 
 interface BossControlPanelProps {
@@ -135,6 +143,110 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
   const [remTimeInput, setRemTimeInput] = useState<string>('18:00');
   const [remDailyInput, setRemDailyInput] = useState<boolean>(false);
   const [remSavedMsg, setRemSavedMsg] = useState<string>('');
+
+  // Owner Face Scan Unlock state
+  const [faceThumb, setFaceThumb] = useState<string>(() => getSavedOwnerFaceThumb());
+  const [faceCameraMode, setFaceCameraMode] = useState<'off' | 'enroll' | 'verify'>('off');
+  const [faceStatus, setFaceStatus] = useState<{ status: 'idle' | 'ok' | 'err'; message: string }>({
+    status: 'idle',
+    message: '',
+  });
+  const faceVideoRef = React.useRef<HTMLVideoElement | null>(null);
+  const faceStreamRef = React.useRef<MediaStream | null>(null);
+
+  const stopFaceCamera = useCallback(() => {
+    if (faceStreamRef.current) {
+      faceStreamRef.current.getTracks().forEach((t) => t.stop());
+      faceStreamRef.current = null;
+    }
+    setFaceCameraMode('off');
+  }, []);
+
+  useEffect(() => () => stopFaceCamera(), [stopFaceCamera]);
+
+  const startFaceCamera = async (mode: 'enroll' | 'verify') => {
+    setFaceStatus({ status: 'idle', message: '' });
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 480 }, height: { ideal: 480 } },
+        audio: false,
+      });
+      faceStreamRef.current = stream;
+      setFaceCameraMode(mode);
+      window.setTimeout(() => {
+        if (faceVideoRef.current) {
+          faceVideoRef.current.srcObject = stream;
+          faceVideoRef.current.play().catch(() => {});
+        }
+      }, 60);
+    } catch {
+      setFaceStatus({ status: 'err', message: 'Camera access denied. Allow camera permission and try again.' });
+    }
+  };
+
+  const captureFaceFrame = async () => {
+    const video = faceVideoRef.current;
+    if (!video || video.videoWidth < 10) return;
+    const canvas = document.createElement('canvas');
+    const maxDim = 320;
+    const scale = Math.min(maxDim / video.videoWidth, maxDim / video.videoHeight, 1);
+    canvas.width = Math.max(64, Math.round(video.videoWidth * scale));
+    canvas.height = Math.max(64, Math.round(video.videoHeight * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+    const mode = faceCameraMode;
+    stopFaceCamera();
+    if (mode === 'enroll') {
+      const res = await saveOwnerFaceProfile(dataUrl);
+      if (res.ok) {
+        setFaceThumb(dataUrl);
+        jarvisAudio.playTaskSuccess();
+        onRefreshBgStatus();
+        setFaceStatus({
+          status: 'ok',
+          message: res.faceDetected
+            ? 'Owner Face Scan saved on-device!'
+            : 'Photo saved on-device (use a brighter front-facing photo for best accuracy).',
+        });
+      } else {
+        setFaceStatus({ status: 'err', message: 'Could not save face photo. Please try again.' });
+      }
+    } else if (mode === 'verify') {
+      const res = await verifyOwnerFaceLive(dataUrl);
+      if (res.matched) {
+        jarvisAudio.playTaskSuccess();
+        setFaceStatus({ status: 'ok', message: `Owner Face VERIFIED (${res.score}% match).` });
+      } else {
+        setFaceStatus({ status: 'err', message: `Face did not match (${res.score}% match).` });
+      }
+    }
+  };
+
+  const handleFaceFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!dataUrl) return;
+      const res = await saveOwnerFaceProfile(dataUrl);
+      if (res.ok) {
+        setFaceThumb(dataUrl);
+        jarvisAudio.playTaskSuccess();
+        onRefreshBgStatus();
+        setFaceStatus({
+          status: 'ok',
+          message: res.faceDetected ? 'Owner photo saved & face mapped!' : 'Owner photo saved (front-facing clear photo works best).',
+        });
+      } else {
+        setFaceStatus({ status: 'err', message: 'Could not read this photo. Try another clear selfie.' });
+      }
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
 
   const refreshReminders = useCallback(() => {
     setReminders(getNativeScheduledReminders());
@@ -546,6 +658,137 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
               {voiceAuthState.message}
             </div>
           )}
+
+          {/* Owner Face Scan Unlock Card (On-Device, Zero Cloud Upload) */}
+          <div className="pt-4 border-t border-white/10 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ScanFace className="w-4 h-4 text-cyan-300" />
+                <div>
+                  <div className="text-xs font-bold text-white">Owner Face Scan Unlock (Power-On)</div>
+                  <div className="text-[11px] text-slate-400">
+                    Upload your photo or capture a selfie for offline face verification.
+                  </div>
+                </div>
+              </div>
+              <span
+                className={`px-2.5 py-1 rounded-lg border text-[10px] font-semibold ${
+                  bgStatus.hasOwnerFaceProfile || faceThumb
+                    ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-300'
+                    : 'border-white/15 bg-white/5 text-slate-300'
+                }`}
+              >
+                {bgStatus.hasOwnerFaceProfile || faceThumb ? 'Face Enrolled' : 'Not Set'}
+              </span>
+            </div>
+
+            {faceThumb && (
+              <div className="flex items-center gap-3 p-2.5 rounded-xl bg-black/40 border border-white/10">
+                <img
+                  src={faceThumb}
+                  alt="Owner face reference"
+                  className="w-12 h-12 rounded-xl object-cover border border-cyan-400/40 shrink-0"
+                />
+                <div className="text-[11px] text-slate-300 leading-snug">
+                  Saved securely on this device only. For Android system PIN/Fingerprint lock, keep Samsung/Android Face Recognition enabled as well.
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-2">
+              <label className="min-h-[42px] px-3.5 rounded-xl border border-cyan-400/40 bg-cyan-950/35 hover:bg-cyan-900/45 text-cyan-100 text-xs font-semibold flex items-center gap-1.5 cursor-pointer">
+                <Upload className="w-3.5 h-3.5" />
+                <span>Upload Owner Photo</span>
+                <input type="file" accept="image/*" onChange={handleFaceFileUpload} className="hidden" />
+              </label>
+
+              <button
+                type="button"
+                onClick={() => startFaceCamera('enroll')}
+                className="min-h-[42px] px-3.5 rounded-xl border border-white/20 bg-white/8 hover:bg-white/14 text-slate-100 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                <span>Capture Selfie</span>
+              </button>
+
+              {(bgStatus.hasOwnerFaceProfile || faceThumb) && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => startFaceCamera('verify')}
+                    className="min-h-[42px] px-3.5 rounded-xl border border-emerald-400/40 bg-emerald-950/35 hover:bg-emerald-900/45 text-emerald-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ScanFace className="w-3.5 h-3.5" />
+                    <span>Test Live Face Scan</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearOwnerFaceProfile();
+                      setFaceThumb('');
+                      onRefreshBgStatus();
+                      setFaceStatus({ status: 'ok', message: 'Owner face photo removed.' });
+                    }}
+                    className="min-h-[42px] px-3 rounded-xl border border-red-500/40 bg-red-950/35 hover:bg-red-900/45 text-red-200 text-xs font-semibold cursor-pointer"
+                  >
+                    Remove
+                  </button>
+                </>
+              )}
+            </div>
+
+            {faceCameraMode !== 'off' && (
+              <div className="p-3 rounded-xl bg-black/70 border border-cyan-400/35 space-y-2.5">
+                <video
+                  ref={faceVideoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className="w-full max-w-[260px] mx-auto rounded-xl border border-white/20 aspect-square object-cover -scale-x-100"
+                />
+                <div className="flex justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={captureFaceFrame}
+                    className="min-h-[40px] px-4 rounded-xl bg-cyan-400 text-black text-xs font-bold cursor-pointer"
+                  >
+                    {faceCameraMode === 'enroll' ? 'Save This Face' : 'Scan & Verify Now'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={stopFaceCamera}
+                    className="min-h-[40px] px-4 rounded-xl border border-white/20 bg-black/50 text-slate-200 text-xs font-semibold cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <label className="min-h-[42px] flex items-center justify-between gap-3 cursor-pointer text-xs text-slate-200">
+              <span>Enable Face Scan Wake Unlock</span>
+              <input
+                type="checkbox"
+                checked={Boolean(bgStatus.faceWakeUnlockEnabled)}
+                disabled={!bgStatus.hasOwnerFaceProfile && !faceThumb}
+                onChange={(e) => {
+                  setOwnerFaceWakeUnlockEnabled(e.target.checked);
+                  onRefreshBgStatus();
+                }}
+                className="w-5 h-5 accent-cyan-400 cursor-pointer shrink-0"
+              />
+            </label>
+
+            {faceStatus.message && (
+              <div
+                className={`text-xs font-medium ${
+                  faceStatus.status === 'err' ? 'text-red-300' : 'text-emerald-300'
+                }`}
+              >
+                {faceStatus.message}
+              </div>
+            )}
+          </div>
 
         </div>
       )}
