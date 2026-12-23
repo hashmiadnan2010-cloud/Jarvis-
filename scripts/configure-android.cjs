@@ -840,10 +840,10 @@ public class JarvisVoiceAuth {
 
     public static double getMatchedThreshold(Context ctx) {
         int cnt = getOwnerProfileSampleCount(ctx);
-        // Calibrated for noisy real-world rooms, college echo, and emotional/tone variations while still rejecting distinct strangers
-        if (cnt >= 4) return 0.40;
-        if (cnt >= 2) return 0.43;
-        return 0.46;
+        // Tuned so even ONE clear enrollment works reliably in noisy rooms/colleges while rejecting distinct strangers
+        if (cnt >= 4) return 0.36;
+        if (cnt >= 2) return 0.38;
+        return 0.40;
     }
 
     public static void feedRollingStandbyAudio(short[] ringBuf, int writePos, int totalCollected) {
@@ -899,7 +899,7 @@ public class JarvisVoiceAuth {
                 }
             }
         }
-        double threshold = Math.max(0.38, getMatchedThreshold(appCtx) - 0.03);
+        double threshold = Math.max(0.35, getMatchedThreshold(appCtx) - 0.02);
         if (bestScore >= threshold) {
             markOwnerVerifiedNow();
             return true;
@@ -7515,30 +7515,56 @@ public class JarvisBackgroundService extends Service {
     private void checkMorningBriefingOnUnlock() {
         if (isPhoneCallActive || isTtsSpeaking || System.currentTimeMillis() < bgCommandWindowUntil) return;
         try {
+            long now = System.currentTimeMillis();
+            SharedPreferences prefs = getSharedPreferences("jarvis_prefs", MODE_PRIVATE);
+            long lastGreetedAt = prefs.getLong("lastWelcomeGreetedAtMs", 0L);
+            // Greet after a real break (20+ mins) or on first unlock of the morning
             Calendar cal = Calendar.getInstance();
             int hour = cal.get(Calendar.HOUR_OF_DAY);
-            if (hour < 6 || hour > 10) return;
             String todayKey = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.getTime());
-            SharedPreferences prefs = getSharedPreferences("jarvis_prefs", MODE_PRIVATE);
             String lastBriefed = prefs.getString("lastMorningBriefingDate", "");
-            if (todayKey.equals(lastBriefed)) return;
-            prefs.edit().putString("lastMorningBriefingDate", todayKey).apply();
+            boolean isFirstMorningBrief = (hour >= 5 && hour <= 11) && !todayKey.equals(lastBriefed);
+            if (!isFirstMorningBrief && lastGreetedAt > 0L && (now - lastGreetedAt) < 20L * 60L * 1000L) {
+                return;
+            }
+            prefs.edit().putLong("lastWelcomeGreetedAtMs", now).apply();
+            if (isFirstMorningBrief) {
+                prefs.edit().putString("lastMorningBriefingDate", todayKey).apply();
+            }
 
             int bat = JarvisCommandHelper.getBatteryPercent(this);
             int unread = JarvisNotificationListenerService.getUnreadCount();
             String timeNow = new SimpleDateFormat("hh:mm a", Locale.US).format(cal.getTime());
             boolean isHi = recognitionLang != null && recognitionLang.toLowerCase(Locale.ROOT).startsWith("hi");
-            String msg;
+            String greet;
             if (isHi) {
-                msg = "सुप्रभात सर! अभी " + timeNow + " हुए हैं"
-                    + (bat >= 0 ? ", बैटरी " + bat + "% है" : "")
-                    + (unread > 0 ? ", और " + unread + " ज़रूरी नोटिफिकेशन आए हैं।" : "। सभी सिस्टम तैयार हैं।");
+                if (hour >= 5 && hour < 12) greet = "सुप्रभात सर, वेलकम बैक!";
+                else if (hour >= 12 && hour < 17) greet = "गुड आफ्टरनून सर, वेलकम बैक!";
+                else if (hour >= 17 && hour < 22) greet = "गुड इवनिंग सर, वेलकम बैक!";
+                else greet = "वेलकम बैक, सर!";
             } else {
-                msg = "Good morning, Sir. It is " + timeNow
-                    + (bat >= 0 ? ", battery is at " + bat + "%" : "")
-                    + (unread > 0 ? ", and you have " + unread + " unread important notifications." : ". All systems are online.");
+                if (hour >= 5 && hour < 12) greet = "Good morning, Sir. Welcome back!";
+                else if (hour >= 12 && hour < 17) greet = "Good afternoon, Sir. Welcome back!";
+                else if (hour >= 17 && hour < 22) greet = "Good evening, Sir. Welcome back!";
+                else greet = "Welcome back, Sir!";
             }
-            speakInBackground(msg, 1.02f, false);
+            String msg;
+            if (isFirstMorningBrief) {
+                if (isHi) {
+                    msg = greet + " अभी " + timeNow + " हुए हैं"
+                        + (bat >= 0 ? ", बैटरी " + bat + "% है" : "")
+                        + (unread > 0 ? ", और " + unread + " ज़रूरी नोटिफिकेशन हैं।" : "। सभी सिस्टम तैयार हैं।");
+                } else {
+                    msg = greet + " It is " + timeNow
+                        + (bat >= 0 ? ", battery is at " + bat + "%" : "")
+                        + (unread > 0 ? ", and you have " + unread + " important notification" + (unread == 1 ? "" : "s") + "." : ". All systems are online.");
+                }
+            } else {
+                msg = greet;
+            }
+            showOrbIfChanged(msg, true);
+            orbHoldUntilMs = now + (isFirstMorningBrief ? 6500L : 4000L);
+            speakInBackground(msg, 1.12f, false);
         } catch (Throwable ignored) {
         }
     }
@@ -8082,6 +8108,8 @@ public class JarvisBackgroundService extends Service {
                 vadHotRetryCount = 0;
                 if (!mediaAtTrig) {
                     speechRecognizerFailFallbackUntilMs = 0L;
+                    // Wake phone out of sleep mode onto the Lock Screen so Jarvis Orb & reply show immediately
+                    JarvisCommandHelper.wakeScreenBriefly(this, 10000L);
                 }
                 activeSpeechWindowUntilMs = tNow + (mediaAtTrig ? 3000L : 14000L);
                 mainHandler.post(this::startRecognizerIfNeeded);
@@ -9906,9 +9934,25 @@ public class JarvisBackgroundService extends Service {
                 : (lower.contains("pause") || cmd.contains("पॉज़")) ? "pause"
                 : (lower.contains("next") || lower.contains("skip")) ? "next"
                 : (lower.contains("previous") || lower.contains("prev")) ? "previous" : "play";
-            final String songQuery = ("stop".equals(action) || "pause".equals(action) || "next".equals(action) || "previous".equals(action))
+            final String rawSongQuery = ("stop".equals(action) || "pause".equals(action) || "next".equals(action) || "previous".equals(action))
                 ? ""
                 : JarvisCommandHelper.extractSongQuery(cmd);
+            // Smart mood / folk / suggestion mapping so Sir never gets stuck picking a track
+            String mappedSongQuery = rawSongQuery;
+            if ("play".equals(action)) {
+                String qLow = rawSongQuery.toLowerCase(Locale.ROOT);
+                String cLow = cmd.toLowerCase(Locale.ROOT);
+                if (qLow.contains("folk") || cLow.contains("folk") || cmd.contains("लोकगीत") || cmd.contains("फोक")) {
+                    mappedSongQuery = "best Indian folk songs";
+                } else if (qLow.isEmpty() || qLow.matches("^(?:good|nice|best|achha|accha|mood|random|suggest|something)$") || cLow.contains("mood wala") || cLow.contains("koi achha") || cLow.contains("suggest")) {
+                    if (cLow.contains("sad") || cLow.contains("udaas")) mappedSongQuery = "best Hindi sad songs";
+                    else if (cLow.contains("party") || cLow.contains("dance")) mappedSongQuery = "trending Hindi party songs";
+                    else if (cLow.contains("chill") || cLow.contains("relax") || cLow.contains("lofi")) mappedSongQuery = "Hindi lofi chill songs";
+                    else if (cLow.contains("gym") || cLow.contains("workout")) mappedSongQuery = "high energy workout songs";
+                    else mappedSongQuery = "trending feel good Hindi songs";
+                }
+            }
+            final String songQuery = mappedSongQuery;
             runLockedActionWithVoiceCheck(isHindi, () -> {
                 bgCommandWindowUntil = 0L;
                 activeSpeechWindowUntilMs = 0L;
@@ -9944,6 +9988,23 @@ public class JarvisBackgroundService extends Service {
                 JarvisCommandHelper.playMusicOrMedia(this, action, songQuery);
             });
             return;
+        }
+
+        // 6b. YouTube Comment Automation ("comment good video" / "कमेंट करो ...")
+        if (lower.matches(".*\\\\bcomment\\\\b.*") || cmd.contains("कमेंट")) {
+            String commentBody = cmd
+                .replaceAll("(?i)^.*?\\\\bcomment\\\\s*(?:karo|kar\\\\s*do|on\\\\s+(?:this|the)\\\\s+video|likho)?\\\\s*[:,-]?\\\\s*", "")
+                .replaceAll("^.*?(?:कमेंट\\\\s*(?:करो|कर\\\\s*दो|लिखो)?)\\\\s*[:,-]?\\\\s*", "")
+                .trim();
+            if (!commentBody.isEmpty()) {
+                final String finalComment = commentBody;
+                JarvisAccessibilityService.armYouTubeComment(finalComment);
+                speakInBackground(
+                    isHindi ? ("जी सर, यूट्यूब पर कमेंट कर रहा हूँ: " + finalComment) : ("Right away, Sir. Posting YouTube comment: " + finalComment),
+                    1.18f
+                );
+                return;
+            }
         }
 
         // 7. Direct Phone Call
@@ -11746,6 +11807,9 @@ public class JarvisAccessibilityService extends AccessibilityService {
     private static volatile long lastSpotifyActionMs = 0L;
 
     private static volatile boolean pendingYouTubeAutoPlay = false;
+    private static volatile boolean pendingYouTubeComment = false;
+    private static volatile String pendingYouTubeCommentText = "";
+    private static volatile long pendingYouTubeCommentDeadlineMs = 0L;
     private static volatile String pendingYouTubeQuery = "";
     private static volatile long pendingYouTubeDeadlineMs = 0L;
     private static volatile long lastYouTubeActionMs = 0L;
@@ -12074,6 +12138,107 @@ public class JarvisAccessibilityService extends AccessibilityService {
         }
     }
 
+    public static void armYouTubeComment(String commentText) {
+        String clean = commentText != null ? commentText.trim() : "";
+        if (clean.isEmpty()) return;
+        pendingYouTubeCommentText = clean;
+        pendingYouTubeCommentDeadlineMs = System.currentTimeMillis() + 25000L;
+        pendingYouTubeComment = true;
+        JarvisAccessibilityService svc = instance;
+        if (svc != null) {
+            svc.handler.postDelayed(svc::tryPostYouTubeComment, 900L);
+            svc.handler.postDelayed(svc::tryPostYouTubeComment, 2100L);
+            svc.handler.postDelayed(svc::tryPostYouTubeComment, 3500L);
+        }
+    }
+
+    private void tryPostYouTubeComment() {
+        if (!pendingYouTubeComment) return;
+        if (System.currentTimeMillis() > pendingYouTubeCommentDeadlineMs) {
+            pendingYouTubeComment = false;
+            return;
+        }
+        try {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root == null) return;
+            CharSequence rootPkg = root.getPackageName();
+            if (rootPkg == null || !"com.google.android.youtube".equals(rootPkg.toString())) return;
+
+            // Step 1: If comment EditText is visible, paste & tap Send
+            AccessibilityNodeInfo editBox = findFirstEditableNode(root);
+            if (editBox != null) {
+                Bundle args = new Bundle();
+                args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, pendingYouTubeCommentText);
+                editBox.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+                editBox.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+                lastProgrammaticActionAtMs = System.currentTimeMillis();
+                handler.postDelayed(() -> {
+                    try {
+                        AccessibilityNodeInfo r2 = getRootInActiveWindow();
+                        if (r2 == null) return;
+                        List<AccessibilityNodeInfo> sendNodes = r2.findAccessibilityNodeInfosByText("Send");
+                        if (sendNodes == null || sendNodes.isEmpty()) {
+                            sendNodes = findNodesByDescContains(r2, "send comment");
+                        }
+                        if (sendNodes != null) {
+                            for (AccessibilityNodeInfo sn : sendNodes) {
+                                if (sn != null && sn.isClickable()) {
+                                    sn.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                                    pendingYouTubeComment = false;
+                                    break;
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                }, 450L);
+                return;
+            }
+
+            // Step 2: Tap "Add a comment" or "Comments" row to open input
+            String[] triggers = new String[]{ "Add a comment", "Comments", "comment" };
+            for (String t : triggers) {
+                List<AccessibilityNodeInfo> nodes = root.findAccessibilityNodeInfosByText(t);
+                if (nodes != null) {
+                    for (AccessibilityNodeInfo n : nodes) {
+                        AccessibilityNodeInfo target = n;
+                        for (int depth = 0; target != null && depth < 3; depth++) {
+                            if (target.isClickable()) {
+                                target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                                lastProgrammaticActionAtMs = System.currentTimeMillis();
+                                handler.postDelayed(this::tryPostYouTubeComment, 750L);
+                                return;
+                            }
+                            target = target.getParent();
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private AccessibilityNodeInfo findFirstEditableNode(AccessibilityNodeInfo node) {
+        if (node == null) return null;
+        if (node.isEditable() || "android.widget.EditText".equals(String.valueOf(node.getClassName()))) return node;
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo found = findFirstEditableNode(node.getChild(i));
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    private List<AccessibilityNodeInfo> findNodesByDescContains(AccessibilityNodeInfo node, String needle) {
+        List<AccessibilityNodeInfo> res = new java.util.ArrayList<>();
+        if (node == null || needle == null) return res;
+        CharSequence desc = node.getContentDescription();
+        if (desc != null && desc.toString().toLowerCase(Locale.ROOT).contains(needle.toLowerCase(Locale.ROOT))) {
+            res.add(node);
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            res.addAll(findNodesByDescContains(node.getChild(i), needle));
+        }
+        return res;
+    }
+
     public static void armPhoneUnlock(String pin) {
         armPhoneUnlockAndRun(pin, null, 18000L);
     }
@@ -12334,20 +12499,29 @@ public class JarvisAccessibilityService extends AccessibilityService {
                     || pkgLower.contains("inputmethod")
                     || pkgLower.contains("keyboard")
                     || pkgLower.contains("honeyboard")
-                    || ((pkgLower.contains("dialer") || pkgLower.contains("incallui")) && (now - secureDispatchArmedAtMs) < 2200L);
-                if (!isAllowedDuringWaLockFlow
+                    || pkgLower.contains("launcher")
+                    || pkgLower.contains("biometrics")
+                    || pkgLower.contains("permissioncontroller")
+                    || pkgLower.contains("google.android.gms")
+                    || pkgLower.contains("samsung.android.app")
+                    || pkgLower.contains("dialer")
+                    || pkgLower.contains("incallui");
+                // Only abort if WhatsApp had ALREADY opened and user manually left it (stops false Shield-Point aborts!)
+                if (hasSeenWhatsAppDuringSecureDispatch
+                        && !isAllowedDuringWaLockFlow
                         && !waSendVerificationPending
                         && evtType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-                        && (now - secureDispatchArmedAtMs) >= 1200L) {
+                        && (now - secureDispatchArmedAtMs) >= 1800L) {
                     forceAbortAndRelockPhone();
                     return;
                 }
             }
         }
-        if ((evtType == AccessibilityEvent.TYPE_VIEW_CLICKED || evtType == AccessibilityEvent.TYPE_VIEW_SCROLLED)
+        if (evtType == AccessibilityEvent.TYPE_VIEW_CLICKED
                 && pendingRelockAfterWhatsAppSend && !pendingPhoneUnlock && !whatsappSendDispatched && !waSendVerificationPending) {
-            if ((now - secureDispatchArmedAtMs) >= 650L
-                    && (now - lastProgrammaticActionAtMs) > 450L
+            if (hasSeenWhatsAppDuringSecureDispatch
+                    && (now - secureDispatchArmedAtMs) >= 1800L
+                    && (now - lastProgrammaticActionAtMs) > 1200L
                     && !JarvisFloatingOrb.isProgrammaticTapActive()) {
                 forceAbortAndRelockPhone();
                 return;

@@ -577,10 +577,11 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
             break;
           } catch (err: any) {
             window.clearTimeout(tid);
-            if (err?.name === 'AbortError') {
+            if (mySeq !== analysisSeqRef.current) {
               wasAborted = true;
               break;
             }
+            // Per-URL timeout or network blip: fall through cleanly to the next candidate server URL
             break;
           }
         }
@@ -1469,6 +1470,27 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
                         </button>
                       ))}
                     </div>
+                  </div>
+                )}
+
+                {!result.isError && (result.finalAnswer || result.extractedText) && (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openExternalWebOrApp(
+                          `https://www.google.com/search?q=${encodeURIComponent(
+                            (result.visualMatches?.[0]?.searchQuery || result.extractedText || result.finalAnswer || promptInput)
+                              .slice(0, 120)
+                          )}`
+                        )
+                      }
+                      className="min-h-[38px] px-3.5 rounded-full bg-[#8AB4F8]/15 hover:bg-[#8AB4F8]/25 border border-[#8AB4F8]/40 text-[#8AB4F8] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <Globe className="w-3.5 h-3.5" />
+                      <span>Search on Google</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </button>
                   </div>
                 )}
 
