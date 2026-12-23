@@ -8660,9 +8660,9 @@ public class JarvisBackgroundService extends Service {
         recognizerIntent.putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false);
         recognizerIntent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
         recognizerIntent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
-        recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 850L);
-        recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 550L);
-        recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 750L);
+        recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L);
+        recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 850L);
+        recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 900L);
         if (preferOfflineSpeech || !JarvisCommandHelper.isNetworkAvailable(this)) {
             recognizerIntent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
         } else {
@@ -9072,12 +9072,23 @@ public class JarvisBackgroundService extends Service {
     }
 
     private long computeBgInterimDebounceMs(String cleanCmd) {
-        if (cleanCmd == null || cleanCmd.trim().isEmpty()) return 580L;
+        if (cleanCmd == null || cleanCmd.trim().isEmpty()) return 1350L;
         String lower = cleanCmd.toLowerCase(Locale.ROOT).trim();
-        if (isBargeInStopPhrase(cleanCmd)) return 140L;
-        if (isIncompleteTrailingPhrase(cleanCmd)) return 980L;
+        if (isBargeInStopPhrase(cleanCmd)) return 160L;
+        if (isIncompleteTrailingPhrase(cleanCmd)) return 2100L;
+        if (lower.matches("^(?:hey\\\\s+|ok\\\\s+|okay\\\\s+)?(?:jarvis\\\\s+)?(?:play|baja|bajao|chalao|lagao|sunao)(?:\\\\s+(?:a|the|song|songs|gaana|gana|music))?$")) {
+            return 2100L;
+        }
         String[] words = lower.split("\\\\s+");
         boolean isLongOrMultiClause = words.length >= 4
+            || lower.contains("play")
+            || lower.contains("song")
+            || lower.contains("gaana")
+            || lower.contains("gana")
+            || lower.contains("chalao")
+            || lower.contains("bajao")
+            || lower.contains("sunao")
+            || lower.contains("comment")
             || lower.contains("search")
             || lower.contains("find")
             || lower.contains("message")
@@ -9086,6 +9097,24 @@ public class JarvisBackgroundService extends Service {
             || lower.contains("whatsapp")
             || lower.contains("instagram")
             || lower.contains("youtube")
+            || lower.contains("spotify")
+            || lower.contains("call")
+            || lower.contains("open")
+            || lower.contains("khol")
+            || lower.contains("what")
+            || lower.contains("who")
+            || lower.contains("how")
+            || lower.contains("why")
+            || lower.contains("when")
+            || lower.contains("where")
+            || lower.contains("tell")
+            || lower.contains("explain")
+            || lower.contains("batao")
+            || lower.contains("kaise")
+            || lower.contains("kyun")
+            || lower.contains("kaun")
+            || lower.contains("kahan")
+            || lower.contains("kya")
             || lower.contains("naha")
             || lower.contains("bath")
             || lower.contains("busy")
@@ -9101,8 +9130,12 @@ public class JarvisBackgroundService extends Service {
             || cleanCmd.contains("मैसेज")
             || cleanCmd.contains("भेजो")
             || cleanCmd.contains("ट्रांसलेट")
-            || cleanCmd.contains("डाउनलोड");
-        return isLongOrMultiClause ? 950L : 580L;
+            || cleanCmd.contains("डाउनलोड")
+            || cleanCmd.contains("गाना")
+            || cleanCmd.contains("सॉन्ग")
+            || cleanCmd.contains("कमेंट")
+            || cleanCmd.contains("बताओ");
+        return isLongOrMultiClause ? 1650L : 1350L;
     }
 
     private boolean isIntentionalFollowUpCommand(String cleanCmd) {
@@ -9942,9 +9975,23 @@ public class JarvisBackgroundService extends Service {
             if ("play".equals(action)) {
                 String qLow = rawSongQuery.toLowerCase(Locale.ROOT);
                 String cLow = cmd.toLowerCase(Locale.ROOT);
+                boolean wantsSuggestionOrMood = qLow.matches("^(?:good|nice|best|achha|accha|mood|random|suggest|something)$")
+                    || cLow.contains("mood wala")
+                    || cLow.contains("koi achha")
+                    || cLow.contains("koi accha")
+                    || cLow.contains("suggest")
+                    || cLow.contains("sad")
+                    || cLow.contains("udaas")
+                    || cLow.contains("party")
+                    || cLow.contains("dance")
+                    || cLow.contains("chill")
+                    || cLow.contains("relax")
+                    || cLow.contains("lofi")
+                    || cLow.contains("gym")
+                    || cLow.contains("workout");
                 if (qLow.contains("folk") || cLow.contains("folk") || cmd.contains("लोकगीत") || cmd.contains("फोक")) {
                     mappedSongQuery = "best Indian folk songs";
-                } else if (qLow.isEmpty() || qLow.matches("^(?:good|nice|best|achha|accha|mood|random|suggest|something)$") || cLow.contains("mood wala") || cLow.contains("koi achha") || cLow.contains("suggest")) {
+                } else if (wantsSuggestionOrMood) {
                     if (cLow.contains("sad") || cLow.contains("udaas")) mappedSongQuery = "best Hindi sad songs";
                     else if (cLow.contains("party") || cLow.contains("dance")) mappedSongQuery = "trending Hindi party songs";
                     else if (cLow.contains("chill") || cLow.contains("relax") || cLow.contains("lofi")) mappedSongQuery = "Hindi lofi chill songs";
@@ -10518,11 +10565,15 @@ public class JarvisBackgroundService extends Service {
                     answer = isHindi
                         ? "सर, गूगल सर्च के लिए कृपया इंटरनेट या वाई-फाई चालू करें। ऐप्स, कॉल, अलार्म, रूटीन, व्हाट्सएप और अनलॉक ऑफलाइन चालू हैं।"
                         : "Sir, please turn on mobile data or Wi-Fi for Google details. Apps, calls, alarms, routines, WhatsApp queuing, and unlock work offline.";
-                } else {
+                } else if (lower.matches(".*\\\\b(?:search|google|dhundo|find\\\\s+on\\\\s+google)\\\\b.*") || cmd.contains("सर्च") || cmd.contains("गूगल") || cmd.contains("ढूंढो")) {
                     JarvisCommandHelper.searchInApp(this, "google", cmd, "https://www.google.com/search?q=" + Uri.encode(cmd), false);
                     answer = isHindi
-                        ? "मैं आपके लिए इसका जवाब गूगल पर खोल रहा हूँ सर।"
-                        : "Let me pull that up on Google for you right away!";
+                        ? "मैं आपके लिए इसे गूगल पर खोल रहा हूँ सर।"
+                        : "Pulling that up on Google for you now, Sir.";
+                } else {
+                    answer = isHindi
+                        ? "सर, बात पूरी साफ़ नहीं आई—एक बार दोबारा आराम से बोलिए।"
+                        : "Sir, I didn't catch that clearly—please say it again.";
                 }
             }
             boolean expectsFollowUp = (aiPayload != null && aiPayload.optBoolean("expectFollowUp", false))
@@ -10607,9 +10658,9 @@ public class JarvisBackgroundService extends Service {
                 }
                 long nowRec = System.currentTimeMillis();
                 boolean inActiveCmd = isActivityVisible || nowRec < bgCommandWindowUntil || nowRec < manualWindowUntilMs;
-                recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, inActiveCmd ? 1150L : 850L);
-                recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, inActiveCmd ? 800L : 600L);
-                recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, inActiveCmd ? 1200L : 900L);
+                recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, inActiveCmd ? 2100L : 1200L);
+                recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, inActiveCmd ? 1500L : 850L);
+                recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, inActiveCmd ? 1500L : 900L);
                 long sinceTts = nowRec - lastTtsEndMs;
                 if (!isTtsSpeaking && !isWakePromptSpeaking && !isActivityVisible && (nowRec - manualWindowSetAtMs) > 2000L && sinceTts >= 550L
                         && !hasExternalMediaPlaybackActive((AudioManager) getSystemService(AUDIO_SERVICE))) {

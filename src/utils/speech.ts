@@ -407,21 +407,21 @@ export class JarvisSpeechEngine {
     const clean = strippedText.trim().toLowerCase();
     const words = clean.split(/\s+/).filter(Boolean);
     if (this.isIncompleteTrailingPhrase(clean)) {
-      return 950;
+      return 2100;
     }
-    // Short 1-shot commands ("open whatsapp", "lock phone", "flashlight on"): respond rapidly without clipping
+    if (/^(?:hey\s+|ok\s+|okay\s+)?(?:jarvis\s+)?(?:play|baja|bajao|chalao|lagao|sunao)(?:\s+(?:a|the|song|songs|gaana|gana|music))?$/i.test(clean)) {
+      return 2100;
+    }
+    // Keep simple 1-shot device actions snappy without cutting off pauses in songs/questions
     if (
       words.length <= 3 &&
-      !/\b(search|find|youtube|instagram|spotify|google|explain|define|inside|send|whatsapp|message|naha|busy)\b|सर्च|भेजो|इंस्टाग्राम|यूट्यूब/i.test(clean)
-    ) {
-      return 480;
-    }
-    const isSearchOrMultiClause =
-      words.length >= 5 ||
-      /\b(?:search|find|youtube|yt|instagram|insta|spotify|google|inside|send|whatsapp|message|msg|text|that|saying|naha|bath|busy|aur\s+bol)\b|सर्च|इंस्टाग्राम|यूट्यूब|मैसेज|भेजो|नहा/i.test(
+      !/\b(play|song|gaana|gana|music|chalao|bajao|sunao|comment|call|search|find|youtube|instagram|spotify|google|explain|define|inside|send|whatsapp|message|naha|busy|what|who|how|why|when|where|tell|batao|kya|kaise|kyun|kaun|kahan)\b|सर्च|भेजो|इंस्टाग्राम|यूट्यूब|गाना|सॉन्ग|कमेंट|बताओ/i.test(
         clean
-      );
-    return isSearchOrMultiClause ? 780 : 480;
+      )
+    ) {
+      return 900;
+    }
+    return 1650;
   }
 
   private isOverheardChatterFragment(text: string): boolean {
