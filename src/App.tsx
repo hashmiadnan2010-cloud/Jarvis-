@@ -2963,7 +2963,7 @@ export default function App() {
 
       {/* Separated Right-Side Features Drawer (Matches Reference Screenshot Sidebar) */}
       <aside
-        className={`fixed lg:static inset-y-0 right-0 z-50 w-72 max-w-[82vw] bg-[#080B11]/95 lg:bg-[#070A0F]/90 backdrop-blur-xl border-l border-white/12 flex flex-col transition-all duration-300 ${
+        className={`fixed lg:static inset-y-0 right-0 z-50 w-72 max-w-[82vw] bg-[#080B11]/[0.98] border-l border-white/12 flex flex-col transition-all duration-300 ${
           isDrawerOpen
             ? 'translate-x-0'
             : 'translate-x-full lg:hidden'

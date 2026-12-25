@@ -5685,6 +5685,14 @@ public class JarvisCommandHelper {
                     if (launchIntentSafely(ctx, mapIntent)) return true;
                 } catch (Exception ignored) {
                 }
+            } else if ("playstore".equals(cleanApp) || "play".equals(cleanApp)) {
+                try {
+                    Intent marketIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("market://search?q=" + Uri.encode(cleanQuery) + "&c=apps"));
+                    marketIntent.setPackage("com.android.vending");
+                    if (launchIntentSafely(ctx, marketIntent)) return true;
+                } catch (Exception ignored) {
+                }
+                fallbackUrl = "https://play.google.com/store/search?q=" + Uri.encode(cleanQuery) + "&c=apps";
             } else if ("google".equals(cleanApp) || "chrome".equals(cleanApp) || "browser".equals(cleanApp)) {
                 try {
                     Intent gSearch = new Intent(Intent.ACTION_WEB_SEARCH);
@@ -5708,8 +5716,8 @@ public class JarvisCommandHelper {
     public static String cleanAppQueryName(String appQuery) {
         if (appQuery == null) return "";
         String cleaned = appQuery
-            .replaceAll("(?i)\\\\b(in\\\\s+the\\\\s+background|in\\\\s+background|on\\\\s+background|background\\\\s+mein|background\\\\s+me|background\\\\s+pe|background|direct|directly|abhi|turant|please|pls|app|application|karo|kar\\\\s*do|bhai|yaar)\\\\b", " ")
-            .replaceAll("(बैकग्राउंड\\\\s*में|बैकग्राउंड|डायरेक्ट|अभी|तुरंत|खोलो|करो|कर\\\\s*दो|ऐप)", " ")
+            .replaceAll("(?i)\\\\b(in\\\\s+the\\\\s+background|in\\\\s+background|on\\\\s+background|background\\\\s+mein|background\\\\s+me|background\\\\s+pe|background|direct|directly|abhi|turant|please|pls|app|application|the|my|ko|karo|kar\\\\s*do|open|bhai|yaar)\\\\b", " ")
+            .replaceAll("(बैकग्राउंड\\\\s*में|बैकग्राउंड|डायरेक्ट|अभी|तुरंत|खोलो|करो|कर\\\\s*दो|ऐप|को)", " ")
             .replaceAll("\\\\s+", " ")
             .trim();
         return cleaned;
@@ -5783,13 +5791,37 @@ public class JarvisCommandHelper {
             return new String[]{ "com.flipkart.android" };
         }
         if ("photos".equals(normQuery) || "gallery".equals(normQuery)) {
-            return new String[]{ "com.google.android.apps.photos", "com.sec.android.gallery3d" };
+            return new String[]{ "com.sec.android.gallery3d", "com.google.android.apps.photos" };
+        }
+        if ("camera".equals(normQuery)) {
+            return new String[]{ "com.sec.android.app.camera", "com.google.android.GoogleCamera" };
+        }
+        if ("calculator".equals(normQuery) || "calc".equals(normQuery)) {
+            return new String[]{ "com.sec.android.app.popupcalculator", "com.google.android.calculator", "com.android.calculator2" };
+        }
+        if ("clock".equals(normQuery) || "alarm".equals(normQuery) || "timer".equals(normQuery)) {
+            return new String[]{ "com.sec.android.app.clockpackage", "com.google.android.deskclock", "com.android.deskclock" };
+        }
+        if ("files".equals(normQuery) || "myfiles".equals(normQuery) || "filemanager".equals(normQuery)) {
+            return new String[]{ "com.sec.android.app.myfiles", "com.google.android.apps.nbu.files" };
+        }
+        if ("notes".equals(normQuery) || "samsungnotes".equals(normQuery)) {
+            return new String[]{ "com.samsung.android.app.notes", "com.google.android.keep" };
+        }
+        if ("messages".equals(normQuery) || "sms".equals(normQuery) || "message".equals(normQuery)) {
+            return new String[]{ "com.google.android.apps.messaging", "com.samsung.android.messaging" };
+        }
+        if ("samsunginternet".equals(normQuery) || "internet".equals(normQuery)) {
+            return new String[]{ "com.sec.android.app.sbrowser", "com.android.chrome" };
+        }
+        if ("whatsappbusiness".equals(normQuery) || "w4b".equals(normQuery)) {
+            return new String[]{ "com.whatsapp.w4b", "com.whatsapp" };
         }
         if ("calendar".equals(normQuery) || "calender".equals(normQuery)) {
-            return new String[]{ "com.google.android.calendar", "com.android.calendar", "com.samsung.android.calendar" };
+            return new String[]{ "com.samsung.android.calendar", "com.google.android.calendar", "com.android.calendar" };
         }
         if ("dialer".equals(normQuery) || "phone".equals(normQuery) || "call".equals(normQuery) || "contacts".equals(normQuery)) {
-            return new String[]{ "com.google.android.dialer", "com.android.dialer", "com.samsung.android.dialer", "com.android.contacts" };
+            return new String[]{ "com.samsung.android.dialer", "com.google.android.dialer", "com.android.dialer", "com.samsung.android.app.contacts", "com.android.contacts" };
         }
         if ("settings".equals(normQuery) || "setting".equals(normQuery)) {
             return new String[]{ "com.android.settings" };
@@ -10272,18 +10304,36 @@ public class JarvisBackgroundService extends Service {
             return;
         }
 
-        // 6b. YouTube Comment Automation ("comment good video" / "कमेंट करो ...")
-        if (lower.matches(".*\\\\bcomment\\\\b.*") || cmd.contains("कमेंट")) {
+        // 6b. Comment / Status Reply Automation (YouTube, Instagram, or WhatsApp Status)
+        boolean wantsStatusReply = (lower.contains("status") || cmd.contains("स्टेटस"))
+            && (lower.matches(".*\\\\b(comment|reply|msg|message|bhej)\\\\b.*") || cmd.contains("कमेंट") || cmd.contains("रिप्लाई") || cmd.contains("मैसेज") || cmd.contains("भेजो"));
+        if (lower.matches(".*\\\\bcomment\\\\b.*") || cmd.contains("कमेंट") || wantsStatusReply) {
+            String commentTargetApp = "";
+            if (lower.contains("whatsapp") || cmd.contains("व्हाट्सएप")) commentTargetApp = "whatsapp";
+            else if (lower.contains("instagram") || lower.contains("insta") || cmd.contains("इंस्टाग्राम") || cmd.contains("इंस्टा")) commentTargetApp = "instagram";
+            else if (lower.contains("youtube") || lower.contains("yt") || cmd.contains("यूट्यूब")) commentTargetApp = "youtube";
+
             String commentBody = cmd
-                .replaceAll("(?i)^.*?\\\\bcomment\\\\s*(?:karo|kar\\\\s*do|on\\\\s+(?:this|the)\\\\s+video|likho)?\\\\s*[:,-]?\\\\s*", "")
-                .replaceAll("^.*?(?:कमेंट\\\\s*(?:करो|कर\\\\s*दो|लिखो)?)\\\\s*[:,-]?\\\\s*", "")
+                .replaceAll("(?i)^.*?\\\\b(?:whatsapp|instagram|insta|youtube|yt)?\\\\s*(?:status|story|reel|video)?\\\\s*(?:par|pe|per|mein|me|on)?\\\\s*(?:comment|reply)\\\\s*(?:karo|kar\\\\s*do|on\\\\s+(?:this|the)\\\\s+(?:video|status|reel|post)|likho|bhej(?:o)?|send)?\\\\s*[:,-]?\\\\s*", "")
+                .replaceAll("^.*?(?:व्हाट्सएप|इंस्टाग्राम|इंस्टा|यूट्यूब)?\\\\s*(?:स्टेटस|स्टोरी|रील|वीडियो)?\\\\s*(?:पर|में)?\\\\s*(?:कमेंट|रिप्लाई)\\\\s*(?:करो|कर\\\\s*दो|लिखो|भेजो)?\\\\s*[:,-]?\\\\s*", "")
+                .replaceAll("(?i)\\\\b(?:karo|kar\\\\s*do|bhejo|likho)\\\\s*$", "")
                 .trim();
             if (!commentBody.isEmpty()) {
                 final String finalComment = commentBody;
-                JarvisAccessibilityService.armYouTubeComment(finalComment);
+                final String finalTargetApp = commentTargetApp;
+                JarvisAccessibilityService.armCommentForApp(finalComment, finalTargetApp);
+                String appLabelHi = "whatsapp".equals(finalTargetApp) ? "व्हाट्सएप स्टेटस पर" : ("instagram".equals(finalTargetApp) ? "इंस्टाग्राम पर" : "स्क्रीन पर");
+                String appLabelEn = "whatsapp".equals(finalTargetApp) ? "on WhatsApp status" : ("instagram".equals(finalTargetApp) ? "on Instagram" : "on the open post");
                 speakInBackground(
-                    isHindi ? ("जी सर, यूट्यूब पर कमेंट कर रहा हूँ: " + finalComment) : ("Right away, Sir. Posting YouTube comment: " + finalComment),
-                    1.18f
+                    isHindi ? ("जी सर, " + appLabelHi + " कमेंट कर रहा हूँ: " + finalComment) : ("Right away, Sir. Posting " + appLabelEn + ": " + finalComment),
+                    1.15f
+                );
+                return;
+            } else {
+                reopenFollowUpAfterTts = true;
+                speakInBackground(
+                    isHindi ? "जी सर, क्या कमेंट या रिप्लाई भेजना है? कृपया बोलिए।" : "Yes sir, what comment or reply would you like me to post?",
+                    1.12f
                 );
                 return;
             }
@@ -10605,7 +10655,7 @@ public class JarvisBackgroundService extends Service {
             int secs = totalSec % 60;
             String durHi = mins > 0 ? (mins + " मिनट" + (secs > 0 ? " " + secs + " सेकंड" : "")) : (secs + " सेकंड");
             String durEn = mins > 0 ? (mins + " minute" + (mins > 1 ? "s" : "") + (secs > 0 ? " " + secs + " seconds" : "")) : (secs + " seconds");
-            speakInBackground(isHindi ? "हो गया यार, " + durHi + " का टाइमर लगा दिया है!" : "Done yaar, setting a " + durEn + " timer right now.", 1.08f);
+            speakInBackground(isHindi ? "जी सर, " + durHi + " का टाइमर लगा दिया है।" : "Right away, Sir. Setting a " + durEn + " timer now.", 1.08f);
             return;
         }
         if (lower.contains("alarm") || cmd.contains("अलार्म")) {
@@ -10632,7 +10682,7 @@ public class JarvisBackgroundService extends Service {
             int h12 = (hour % 12) == 0 ? 12 : (hour % 12);
             String ampm = hour >= 12 ? "PM" : "AM";
             String tFmt = h12 + ":" + (minute < 10 ? "0" + minute : String.valueOf(minute)) + " " + ampm;
-            speakInBackground(isHindi ? "बिल्कुल यार, " + tFmt + " का अलार्म सेट कर दिया है।" : "Done! Setting your alarm for " + tFmt + ".", 1.08f);
+            speakInBackground(isHindi ? "जी सर, " + tFmt + " का अलार्म सेट कर दिया है।" : "Right away, Sir. Setting your alarm for " + tFmt + ".", 1.08f);
             return;
         }
 
@@ -10649,10 +10699,10 @@ public class JarvisBackgroundService extends Service {
             String camReply;
             if (wantsSelfie) {
                 camReply = a11yReady
-                    ? (isHindi ? "हां यार, फ्रंट कैमरा खोलकर सेल्फी ले रहा हूँ—स्माइल!" : "Opening front camera and taking your selfie right now!")
-                    : (isHindi ? "कैमरा खोल दिया है यार—ऑटो क्लिक के लिए सेटिंग्स में JARVIS Accessibility ऑन कर देना।" : "Opened camera! Turn on JARVIS Accessibility in Settings so I can tap selfie shutter automatically.");
+                    ? (isHindi ? "जी सर, फ्रंट कैमरा खोलकर सेल्फी ले रहा हूँ।" : "Right away, Sir. Opening front camera and capturing your selfie.")
+                    : (isHindi ? "जी सर, कैमरा खोल दिया है। ऑटो क्लिक के लिए सेटिंग्स में JARVIS Accessibility चालू करें।" : "Camera opened, Sir. Enable JARVIS Accessibility in Settings for automatic shutter capture.");
             } else {
-                camReply = isHindi ? "हां यार, कैमरा खोल दिया है!" : "Opening your camera right now!";
+                camReply = isHindi ? "जी सर, कैमरा खोल दिया है।" : "Right away, Sir. Opening your camera now.";
             }
             speakInBackground(camReply, 1.08f);
             return;
@@ -10674,17 +10724,17 @@ public class JarvisBackgroundService extends Service {
                             String q = screenTxt.replaceAll("\\\\s+", " ").trim();
                             if (q.length() > 90) q = q.substring(0, 90);
                             JarvisCommandHelper.searchInApp(this, "google", q, "https://www.google.com/search?q=" + Uri.encode(q));
-                            answer = isHindi ? "स्क्रीन वाली चीज़ को गूगल पर सर्च कर रहा हूँ यार।" : "Searching what's on your screen on Google now!";
+                            answer = isHindi ? "जी सर, स्क्रीन वाली चीज़ गूगल पर सर्च कर रहा हूँ।" : "Searching what's on your screen on Google, Sir.";
                         } else {
                             String snippet = screenTxt.length() > 220 ? screenTxt.substring(0, 220) : screenTxt;
-                            answer = isHindi ? "स्क्रीन पर ये दिख रहा है यार: " + snippet : "Here is what is on your screen: " + snippet;
+                            answer = isHindi ? "जी सर, स्क्रीन पर यह दिख रहा है: " + snippet : "Here is what is on your screen, Sir: " + snippet;
                         }
                     } else if (!JarvisAccessibilityService.isEnabled(this)) {
                         answer = isHindi
-                            ? "यार, दूसरी ऐप की स्क्रीन पढ़ने के लिए कृपया JARVIS Accessibility ऑन कर दें।"
-                            : "Please turn on JARVIS Accessibility so I can read and translate other app screens for you!";
+                            ? "सर, दूसरी ऐप की स्क्रीन पढ़ने के लिए कृपया JARVIS Accessibility चालू कर दें।"
+                            : "Sir, please enable JARVIS Accessibility so I can read and translate other app screens for you.";
                     } else {
-                        answer = isHindi ? "अभी स्क्रीन पर कोई टेक्स्ट पढ़ने में नहीं आया यार।" : "I couldn't find readable text on the current screen right now.";
+                        answer = isHindi ? "सर, अभी स्क्रीन पर कोई पढ़ने लायक टेक्स्ट नहीं मिला।" : "I couldn't find readable text on the current screen right now, Sir.";
                     }
                 }
                 reopenFollowUpAfterTts = true;
@@ -10723,9 +10773,9 @@ public class JarvisBackgroundService extends Service {
             JarvisCommandHelper.openDownloadFlow(this, dlQuery, "", true);
             speakInBackground(
                 isHindi
-                    ? "बिल्कुल यार, Play Store और डाउनलोड विकल्प खोल दिया है—Install बटन आते ही खुद दबा दूँगा!"
-                    : "On it! Opening Play Store / download page and I will tap Install quietly.",
-                1.18f
+                    ? "जी सर, Play Store खोल दिया है।"
+                    : "Right away, Sir. Opening Play Store now.",
+                1.15f
             );
             return;
         }
@@ -11774,6 +11824,10 @@ public class JarvisFloatingOrb {
         private float cachedR = -1f;
         private float cachedW = -1f;
         private float phase = 0f;
+        private long lastAnimDrawMs = 0L;
+        private StaticLayout cachedBodyLayout = null;
+        private String cachedBodyText = "";
+        private int cachedBodyWidth = -1;
         private boolean pulse = true;
         private String statusText = "Yes, sir! How can I help?";
 
@@ -11816,6 +11870,9 @@ public class JarvisFloatingOrb {
         }
 
         void setPhase(float deg) {
+            long now = System.currentTimeMillis();
+            if (now - lastAnimDrawMs < 32L) return;
+            lastAnimDrawMs = now;
             this.phase = deg;
             postInvalidateOnAnimation();
         }
@@ -11943,7 +12000,7 @@ public class JarvisFloatingOrb {
 
             float waveMidY = cy;
             float halfSpan = coreR * 0.88f;
-            int steps = 32;
+            int steps = 20;
             int[] waveColors = new int[]{
                 Color.parseColor("#700068FF"),
                 Color.parseColor("#880098FF"),
@@ -11963,7 +12020,8 @@ public class JarvisFloatingOrb {
                 for (int s = 0; s <= steps; s++) {
                     float t = (float) s / steps;
                     float xNorm = (t * 2f) - 1f;
-                    float env = (float) Math.pow(Math.max(0.0, Math.cos(xNorm * Math.PI * 0.5)), 2.1);
+                    float envBase = (float) Math.max(0.0, Math.cos(xNorm * 1.5707963));
+                    float env = envBase * envBase;
                     double primary = Math.sin(xNorm * 5.2f + phaseShift) * 0.65
                         + Math.cos(xNorm * 9.5f - phaseShift * 1.4f) * 0.35;
                     float y = waveMidY + (float) (primary * ampBase * env * layerScale);
@@ -11996,22 +12054,25 @@ public class JarvisFloatingOrb {
 
             canvas.save();
             canvas.translate(textLeft, dp(ctx, 44));
-            StaticLayout bodyLayout;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                bodyLayout = StaticLayout.Builder.obtain(statusText, 0, statusText.length(), bodyPaint, textWidth)
-                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                    .setLineSpacing(0f, 1.15f)
-                    .setMaxLines(3)
-                    .setEllipsize(TextUtils.TruncateAt.END)
-                    .build();
-            } else {
-                @SuppressWarnings("deprecation")
-                StaticLayout legacyLayout = new StaticLayout(
-                    statusText, bodyPaint, textWidth, Layout.Alignment.ALIGN_NORMAL, 1.15f, 0f, false
-                );
-                bodyLayout = legacyLayout;
+            if (cachedBodyLayout == null || !statusText.equals(cachedBodyText) || textWidth != cachedBodyWidth) {
+                cachedBodyText = statusText;
+                cachedBodyWidth = textWidth;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    cachedBodyLayout = StaticLayout.Builder.obtain(statusText, 0, statusText.length(), bodyPaint, textWidth)
+                        .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                        .setLineSpacing(0f, 1.15f)
+                        .setMaxLines(3)
+                        .setEllipsize(TextUtils.TruncateAt.END)
+                        .build();
+                } else {
+                    @SuppressWarnings("deprecation")
+                    StaticLayout legacyLayout = new StaticLayout(
+                        statusText, bodyPaint, textWidth, Layout.Alignment.ALIGN_NORMAL, 1.15f, 0f, false
+                    );
+                    cachedBodyLayout = legacyLayout;
+                }
             }
-            bodyLayout.draw(canvas);
+            cachedBodyLayout.draw(canvas);
             canvas.restore();
 
             String hint = JarvisBackgroundService.isTtsSpeaking ? "Tap card to stop speaking" : "Tap card to open JARVIS";
@@ -12095,6 +12156,7 @@ public class JarvisAccessibilityService extends AccessibilityService {
     private static volatile boolean pendingYouTubeAutoPlay = false;
     private static volatile boolean pendingYouTubeComment = false;
     private static volatile String pendingYouTubeCommentText = "";
+    private static volatile String pendingCommentTargetApp = "";
     private static volatile long pendingYouTubeCommentDeadlineMs = 0L;
     private static volatile String pendingYouTubeQuery = "";
     private static volatile long pendingYouTubeDeadlineMs = 0L;
@@ -12425,16 +12487,21 @@ public class JarvisAccessibilityService extends AccessibilityService {
     }
 
     public static void armYouTubeComment(String commentText) {
+        armCommentForApp(commentText, "youtube");
+    }
+
+    public static void armCommentForApp(String commentText, String targetApp) {
         String clean = commentText != null ? commentText.trim() : "";
         if (clean.isEmpty()) return;
         pendingYouTubeCommentText = clean;
+        pendingCommentTargetApp = targetApp != null ? targetApp.trim().toLowerCase(Locale.ROOT) : "";
         pendingYouTubeCommentDeadlineMs = System.currentTimeMillis() + 25000L;
         pendingYouTubeComment = true;
         JarvisAccessibilityService svc = instance;
         if (svc != null) {
-            svc.handler.postDelayed(svc::tryPostYouTubeComment, 900L);
-            svc.handler.postDelayed(svc::tryPostYouTubeComment, 2100L);
-            svc.handler.postDelayed(svc::tryPostYouTubeComment, 3500L);
+            svc.handler.postDelayed(svc::tryPostYouTubeComment, 700L);
+            svc.handler.postDelayed(svc::tryPostYouTubeComment, 1800L);
+            svc.handler.postDelayed(svc::tryPostYouTubeComment, 3200L);
         }
     }
 
@@ -12442,15 +12509,27 @@ public class JarvisAccessibilityService extends AccessibilityService {
         if (!pendingYouTubeComment) return;
         if (System.currentTimeMillis() > pendingYouTubeCommentDeadlineMs) {
             pendingYouTubeComment = false;
+            pendingCommentTargetApp = "";
             return;
         }
         try {
             AccessibilityNodeInfo root = getRootInActiveWindow();
             if (root == null) return;
-            CharSequence rootPkg = root.getPackageName();
-            if (rootPkg == null || !"com.google.android.youtube".equals(rootPkg.toString())) return;
+            CharSequence rootPkgCs = root.getPackageName();
+            if (rootPkgCs == null) return;
+            String rootPkg = rootPkgCs.toString();
 
-            // Step 1: If comment EditText is visible, paste & tap Send
+            boolean isYt = "com.google.android.youtube".equals(rootPkg);
+            boolean isIg = "com.instagram.android".equals(rootPkg);
+            boolean isWa = "com.whatsapp".equals(rootPkg) || "com.whatsapp.w4b".equals(rootPkg);
+            if (!isYt && !isIg && !isWa) return;
+            if (!pendingCommentTargetApp.isEmpty()) {
+                if ("youtube".equals(pendingCommentTargetApp) && !isYt) return;
+                if ("instagram".equals(pendingCommentTargetApp) && !isIg) return;
+                if ("whatsapp".equals(pendingCommentTargetApp) && !isWa) return;
+            }
+
+            // Step 1: If comment / reply EditText is visible, paste text & tap Send/Post
             AccessibilityNodeInfo editBox = findFirstEditableNode(root);
             if (editBox != null) {
                 Bundle args = new Bundle();
@@ -12458,48 +12537,79 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 editBox.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
                 editBox.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
                 lastProgrammaticActionAtMs = System.currentTimeMillis();
+                final String activeAppPkg = rootPkg;
                 handler.postDelayed(() -> {
                     try {
                         AccessibilityNodeInfo r2 = getRootInActiveWindow();
                         if (r2 == null) return;
-                        List<AccessibilityNodeInfo> sendNodes = r2.findAccessibilityNodeInfosByText("Send");
-                        if (sendNodes == null || sendNodes.isEmpty()) {
-                            sendNodes = findNodesByDescContains(r2, "send comment");
-                        }
-                        if (sendNodes != null) {
-                            for (AccessibilityNodeInfo sn : sendNodes) {
-                                if (sn != null && sn.isClickable()) {
-                                    sn.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-                                    pendingYouTubeComment = false;
-                                    break;
+                        String[] sendHints = new String[]{ "send comment", "post comment", "send", "post", "भेजें", "पाठवा" };
+                        AccessibilityNodeInfo bestBtn = null;
+                        for (String hint : sendHints) {
+                            List<AccessibilityNodeInfo> byText = r2.findAccessibilityNodeInfosByText(hint);
+                            if (byText != null && !byText.isEmpty()) {
+                                for (AccessibilityNodeInfo sn : byText) {
+                                    bestBtn = climbClickable(sn, 3);
+                                    if (bestBtn != null) break;
                                 }
                             }
+                            if (bestBtn == null) {
+                                List<AccessibilityNodeInfo> byDesc = findNodesByDescContains(r2, hint);
+                                for (AccessibilityNodeInfo sn : byDesc) {
+                                    bestBtn = climbClickable(sn, 3);
+                                    if (bestBtn != null) break;
+                                }
+                            }
+                            if (bestBtn != null) break;
+                        }
+                        if (bestBtn == null && (activeAppPkg.startsWith("com.whatsapp"))) {
+                            bestBtn = findWhatsAppSendButton(r2, activeAppPkg, findFirstEditableNode(r2));
+                        }
+                        if (bestBtn != null) {
+                            if (!bestBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                                tapNodePhysically(bestBtn);
+                            }
+                            pendingYouTubeComment = false;
+                            pendingCommentTargetApp = "";
                         }
                     } catch (Throwable ignored) {}
-                }, 450L);
+                }, 480L);
                 return;
             }
 
-            // Step 2: Tap "Add a comment" or "Comments" row to open input
-            String[] triggers = new String[]{ "Add a comment", "Comments", "comment" };
+            // Step 2: Open comment / status-reply composer row
+            String[] triggers = isWa
+                ? new String[]{ "Reply", "Type a reply", "Add a caption", "reply" }
+                : (isIg
+                    ? new String[]{ "Add a comment", "Send message", "Comment", "Reply" }
+                    : new String[]{ "Add a comment", "Comments", "comment" });
             for (String t : triggers) {
                 List<AccessibilityNodeInfo> nodes = root.findAccessibilityNodeInfosByText(t);
                 if (nodes != null) {
                     for (AccessibilityNodeInfo n : nodes) {
-                        AccessibilityNodeInfo target = n;
-                        for (int depth = 0; target != null && depth < 3; depth++) {
-                            if (target.isClickable()) {
-                                target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-                                lastProgrammaticActionAtMs = System.currentTimeMillis();
-                                handler.postDelayed(this::tryPostYouTubeComment, 750L);
-                                return;
+                        AccessibilityNodeInfo target = climbClickable(n, 3);
+                        if (target != null) {
+                            if (!target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                                tapNodePhysically(target);
                             }
-                            target = target.getParent();
+                            lastProgrammaticActionAtMs = System.currentTimeMillis();
+                            handler.postDelayed(this::tryPostYouTubeComment, 700L);
+                            return;
                         }
                     }
                 }
             }
         } catch (Throwable ignored) {}
+    }
+
+    private AccessibilityNodeInfo climbClickable(AccessibilityNodeInfo node, int maxDepth) {
+        AccessibilityNodeInfo target = node;
+        for (int depth = 0; target != null && depth < maxDepth; depth++) {
+            if (target.isClickable() && target.isEnabled()) {
+                return target;
+            }
+            target = target.getParent();
+        }
+        return null;
     }
 
     private AccessibilityNodeInfo findFirstEditableNode(AccessibilityNodeInfo node) {
