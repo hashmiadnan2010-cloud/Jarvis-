@@ -39,7 +39,7 @@ const ai = new GoogleGenAI({
 });
 
 // Cooldown tracker per model for free-tier rate limits, 503 overload spikes, and diagnostics
-const MODEL_CANDIDATES = ['gemini-helium', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'] as const;
+const MODEL_CANDIDATES = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-helium'] as const;
 const modelCooldownUntil: Record<string, number> = {};
 let searchGroundingCooldownUntil = 0;
 let lastGeminiError = '';
@@ -66,13 +66,21 @@ function isTransientBusyError(err: any): boolean {
 
 async function generateContentWithBackoff(
   params: { model: string; contents: any; config?: any },
-  maxTransientRetries: number = 1
+  maxTransientRetries: number = 1,
+  timeoutMs: number = 10000
 ) {
   let lastErr: any;
   for (let attempt = 0; attempt <= maxTransientRetries; attempt++) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      return await ai.models.generateContent(params);
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`504 timeout after ${timeoutMs}ms`)), timeoutMs);
+      });
+      const result = await Promise.race([ai.models.generateContent(params), timeoutPromise]);
+      if (timer) clearTimeout(timer);
+      return result;
     } catch (err: any) {
+      if (timer) clearTimeout(timer);
       lastErr = err;
       if (isTransientBusyError(err) && attempt < maxTransientRetries) {
         const jitter = Math.floor(Math.random() * 120);

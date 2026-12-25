@@ -2102,21 +2102,49 @@ fs.writeFileSync(voiceAuthPath, voiceAuthCode);
 const faceAuthPath = path.join(javaDir, 'JarvisFaceAuth.java');
 const faceAuthCode = `package com.jarvis.assistant;
 
+import android.Manifest;
 import android.content.Context;
-import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.ImageFormat;
+import android.graphics.Matrix;
 import android.graphics.PointF;
+import android.hardware.camera2.CameraCaptureSession;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraDevice;
+import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CaptureRequest;
 import android.media.FaceDetector;
+import android.media.Image;
+import android.media.ImageReader;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Looper;
 import android.util.Base64;
+import android.view.Surface;
+import androidx.core.content.ContextCompat;
+import java.nio.ByteBuffer;
+import java.util.Collections;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class JarvisFaceAuth {
+    public interface AutoUnlockCallback {
+        void onResult(boolean matched, int score, String reason);
+    }
+
+    private interface FaceReport {
+        void report(JSONObject resObj, String fallbackReason);
+    }
+
     private static final String PREF_NAME = "jarvis_face_auth";
     private static final String KEY_VECTOR = "owner_face_vector";
     private static final String KEY_ENABLED = "face_wake_unlock_enabled";
     private static final int GRID_SIZE = 8; // 8x8 luminance + R-G + B-Y + edge = 256 normalized dims
+    private static volatile long lastAutoScanAttemptMs = 0L;
+    private static final AtomicBoolean autoScanRunning = new AtomicBoolean(false);
 
     public static boolean hasOwnerFace(Context ctx) {
         if (ctx == null) return false;
@@ -2141,6 +2169,19 @@ public class JarvisFaceAuth {
         return true;
     }
 
+    private static Bitmap downscaleBitmap(Bitmap bmp, int maxDim) {
+        if (bmp == null) return null;
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        if (w <= maxDim && h <= maxDim) return bmp;
+        float scale = Math.min((float) maxDim / w, (float) maxDim / h);
+        int nw = Math.max(32, Math.round(w * scale));
+        int nh = Math.max(32, Math.round(h * scale));
+        Bitmap scaled = Bitmap.createScaledBitmap(bmp, nw, nh, true);
+        if (scaled != bmp) bmp.recycle();
+        return scaled;
+    }
+
     private static Bitmap decodeDataUrl(String dataUrl) {
         if (dataUrl == null || dataUrl.trim().isEmpty()) return null;
         try {
@@ -2150,20 +2191,7 @@ public class JarvisFaceAuth {
             byte[] bytes = Base64.decode(clean, Base64.DEFAULT);
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inPreferredConfig = Bitmap.Config.RGB_565;
-            Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
-            if (bmp == null) return null;
-            int maxDim = 320;
-            int w = bmp.getWidth();
-            int h = bmp.getHeight();
-            if (w > maxDim || h > maxDim) {
-                float scale = Math.min((float) maxDim / w, (float) maxDim / h);
-                int nw = Math.max(32, Math.round(w * scale));
-                int nh = Math.max(32, Math.round(h * scale));
-                Bitmap scaled = Bitmap.createScaledBitmap(bmp, nw, nh, true);
-                if (scaled != bmp) bmp.recycle();
-                return scaled;
-            }
-            return bmp;
+            return downscaleBitmap(BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts), 320);
         } catch (Throwable ignored) {
             return null;
         }
@@ -2262,29 +2290,32 @@ public class JarvisFaceAuth {
         return out.toString();
     }
 
-    public static String verifyFaceBase64(Context ctx, String dataUrl) {
+    private static JSONObject compareBitmapToStored(Context ctx, Bitmap bmp, double threshold, boolean requireFaceFound) {
         JSONObject out = new JSONObject();
         try {
             if (ctx == null || !hasOwnerFace(ctx)) {
                 out.put("matched", false); out.put("score", 0); out.put("reason", "not_enrolled");
-                return out.toString();
+                return out;
             }
-            Bitmap bmp = decodeDataUrl(dataUrl);
             if (bmp == null) {
                 out.put("matched", false); out.put("score", 0); out.put("reason", "decode_failed");
-                return out.toString();
+                return out;
             }
             boolean[] found = new boolean[1];
             float[] live = extractFaceDescriptor(bmp, found);
+            if (requireFaceFound && !found[0]) {
+                out.put("matched", false); out.put("score", 0); out.put("faceDetected", false); out.put("reason", "no_face_visible");
+                return out;
+            }
             JSONArray storedArr = new JSONArray(ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).getString(KEY_VECTOR, "[]"));
             if (live == null || storedArr.length() != live.length) {
                 out.put("matched", false); out.put("score", 0); out.put("reason", "dimension_mismatch");
-                return out.toString();
+                return out;
             }
             double dot = 0.0;
             for (int i = 0; i < live.length; i++) dot += live[i] * storedArr.optDouble(i, 0.0);
             int pct = (int) Math.max(0, Math.min(100, Math.round(dot * 100.0)));
-            boolean matched = dot >= 0.68;
+            boolean matched = dot >= threshold;
             out.put("matched", matched);
             out.put("score", pct);
             out.put("faceDetected", found[0]);
@@ -2292,7 +2323,167 @@ public class JarvisFaceAuth {
         } catch (Throwable e) {
             try { out.put("matched", false); out.put("score", 0); out.put("reason", "error"); } catch (Throwable ignored) {}
         }
-        return out.toString();
+        return out;
+    }
+
+    public static String verifyFaceBase64(Context ctx, String dataUrl) {
+        return compareBitmapToStored(ctx, decodeDataUrl(dataUrl), 0.65, false).toString();
+    }
+
+    public static void tryAutoFaceUnlockAsync(Context ctx, AutoUnlockCallback cb) {
+        if (ctx == null || !hasOwnerFace(ctx) || !isFaceWakeUnlockEnabled(ctx)) return;
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            if (cb != null) cb.onResult(false, 0, "no_camera_permission");
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if ((now - lastAutoScanAttemptMs) < 5500L) return;
+        if (!autoScanRunning.compareAndSet(false, true)) return;
+        lastAutoScanAttemptMs = now;
+
+        final Context appCtx = ctx.getApplicationContext();
+        final Handler mainH = new Handler(Looper.getMainLooper());
+        final HandlerThread ht = new HandlerThread("JarvisFaceScan");
+        ht.start();
+        final Handler bgH = new Handler(ht.getLooper());
+        final AtomicBoolean finished = new AtomicBoolean(false);
+        final CameraDevice[] camHolder = new CameraDevice[1];
+        final CameraCaptureSession[] sessHolder = new CameraCaptureSession[1];
+        final ImageReader[] readerHolder = new ImageReader[1];
+
+        final Runnable cleanupAndFinish = () -> {
+            try { if (sessHolder[0] != null) sessHolder[0].close(); } catch (Throwable ignored) {}
+            try { if (camHolder[0] != null) camHolder[0].close(); } catch (Throwable ignored) {}
+            try { if (readerHolder[0] != null) readerHolder[0].close(); } catch (Throwable ignored) {}
+            try { ht.quitSafely(); } catch (Throwable ignored) {}
+            autoScanRunning.set(false);
+        };
+
+        final FaceReport reportOnce = (resObj, fallbackReason) -> {
+            if (!finished.compareAndSet(false, true)) return;
+            cleanupAndFinish.run();
+            boolean matched = resObj != null && resObj.optBoolean("matched", false);
+            int score = resObj != null ? resObj.optInt("score", 0) : 0;
+            String reason = resObj != null ? resObj.optString("reason", fallbackReason) : fallbackReason;
+            if (cb != null) mainH.post(() -> cb.onResult(matched, score, reason));
+        };
+
+        // Hard 3.4s watchdog so camera is ALWAYS released cleanly
+        mainH.postDelayed(() -> reportOnce.report(null, "timeout"), 3400L);
+
+        bgH.post(() -> {
+            try {
+                CameraManager cm = (CameraManager) appCtx.getSystemService(Context.CAMERA_SERVICE);
+                if (cm == null) {
+                    reportOnce.report(null, "no_camera_manager");
+                    return;
+                }
+                String frontId = null;
+                int sensorOrient = 270;
+                for (String id : cm.getCameraIdList()) {
+                    CameraCharacteristics cc = cm.getCameraCharacteristics(id);
+                    Integer facing = cc.get(CameraCharacteristics.LENS_FACING);
+                    if (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT) {
+                        frontId = id;
+                        Integer ori = cc.get(CameraCharacteristics.SENSOR_ORIENTATION);
+                        if (ori != null) sensorOrient = ori;
+                        break;
+                    }
+                }
+                if (frontId == null) {
+                    reportOnce.report(null, "no_front_camera");
+                    return;
+                }
+                final int finalOrient = sensorOrient;
+                final ImageReader reader = ImageReader.newInstance(640, 480, ImageFormat.JPEG, 2);
+                readerHolder[0] = reader;
+                reader.setOnImageAvailableListener(ir -> {
+                    Image img = null;
+                    try {
+                        img = ir.acquireLatestImage();
+                        if (img == null || finished.get()) return;
+                        ByteBuffer buf = img.getPlanes()[0].getBuffer();
+                        byte[] bytes = new byte[buf.remaining()];
+                        buf.get(bytes);
+                        BitmapFactory.Options opts = new BitmapFactory.Options();
+                        opts.inPreferredConfig = Bitmap.Config.RGB_565;
+                        Bitmap raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+                        if (raw == null) {
+                            reportOnce.report(null, "decode_failed");
+                            return;
+                        }
+                        Matrix mx = new Matrix();
+                        mx.postRotate(finalOrient);
+                        mx.postScale(-1f, 1f); // Mirror front camera to match enrollment preview
+                        Bitmap upright = Bitmap.createBitmap(raw, 0, 0, raw.getWidth(), raw.getHeight(), mx, true);
+                        if (upright != raw) raw.recycle();
+                        Bitmap scaled = downscaleBitmap(upright, 320);
+                        // Require an actual detected face so dark pockets/ceilings never unlock accidentally
+                        JSONObject res = compareBitmapToStored(appCtx, scaled, 0.62, true);
+                        reportOnce.report(res, "done");
+                    } catch (Throwable err) {
+                        reportOnce.report(null, "frame_error");
+                    } finally {
+                        if (img != null) {
+                            try { img.close(); } catch (Throwable ignored) {}
+                        }
+                    }
+                }, bgH);
+
+                if (ContextCompat.checkSelfPermission(appCtx, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                    reportOnce.report(null, "no_camera_permission");
+                    return;
+                }
+                cm.openCamera(frontId, new CameraDevice.StateCallback() {
+                    @Override
+                    public void onOpened(CameraDevice camera) {
+                        if (finished.get()) {
+                            try { camera.close(); } catch (Throwable ignored) {}
+                            return;
+                        }
+                        camHolder[0] = camera;
+                        try {
+                            Surface surf = reader.getSurface();
+                            camera.createCaptureSession(Collections.singletonList(surf), new CameraCaptureSession.StateCallback() {
+                                @Override
+                                public void onConfigured(CameraCaptureSession session) {
+                                    if (finished.get()) return;
+                                    sessHolder[0] = session;
+                                    try {
+                                        CaptureRequest.Builder req = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
+                                        req.addTarget(surf);
+                                        req.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
+                                        req.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
+                                        session.capture(req.build(), null, bgH);
+                                    } catch (Throwable e) {
+                                        reportOnce.report(null, "capture_failed");
+                                    }
+                                }
+
+                                @Override
+                                public void onConfigureFailed(CameraCaptureSession session) {
+                                    reportOnce.report(null, "session_failed");
+                                }
+                            }, bgH);
+                        } catch (Throwable e) {
+                            reportOnce.report(null, "session_error");
+                        }
+                    }
+
+                    @Override
+                    public void onDisconnected(CameraDevice camera) {
+                        reportOnce.report(null, "disconnected");
+                    }
+
+                    @Override
+                    public void onError(CameraDevice camera, int error) {
+                        reportOnce.report(null, "cam_error_" + error);
+                    }
+                }, bgH);
+            } catch (Throwable e) {
+                reportOnce.report(null, "open_failed");
+            }
+        });
     }
 }
 `;
@@ -6087,18 +6278,22 @@ public class JarvisBackgroundService extends Service {
 
     private void syncContinuousStandbyWakeLock() {
         try {
-            boolean wantHold = isServiceRunning && alwaysOnWakeWord && listeningDesired && hasMicPermission();
+            PowerManager pmCheck = (PowerManager) getSystemService(POWER_SERVICE);
+            boolean screenInteractive = pmCheck == null || pmCheck.isInteractive();
+            double battTemp = JarvisCommandHelper.getBatteryTempCelsius(this);
+            int battPct = JarvisCommandHelper.getBatteryPercent(this);
+            boolean tooHotOrLow = (battTemp >= 40.5) || (battPct >= 0 && battPct < 15);
+            // Hold PARTIAL_WAKE_LOCK ONLY while screen is OFF (when screen is ON Android keeps CPU awake automatically)
+            boolean wantHold = isServiceRunning && alwaysOnWakeWord && listeningDesired && hasMicPermission()
+                && !screenInteractive && !tooHotOrLow;
             if (wantHold) {
-                if (standbyWakeLock == null) {
-                    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
-                    if (pm != null) {
-                        standbyWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Jarvis::AlwaysOnStandbyCPU");
-                        standbyWakeLock.setReferenceCounted(false);
-                    }
+                if (standbyWakeLock == null && pmCheck != null) {
+                    standbyWakeLock = pmCheck.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Jarvis::AlwaysOnStandbyCPU");
+                    standbyWakeLock.setReferenceCounted(false);
                 }
                 if (standbyWakeLock != null && !standbyWakeLock.isHeld()) {
-                    // Renew in 10-min safe leases so Android/Samsung CPU never kills standby mid-sleep
-                    standbyWakeLock.acquire(10L * 60L * 1000L);
+                    // Gentle 5-min lease keeps sleep-mode wake alive without baking CPU 24/7
+                    standbyWakeLock.acquire(5L * 60L * 1000L);
                 }
             } else if (standbyWakeLock != null && standbyWakeLock.isHeld()) {
                 standbyWakeLock.release();
@@ -6251,11 +6446,32 @@ public class JarvisBackgroundService extends Service {
                                 mainHandler.postDelayed(JarvisBackgroundService.this::checkMorningBriefingOnUnlock, 1100L);
                                 mainHandler.postDelayed(JarvisBackgroundService.this::checkProactiveScreenCoach, 2400L);
                                 mainHandler.postDelayed(JarvisBackgroundService.this::announceRecentBusyCallOnWake, 500L);
-                            } else if (!vadMicBlockedBySystem) {
-                                standbyGateFailCount = 0;
-                                vadGateCooldownUntilMs = 0L;
-                                mainHandler.postDelayed(JarvisBackgroundService.this::announceRecentBusyCallOnWake, 450L);
+                            } else {
+                                if (!vadMicBlockedBySystem) {
+                                    standbyGateFailCount = 0;
+                                    vadGateCooldownUntilMs = 0L;
+                                    mainHandler.postDelayed(JarvisBackgroundService.this::announceRecentBusyCallOnWake, 450L);
+                                }
+                                // Real on-device Camera2 Face Unlock on lock screen wake
+                                if (JarvisFaceAuth.hasOwnerFace(JarvisBackgroundService.this)
+                                        && JarvisFaceAuth.isFaceWakeUnlockEnabled(JarvisBackgroundService.this)) {
+                                    mainHandler.postDelayed(() -> {
+                                        try {
+                                            android.app.KeyguardManager kmFace = (android.app.KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+                                            if (kmFace == null || !kmFace.isKeyguardLocked()) return;
+                                            JarvisFaceAuth.tryAutoFaceUnlockAsync(JarvisBackgroundService.this, (matched, score, reason) -> {
+                                                if (!matched) return;
+                                                String savedPin = JarvisCommandHelper.getDeviceLockPin(JarvisBackgroundService.this);
+                                                if (JarvisAccessibilityService.isEnabled(JarvisBackgroundService.this)) {
+                                                    JarvisAccessibilityService.armPhoneUnlockAndRun(savedPin != null ? savedPin : "", null);
+                                                    JarvisAccessibilityService.triggerImmediateUnlock();
+                                                }
+                                            });
+                                        } catch (Throwable ignored) {}
+                                    }, 360L);
+                                }
                             }
+                            syncContinuousStandbyWakeLock();
                             syncListeningPipeline();
                             promoteForegroundNotification();
                         });
@@ -7614,7 +7830,7 @@ public class JarvisBackgroundService extends Service {
 
     private boolean isInActiveSpeechSession() {
         long now = System.currentTimeMillis();
-        return (vadMicBlockedBySystem && isActivityVisible)
+        return isActivityVisible
             || (now < activeSpeechWindowUntilMs)
             || (now < manualWindowUntilMs)
             || (now < bgCommandWindowUntil)
@@ -7898,7 +8114,7 @@ public class JarvisBackgroundService extends Service {
             vadMicBlockedBySystem = false;
             AudioManager localAm = (AudioManager) getSystemService(AUDIO_SERVICE);
             boolean mediaActiveNow = hasExternalMediaPlaybackActive(localAm);
-            short[] frame = new short[1024]; // 64ms low-CPU chunks @ 16kHz (stops overheating)
+            short[] frame = new short[1600]; // 100ms low-CPU chunks @ 16kHz (cuts CPU wake-ups & heat by ~36%)
             short[] ringBuf = new short[VAD_SAMPLE_RATE * 2];
             int ringWritePos = 0;
             int ringTotalCollected = 0;
@@ -7947,12 +8163,12 @@ public class JarvisBackgroundService extends Service {
                 if ((++mediaPollCounter % 4) == 0) {
                     mediaActiveNow = hasExternalMediaPlaybackActive(localAm);
                 }
-                // Only throttle sampling when screen is OFF and battery is critically low or device is very hot
-                if ((++thermalPollCounter % 32) == 0) {
+                // Throttle sampling when screen is OFF and device is warm or battery is low
+                if ((++thermalPollCounter % 20) == 0) {
                     double battTemp = JarvisCommandHelper.getBatteryTempCelsius(this);
                     int battPct = JarvisCommandHelper.getBatteryPercent(this);
                     boolean screenInteractive = localPm == null || localPm.isInteractive();
-                    coolDownThrottle = (!screenInteractive) && (battTemp >= 42.0 || (battPct >= 0 && battPct < 15));
+                    coolDownThrottle = (!screenInteractive) && (battTemp >= 40.0 || (battPct >= 0 && battPct < 15));
                 }
 
                 double sumSq = 0.0;
@@ -8035,16 +8251,16 @@ public class JarvisBackgroundService extends Service {
                         }
                     }
                 } else {
-                    // Ultra-fast Siri-grade quiet standby trigger: responds on the FIRST call
-                    double triggerThresh = Math.max(0.000048, Math.min(0.0016, noiseFloor * 1.04));
-                    boolean validSpeechZcr = zcr >= 0.002 && zcr <= 0.68;
-                    if (validSpeechZcr && (rms > triggerThresh * 1.15 || peakAbs > triggerThresh * 1.50)) {
+                    // Balanced far-field standby trigger: ignores steady fan/room hiss so recognizer never thrashes, wakes fast on first "Jarvis"!
+                    double triggerThresh = Math.max(0.00018, Math.min(0.0032, noiseFloor * 1.42));
+                    boolean validSpeechZcr = zcr >= 0.004 && zcr <= 0.65;
+                    if (validSpeechZcr && (rms > triggerThresh * 2.1 || peakAbs > triggerThresh * 2.8)) {
                         JarvisVoiceAuth.feedRollingStandbyAudio(ringBuf, ringWritePos, ringTotalCollected);
                         voiceTriggered = true;
                         break;
-                    } else if (validSpeechZcr && (rms > triggerThresh * 1.02 || peakAbs > triggerThresh * 1.32)) {
+                    } else if (validSpeechZcr && (rms > triggerThresh || peakAbs > triggerThresh * 1.45)) {
                         speechStreak++;
-                        if (speechStreak >= 1) {
+                        if (speechStreak >= 2) {
                             JarvisVoiceAuth.feedRollingStandbyAudio(ringBuf, ringWritePos, ringTotalCollected);
                             voiceTriggered = true;
                             break;
@@ -8055,10 +8271,10 @@ public class JarvisBackgroundService extends Service {
                             if (rms < noiseFloor) {
                                 noiseFloor = noiseFloor * 0.85 + rms * 0.15;
                             } else {
-                                noiseFloor = noiseFloor * 0.97 + rms * 0.03;
+                                noiseFloor = noiseFloor * 0.96 + rms * 0.04;
                             }
-                            if (noiseFloor < 0.00007) noiseFloor = 0.00007;
-                            if (noiseFloor > 0.0022) noiseFloor = 0.0022;
+                            if (noiseFloor < 0.00010) noiseFloor = 0.00010;
+                            if (noiseFloor > 0.0024) noiseFloor = 0.0024;
                         }
                     }
                 }
@@ -8130,8 +8346,19 @@ public class JarvisBackgroundService extends Service {
                     abandonBgAudioFocus();
                     releaseTempWakeLock();
                 }
-                if (recognizerStarting && !recognizerActive && (now - lastStartAttemptMs > 4500L)) {
+                if (recognizerStarting && !recognizerActive && (now - lastStartAttemptMs > 4000L)) {
+                    preferOfflineSpeech = false;
+                    useSystemDefaultRecognizer = true;
                     resetRecognizerInstance();
+                }
+                if (speechRecognizerFailFallbackUntilMs > 0L && now >= speechRecognizerFailFallbackUntilMs) {
+                    speechRecognizerFailFallbackUntilMs = 0L;
+                    bgSpeechFailStreak = 0;
+                    preferOfflineSpeech = false;
+                }
+                if (vadMicBlockedBySystem && now >= vadGateCooldownUntilMs) {
+                    vadMicBlockedBySystem = false;
+                    standbyGateFailCount = 0;
                 }
                 if (bgCommandWindowUntil > 0 && now >= bgCommandWindowUntil && !isTtsSpeaking) {
                     bgCommandWindowUntil = 0L;
@@ -8170,7 +8397,7 @@ public class JarvisBackgroundService extends Service {
                 }
                 PowerManager pmWatch = (PowerManager) getSystemService(POWER_SERVICE);
                 boolean screenInteractive = pmWatch != null && pmWatch.isInteractive();
-                long nextTickMs = (bgCommandWindowUntil > now) ? 750L : (isActivityVisible ? 2500L : (screenInteractive ? 4500L : 8000L));
+                long nextTickMs = (bgCommandWindowUntil > now) ? 1000L : (isActivityVisible ? 3500L : (screenInteractive ? 6000L : 15000L));
                 mainHandler.postDelayed(this, nextTickMs);
             }
         }
@@ -8181,7 +8408,7 @@ public class JarvisBackgroundService extends Service {
     }
 
     private static final String WAKE_PREFIX_PATTERN =
-        "(?:hey|hay|he|ey|a|o|ok|okay|o\\\\s+k|yes|hi|hello|halo|helo|hullo|yo|ha|haan|oye|arre|arey|listen|sun|suno|bro|bhai|mr|mister|हे|है|हैं|ये|ऐ|अरे|ओ|ओके|ओ\\\\s+के|यस|हाँ|हां|सुनो|सुन|भाई|हेलो|हैलो)";
+        "(?:hey|hay|he|ey|a|o|ok|okay|o\\\\s+k|yes|hi|hello|halo|helo|hullo|yo|ha|haan|oye|arre|arey|listen|sun|suno|bro|bhai|mr|mister|ए|हे|है|हैं|ये|ऐ|अरे|ओ|ओके|ओ\\\\s+के|यस|हाँ|हां|सुनो|सुन|भाई|हेलो|हैलो)";
 
     private List<String> buildWakeAliases(String rawWakeInput) {
         Set<String> set = new LinkedHashSet<>();
@@ -8765,26 +8992,34 @@ public class JarvisBackgroundService extends Service {
                         error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ||
                         error == SpeechRecognizer.ERROR_SERVER;
                     if (isNetworkSpeechErr) {
-                        preferOfflineSpeech = true;
+                        // Only switch to on-device if network is genuinely offline; avoids Samsung deaf-lock
+                        preferOfflineSpeech = !JarvisCommandHelper.isNetworkAvailable(JarvisBackgroundService.this);
                     }
                     long now = System.currentTimeMillis();
-                    boolean inActiveCmdWindow = (vadMicBlockedBySystem && isActivityVisible) || (now < manualWindowUntilMs) || (now < bgCommandWindowUntil);
+                    boolean inActiveCmdWindow = isActivityVisible || (now < manualWindowUntilMs) || (now < bgCommandWindowUntil);
                     boolean needsReset =
                         isNetworkSpeechErr ||
                         error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
                         error == SpeechRecognizer.ERROR_CLIENT ||
                         error == SpeechRecognizer.ERROR_AUDIO ||
+                        error == 13 ||
                         error == 12 ||
                         error == 11;
                     if (needsReset) {
-                        if (!isNetworkSpeechErr && !inActiveCmdWindow) {
+                        // Always escape a broken on-device recognizer immediately so mic never goes permanently deaf
+                        if (error == 13 || error == 12 || error == 11 || error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
+                            preferOfflineSpeech = false;
+                            useSystemDefaultRecognizer = true;
+                        } else if (!isNetworkSpeechErr && !inActiveCmdWindow) {
                             useSystemDefaultRecognizer = !useSystemDefaultRecognizer;
                         }
                         resetRecognizerInstance();
                         if (!isActivityVisible && !isNetworkSpeechErr && !inActiveCmdWindow) {
                             bgSpeechFailStreak++;
                             if (bgSpeechFailStreak >= 3) {
-                                speechRecognizerFailFallbackUntilMs = System.currentTimeMillis() + 6000L;
+                                preferOfflineSpeech = false;
+                                useSystemDefaultRecognizer = true;
+                                speechRecognizerFailFallbackUntilMs = System.currentTimeMillis() + 5000L;
                                 silenceRecognizerBeep(false);
                                 mainHandler.postDelayed(() -> syncListeningPipeline(), 180L);
                                 return;
@@ -8800,8 +9035,8 @@ public class JarvisBackgroundService extends Service {
                     boolean allowOneHotRetry = isTimeoutOrNoMatch
                         && !mediaPlayingOrRecent
                         && !vadWakeMatchedInWindow
-                        && vadHotRetryCount < 2
-                        && (now - vadTriggeredAtMs) < 8500L;
+                        && vadHotRetryCount < 1
+                        && (now - vadTriggeredAtMs) < 5000L;
                     boolean keepHot = inActiveCmdWindow
                         || (isTtsSpeaking && allowBargeInStopDuringTts)
                         || allowOneHotRetry;
@@ -8820,11 +9055,11 @@ public class JarvisBackgroundService extends Service {
                         }
                         if (isTimeoutOrNoMatch || inActiveCmdWindow) {
                             consecutiveErrors = 0;
-                            long restartDelay = isTtsSpeaking ? 450L : (inActiveCmdWindow ? 120L : 420L);
+                            long restartDelay = isTtsSpeaking ? 480L : (inActiveCmdWindow ? 380L : 520L);
                             scheduleRecognizerRestart(restartDelay);
                         } else {
-                            consecutiveErrors = Math.min(consecutiveErrors + 1, 5);
-                            scheduleRecognizerRestart(Math.min(4500L, consecutiveErrors * 800L));
+                            consecutiveErrors = Math.min(consecutiveErrors + 1, 6);
+                            scheduleRecognizerRestart(Math.min(6000L, Math.max(900L, consecutiveErrors * 1000L)));
                         }
                     } else {
                         silenceRecognizerBeep(false);
@@ -8873,7 +9108,7 @@ public class JarvisBackgroundService extends Service {
                     long now = System.currentTimeMillis();
                     boolean mediaPlaying = hasExternalMediaPlaybackActive((AudioManager) getSystemService(AUDIO_SERVICE));
                     boolean mediaPlayingOrRecent = mediaPlaying || (lastMediaActiveMs > 0L && (now - lastMediaActiveMs) < 6000L);
-                    boolean keepHot = (vadMicBlockedBySystem && isActivityVisible)
+                    boolean keepHot = isActivityVisible
                         || (now < manualWindowUntilMs)
                         || (now < bgCommandWindowUntil)
                         || (isTtsSpeaking && allowBargeInStopDuringTts);
@@ -8888,8 +9123,8 @@ public class JarvisBackgroundService extends Service {
                         } else {
                             silenceRecognizerBeep(false);
                         }
-                        boolean inActiveCmd = (vadMicBlockedBySystem && isActivityVisible) || (now < bgCommandWindowUntil) || (now < manualWindowUntilMs);
-                        scheduleRecognizerRestart(isTtsSpeaking ? 420L : (inActiveCmd ? 140L : 420L));
+                        boolean inActiveCmd = isActivityVisible || (now < bgCommandWindowUntil) || (now < manualWindowUntilMs);
+                        scheduleRecognizerRestart(isTtsSpeaking ? 450L : (inActiveCmd ? 380L : 520L));
                     } else {
                         silenceRecognizerBeep(false);
                         long retrySyncMs = 80L;
@@ -10658,9 +10893,9 @@ public class JarvisBackgroundService extends Service {
                 }
                 long nowRec = System.currentTimeMillis();
                 boolean inActiveCmd = isActivityVisible || nowRec < bgCommandWindowUntil || nowRec < manualWindowUntilMs;
-                recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, inActiveCmd ? 2100L : 1200L);
-                recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, inActiveCmd ? 1500L : 850L);
-                recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, inActiveCmd ? 1500L : 900L);
+                recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, inActiveCmd ? 2100L : 1000L);
+                recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, inActiveCmd ? 1500L : 700L);
+                recognizerIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, inActiveCmd ? 1500L : 850L);
                 long sinceTts = nowRec - lastTtsEndMs;
                 if (!isTtsSpeaking && !isWakePromptSpeaking && !isActivityVisible && (nowRec - manualWindowSetAtMs) > 2000L && sinceTts >= 550L
                         && !hasExternalMediaPlaybackActive((AudioManager) getSystemService(AUDIO_SERVICE))) {
@@ -12522,7 +12757,8 @@ public class JarvisAccessibilityService extends AccessibilityService {
                 currentForegroundPackage = pkg;
                 JarvisBackgroundService.onForegroundPackageChanged(pkg);
             }
-            if (!isTransientOverlay && !getPackageName().equals(pkgLower) && (now - lastNonJarvisAtMs) > 900L) {
+            if (evtType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                    && !isTransientOverlay && !getPackageName().equals(pkgLower) && (now - lastNonJarvisAtMs) > 5000L) {
                 try {
                     AccessibilityNodeInfo r = getRootInActiveWindow();
                     if (r != null) {

@@ -569,6 +569,12 @@ export const CameraLensModal: React.FC<CameraLensModalProps> = ({
             }
             if (data && (data.spokenReply || data.englishSummary || data.error)) {
               serverBusyMsg = String(data.spokenReply || data.englishSummary || data.error).trim();
+            } else if (res.status === 404) {
+              serverBusyMsg =
+                'Visual server returned 404 (not published live yet). Please Publish the app in AI Studio or update Server URL in Settings — meanwhile tap Open Google Lens or Search Google Images below.';
+            } else if (res.status === 401 || res.status === 403) {
+              serverBusyMsg =
+                'Visual server requires sign-in. Please Publish the app in AI Studio or set your live Server URL in Settings.';
             }
             if (res.status === 503 && attempt === 0) {
               await new Promise((resolve) => window.setTimeout(resolve, 450));

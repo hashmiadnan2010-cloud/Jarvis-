@@ -118,12 +118,35 @@ export const ArcReactorHUD: React.FC<ArcReactorHUDProps> = ({
     let rotY = 0;
     let rotX = 0.18;
     let lastTime = performance.now();
+    let lastDraw = 0;
+    const projected: Array<{ x: number; y: number; z: number; alpha: number; r: number }> =
+      SPHERE_POINTS.map(() => ({ x: 0, y: 0, z: 0, alpha: 0, r: 0 }));
 
     const render = (now: number) => {
-      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      if (document.hidden) {
+        rafId = window.requestAnimationFrame(render);
+        return;
+      }
+
+      const {
+        isListening: activeMic,
+        isSpeaking: speakingNow,
+        isProcessing: processingNow,
+        wakeWordDetected: wakeHot,
+      } = stateRef.current;
+
+      const isActive = speakingNow || processingNow || wakeHot;
+      const minFrameMs = isActive ? 33 : activeMic ? 45 : 55; // ~30 FPS active, ~18 FPS idle (stops mobile heat)
+      if (lastDraw > 0 && now - lastDraw < minFrameMs) {
+        rafId = window.requestAnimationFrame(render);
+        return;
+      }
+      lastDraw = now;
+
+      const dt = Math.min(0.08, (now - lastTime) / 1000);
       lastTime = now;
 
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const dpr = Math.min(1.5, window.devicePixelRatio || 1);
       const cssSize = canvas.clientWidth || 260;
       const targetPx = Math.round(cssSize * dpr);
       if (canvas.width !== targetPx || canvas.height !== targetPx) {
@@ -133,13 +156,6 @@ export const ArcReactorHUD: React.FC<ArcReactorHUDProps> = ({
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, cssSize, cssSize);
-
-      const {
-        isListening: activeMic,
-        isSpeaking: speakingNow,
-        isProcessing: processingNow,
-        wakeWordDetected: wakeHot,
-      } = stateRef.current;
 
       const cx = cssSize / 2;
       const cy = cssSize / 2;
@@ -174,15 +190,18 @@ export const ArcReactorHUD: React.FC<ArcReactorHUDProps> = ({
       ctx.arc(cx, cy, baseRadius * 1.48, 0, Math.PI * 2);
       ctx.fill();
 
-      // Tilted glowing orbital rings (matching reference screenshot)
+      // Tilted glowing orbital rings without expensive GPU shadowBlur
       const drawOrbit = (rx: number, ry: number, angle: number, alpha: number, width: number) => {
         ctx.save();
         ctx.translate(cx, cy);
         ctx.rotate(angle);
+        ctx.strokeStyle = `rgba(226, 232, 240, ${alpha * 0.28})`;
+        ctx.lineWidth = width + 2.4;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+        ctx.stroke();
         ctx.strokeStyle = `rgba(226, 232, 240, ${alpha})`;
         ctx.lineWidth = width;
-        ctx.shadowColor = 'rgba(248, 250, 252, 0.5)';
-        ctx.shadowBlur = 10;
         ctx.beginPath();
         ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
         ctx.stroke();
@@ -211,8 +230,7 @@ export const ArcReactorHUD: React.FC<ArcReactorHUDProps> = ({
         0.8
       );
 
-      // Project 3D particle cloud with organic wave morphing
-      const projected: Array<{ x: number; y: number; z: number; alpha: number; r: number }> = [];
+      // Project 3D particle cloud into pre-allocated buffer (zero GC churn)
       for (let i = 0; i < SPHERE_POINTS.length; i++) {
         const p = SPHERE_POINTS[i];
         const wave =
@@ -221,7 +239,6 @@ export const ArcReactorHUD: React.FC<ArcReactorHUDProps> = ({
           (0.055 + energy * 0.11);
         const rad = baseRadius * (1 + wave);
 
-        // Rotate Y then X
         const x1 = p.ox * cosY - p.oz * sinY;
         const z1 = p.ox * sinY + p.oz * cosY;
         const y2 = p.oy * cosX - z1 * sinX;
@@ -230,18 +247,23 @@ export const ArcReactorHUD: React.FC<ArcReactorHUDProps> = ({
         const perspective = 3.1 / (3.1 - z2 * 0.85);
         const sx = cx + x1 * rad * perspective;
         const sy = cy + y2 * rad * perspective;
-        const depthNorm = (z2 + 1) * 0.5; // 0 (back) .. 1 (front)
+        const depthNorm = (z2 + 1) * 0.5;
         const alpha = Math.min(0.98, 0.14 + depthNorm * (0.68 + energy * 0.22));
         const dotRadius = p.size * (0.62 + depthNorm * 0.72) * perspective;
 
-        projected.push({ x: sx, y: sy, z: z2, alpha, r: dotRadius });
+        const slot = projected[i];
+        slot.x = sx;
+        slot.y = sy;
+        slot.z = z2;
+        slot.alpha = alpha;
+        slot.r = dotRadius;
       }
 
       projected.sort((a, b) => a.z - b.z);
 
       for (let i = 0; i < projected.length; i++) {
         const pt = projected[i];
-        ctx.fillStyle = `rgba(241, 245, 249, ${pt.alpha.toFixed(3)})`;
+        ctx.fillStyle = `rgba(241, 245, 249, ${pt.alpha.toFixed(2)})`;
         ctx.beginPath();
         ctx.arc(pt.x, pt.y, pt.r, 0, Math.PI * 2);
         ctx.fill();
@@ -250,8 +272,18 @@ export const ArcReactorHUD: React.FC<ArcReactorHUDProps> = ({
       rafId = window.requestAnimationFrame(render);
     };
 
+    const handleVis = () => {
+      if (!document.hidden) {
+        lastTime = performance.now();
+        lastDraw = 0;
+      }
+    };
+    document.addEventListener('visibilitychange', handleVis);
     rafId = window.requestAnimationFrame(render);
-    return () => window.cancelAnimationFrame(rafId);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      document.removeEventListener('visibilitychange', handleVis);
+    };
   }, []);
 
   const primaryWake = wakeWord.split(/[,/|\n]/)[0].trim() || 'Jarvis';
