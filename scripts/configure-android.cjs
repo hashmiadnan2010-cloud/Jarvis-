@@ -840,10 +840,10 @@ public class JarvisVoiceAuth {
 
     public static double getMatchedThreshold(Context ctx) {
         int cnt = getOwnerProfileSampleCount(ctx);
-        // Tuned so even ONE clear enrollment works reliably in noisy rooms/colleges while rejecting distinct strangers
-        if (cnt >= 4) return 0.36;
-        if (cnt >= 2) return 0.38;
-        return 0.40;
+        // Balanced Siri-grade threshold: accepts owner across whisper/sleepy/normal/loud/noisy tones while blocking strangers
+        if (cnt >= 4) return 0.50;
+        if (cnt >= 2) return 0.52;
+        return 0.54;
     }
 
     public static void feedRollingStandbyAudio(short[] ringBuf, int writePos, int totalCollected) {
@@ -899,7 +899,7 @@ public class JarvisVoiceAuth {
                 }
             }
         }
-        double threshold = Math.max(0.35, getMatchedThreshold(appCtx) - 0.02);
+        double threshold = Math.max(0.47, getMatchedThreshold(appCtx) - 0.03);
         if (bestScore >= threshold) {
             markOwnerVerifiedNow();
             return true;
@@ -1427,13 +1427,28 @@ public class JarvisVoiceAuth {
                     waitLoops++;
                 }
                 try { Thread.sleep(220L); } catch (InterruptedException ignored) {}
-                VoiceSignature live = captureGuidedVoiceSignature(4800L, 1250, levelCb);
-                if (live == null || live.voicedFrames < 2) {
+                short[] rawPcm = captureGuidedVoicePcm(4800L, 1400, levelCb);
+                if (rawPcm == null || rawPcm.length < 3200) {
+                    if (cb != null) MAIN_HANDLER.post(() -> cb.onResult(false, 0.0, "no_speech"));
+                    return;
+                }
+                VoiceSignature live = extractSignatureFromPcm(rawPcm, rawPcm.length, true);
+                double bestScore = (live != null && live.voicedFrames >= 2) ? scoreSignatureAgainstOwner(appCtx, live) : 0.0;
+                // Dual-window check: also evaluate cleanest 1.0s tail slice for noisy starts / far-field / whisper tones
+                if (rawPcm.length > SAMPLE_RATE) {
+                    short[] tail = new short[SAMPLE_RATE];
+                    System.arraycopy(rawPcm, rawPcm.length - SAMPLE_RATE, tail, 0, SAMPLE_RATE);
+                    VoiceSignature tailSig = extractSignatureFromPcm(tail, tail.length, true);
+                    if (tailSig != null && tailSig.voicedFrames >= 2) {
+                        double tailScore = scoreSignatureAgainstOwner(appCtx, tailSig);
+                        if (tailScore > bestScore) bestScore = tailScore;
+                    }
+                }
+                if ((live == null || live.voicedFrames < 2) && bestScore <= 0.0) {
                     if (cb != null) MAIN_HANDLER.post(() -> cb.onResult(false, 0.0, "no_speech"));
                     return;
                 }
 
-                double bestScore = scoreSignatureAgainstOwner(appCtx, live);
                 double threshold = getMatchedThreshold(appCtx);
                 boolean matched = bestScore >= threshold;
                 if (matched) {
@@ -1754,8 +1769,8 @@ public class JarvisVoiceAuth {
             int av = Math.abs((int) samples[i]);
             if (av > peak) peak = av;
         }
-        if (peak > 45 && peak < 9000) {
-            double gain = Math.min(6.0, 11500.0 / peak);
+        if (peak > 25 && peak < 10000) {
+            double gain = Math.min(8.0, 12000.0 / peak);
             for (int i = 0; i < count; i++) {
                 double boosted = samples[i] * gain;
                 int scaled = (int) Math.round(boosted);
@@ -2092,7 +2107,12 @@ public class JarvisVoiceAuth {
         double zcrSim = Math.exp(-Math.abs(storedZcr - liveZcr) / 0.22);
         double brightSim = Math.exp(-Math.abs(storedBright - liveBright) / 0.65);
         double hnrSim = Math.exp(-Math.abs(storedHnr - liveHnr) / 0.75);
-        return (contrastSim * 0.56) + (spectralSim * 0.34) + (pitchSim * 0.04) + (brightSim * 0.02) + (zcrSim * 0.02) + (hnrSim * 0.02);
+        // Stronger vocal-tract formant contrast weighting so strangers cannot pass on generic vowel energy alone
+        double score = (contrastSim * 0.64) + (spectralSim * 0.24) + (pitchSim * 0.05) + (brightSim * 0.03) + (zcrSim * 0.02) + (hnrSim * 0.02);
+        if (contrastSim < 0.28) {
+            score *= 0.72;
+        }
+        return score;
     }
 }
 `;
@@ -2208,9 +2228,15 @@ public class JarvisFaceAuth {
         try {
             Bitmap rgb565 = work.getConfig() == Bitmap.Config.RGB_565 ? work : work.copy(Bitmap.Config.RGB_565, false);
             if (rgb565 != null) {
-                FaceDetector detector = new FaceDetector(rgb565.getWidth(), rgb565.getHeight(), 1);
+                Bitmap detectBmp = rgb565;
+                // Gentle brightness lift for dim morning / night rooms so FaceDetector reliably locks on
+                double avgLum = estimateMeanLuminance(rgb565);
+                if (avgLum < 0.22 && avgLum > 0.01) {
+                    detectBmp = liftLowLightCopy(rgb565, avgLum < 0.12 ? 2.4f : 1.75f);
+                }
+                FaceDetector detector = new FaceDetector(detectBmp.getWidth(), detectBmp.getHeight(), 1);
                 FaceDetector.Face[] faces = new FaceDetector.Face[1];
-                int n = detector.findFaces(rgb565, faces);
+                int n = detector.findFaces(detectBmp, faces);
                 if (n > 0 && faces[0] != null) {
                     found = true;
                     PointF mid = new PointF();
@@ -2225,6 +2251,8 @@ public class JarvisFaceAuth {
                         crop = Bitmap.createBitmap(rgb565, left, top, cw, ch);
                     }
                 }
+                if (detectBmp != rgb565) detectBmp.recycle();
+                if (rgb565 != work && crop != rgb565) rgb565.recycle();
             }
         } catch (Throwable ignored) {}
         if (faceFoundOut != null && faceFoundOut.length > 0) faceFoundOut[0] = found;
@@ -2268,6 +2296,46 @@ public class JarvisFaceAuth {
         double norm = Math.sqrt(Math.max(1e-8, normSq));
         for (int i = 0; i < vec.length; i++) vec[i] = (float) (vec[i] / norm);
         return vec;
+    }
+
+    private static double estimateMeanLuminance(Bitmap bmp) {
+        if (bmp == null) return 0.5;
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        int stepX = Math.max(1, w / 16);
+        int stepY = Math.max(1, h / 16);
+        double sum = 0.0;
+        int count = 0;
+        for (int y = 0; y < h; y += stepY) {
+            for (int x = 0; x < w; x += stepX) {
+                int p = bmp.getPixel(x, y);
+                float r = ((p >> 16) & 0xff) / 255f;
+                float g = ((p >> 8) & 0xff) / 255f;
+                float b = (p & 0xff) / 255f;
+                sum += 0.299f * r + 0.587f * g + 0.114f * b;
+                count++;
+            }
+        }
+        return count > 0 ? (sum / count) : 0.5;
+    }
+
+    private static Bitmap liftLowLightCopy(Bitmap src, float gain) {
+        int w = src.getWidth();
+        int h = src.getHeight();
+        Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565);
+        int[] row = new int[w];
+        for (int y = 0; y < h; y++) {
+            src.getPixels(row, 0, w, 0, y, w, 1);
+            for (int x = 0; x < w; x++) {
+                int p = row[x];
+                int r = Math.min(255, Math.round(((p >> 16) & 0xff) * gain));
+                int g = Math.min(255, Math.round(((p >> 8) & 0xff) * gain));
+                int b = Math.min(255, Math.round((p & 0xff) * gain));
+                row[x] = 0xFF000000 | (r << 16) | (g << 8) | b;
+            }
+            out.setPixels(row, 0, w, 0, y, w, 1);
+        }
+        return out;
     }
 
     public static String saveOwnerFaceBase64(Context ctx, String dataUrl) {
@@ -2395,13 +2463,16 @@ public class JarvisFaceAuth {
                     return;
                 }
                 final int finalOrient = sensorOrient;
+                final int[] framesSeen = new int[]{ 0 };
                 final ImageReader reader = ImageReader.newInstance(640, 480, ImageFormat.JPEG, 2);
                 readerHolder[0] = reader;
                 reader.setOnImageAvailableListener(ir -> {
                     Image img = null;
+                    Bitmap scaled = null;
                     try {
                         img = ir.acquireLatestImage();
                         if (img == null || finished.get()) return;
+                        framesSeen[0]++;
                         ByteBuffer buf = img.getPlanes()[0].getBuffer();
                         byte[] bytes = new byte[buf.remaining()];
                         buf.get(bytes);
@@ -2412,18 +2483,35 @@ public class JarvisFaceAuth {
                             reportOnce.report(null, "decode_failed");
                             return;
                         }
+                        // On Samsung Galaxy F15 Camera2, frame #1 can be dark before AE converges; allow 1 retry frame
+                        if (framesSeen[0] == 1 && estimateMeanLuminance(raw) < 0.14) {
+                            raw.recycle();
+                            if (camHolder[0] != null && sessHolder[0] != null && !finished.get()) {
+                                try {
+                                    CaptureRequest.Builder req2 = camHolder[0].createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
+                                    req2.addTarget(reader.getSurface());
+                                    req2.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
+                                    req2.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
+                                    sessHolder[0].capture(req2.build(), null, bgH);
+                                    return;
+                                } catch (Throwable ignored) {}
+                            }
+                        }
                         Matrix mx = new Matrix();
                         mx.postRotate(finalOrient);
                         mx.postScale(-1f, 1f); // Mirror front camera to match enrollment preview
                         Bitmap upright = Bitmap.createBitmap(raw, 0, 0, raw.getWidth(), raw.getHeight(), mx, true);
                         if (upright != raw) raw.recycle();
-                        Bitmap scaled = downscaleBitmap(upright, 320);
+                        scaled = downscaleBitmap(upright, 320);
                         // Require an actual detected face so dark pockets/ceilings never unlock accidentally
                         JSONObject res = compareBitmapToStored(appCtx, scaled, 0.62, true);
                         reportOnce.report(res, "done");
                     } catch (Throwable err) {
                         reportOnce.report(null, "frame_error");
                     } finally {
+                        if (scaled != null && !scaled.isRecycled()) {
+                            try { scaled.recycle(); } catch (Throwable ignored) {}
+                        }
                         if (img != null) {
                             try { img.close(); } catch (Throwable ignored) {}
                         }
@@ -5234,6 +5322,8 @@ public class JarvisCommandHelper {
                     String q = songQuery.trim();
                     extras.putString(SearchManager.QUERY, q);
                     extras.putString("android.intent.extra.user_query", q);
+                    extras.putString("android.intent.extra.title", q);
+                    extras.putString(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*");
                     mc.getTransportControls().playFromSearch(q, extras);
                 } else {
                     mc.getTransportControls().play();
@@ -5296,6 +5386,8 @@ public class JarvisCommandHelper {
                         if (!q.isEmpty()) {
                             extras.putString(SearchManager.QUERY, q);
                             extras.putString("android.intent.extra.user_query", q);
+                            extras.putString("android.intent.extra.title", q);
+                            extras.putString(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*");
                             controller.getTransportControls().playFromSearch(q, extras);
                         } else {
                             controller.getTransportControls().play();
@@ -5424,11 +5516,8 @@ public class JarvisCommandHelper {
                 return true;
             }
 
-            if (q.isEmpty() && am != null) {
-                sendMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY);
-                if (isExternalMusicPlaybackActive(ctx)) {
-                    return true;
-                }
+            if (q.isEmpty() && isExternalMusicPlaybackActive(ctx)) {
+                return true;
             }
 
             final String prefMusic = getPreferredMusicApp(ctx);
@@ -5555,35 +5644,45 @@ public class JarvisCommandHelper {
                 if (am != null) sendMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY);
             };
 
-            // 1. Try active MediaSession first (instant, zero unlock, zero app launch!)
+            // 1. Try active MediaSession first (instant, zero unlock, zero app launch — checks preferred app, then ANY active player!)
             final String primaryPkg = orderedPkgs[0];
-            if (isPackageInstalled(ctx, primaryPkg) && tryActiveMediaSessionPlay(ctx, primaryPkg, q)) {
-                if (am != null) {
-                    mainH.postDelayed(() -> {
-                        if (!isExternalMusicPlaybackActive(ctx)) {
-                            if ("com.spotify.music".equals(primaryPkg) || "com.google.android.apps.youtube.music".equals(primaryPkg)) {
-                                tryHeadlessMediaBrowserPlay(ctx, primaryPkg, q, null, uiFallback);
-                            } else {
-                                uiFallback.run();
-                            }
+            boolean sessionTriggered = isPackageInstalled(ctx, primaryPkg) && tryActiveMediaSessionPlay(ctx, primaryPkg, q);
+            if (!sessionTriggered && q.isEmpty()) {
+                sessionTriggered = tryActiveMediaSessionPlay(ctx, "", "");
+            }
+            if (!sessionTriggered && q.isEmpty() && am != null) {
+                sendMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY);
+                sessionTriggered = true;
+            }
+            if (sessionTriggered) {
+                mainH.postDelayed(() -> {
+                    if (!isExternalMusicPlaybackActive(ctx)) {
+                        if ("com.spotify.music".equals(primaryPkg) || "com.google.android.apps.youtube.music".equals(primaryPkg)) {
+                            tryHeadlessMediaBrowserPlay(ctx, primaryPkg, q, null, uiFallback);
+                        } else if (hasSpotify) {
+                            tryHeadlessMediaBrowserPlay(ctx, "com.spotify.music", q, null, uiFallback);
+                        } else if (hasYtMusic) {
+                            tryHeadlessMediaBrowserPlay(ctx, "com.google.android.apps.youtube.music", q, null, uiFallback);
+                        } else {
+                            uiFallback.run();
                         }
-                    }, isLockedNow ? 850L : 700L);
-                }
+                    }
+                }, isLockedNow ? 850L : 700L);
                 return true;
             }
 
-            // 2. Try headless MediaBrowser (Spotify / YT Music) — plays DIRECTLY from lock screen!
+            // 2. Try headless MediaBrowser (Spotify / YT Music) — plays DIRECTLY in background without opening any screen!
             final String headlessFirst = ("com.spotify.music".equals(primaryPkg) && hasSpotify)
                 ? "com.spotify.music"
                 : ("com.google.android.apps.youtube.music".equals(primaryPkg) && hasYtMusic)
                 ? "com.google.android.apps.youtube.music"
-                : null;
+                : (hasSpotify ? "com.spotify.music" : (hasYtMusic ? "com.google.android.apps.youtube.music" : null));
             if (headlessFirst != null) {
                 final String headlessSecond = "com.spotify.music".equals(headlessFirst) && hasYtMusic
                     ? "com.google.android.apps.youtube.music"
                     : ("com.google.android.apps.youtube.music".equals(headlessFirst) && hasSpotify ? "com.spotify.music" : null);
                 tryHeadlessMediaBrowserPlay(ctx, headlessFirst, q, null, () -> {
-                    if (headlessSecond != null && isLockedNow) {
+                    if (headlessSecond != null) {
                         tryHeadlessMediaBrowserPlay(ctx, headlessSecond, q, null, uiFallback);
                     } else {
                         uiFallback.run();
