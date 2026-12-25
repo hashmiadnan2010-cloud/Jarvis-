@@ -840,10 +840,10 @@ public class JarvisVoiceAuth {
 
     public static double getMatchedThreshold(Context ctx) {
         int cnt = getOwnerProfileSampleCount(ctx);
-        // Balanced Siri-grade threshold: accepts owner across whisper/sleepy/normal/loud/noisy tones while blocking strangers
-        if (cnt >= 4) return 0.50;
-        if (cnt >= 2) return 0.52;
-        return 0.54;
+        // Balanced Siri-grade threshold: accepts owner even from 4-5m away or soft/sleepy/loud tones while blocking strangers
+        if (cnt >= 4) return 0.48;
+        if (cnt >= 2) return 0.50;
+        return 0.52;
     }
 
     public static void feedRollingStandbyAudio(short[] ringBuf, int writePos, int totalCollected) {
@@ -899,7 +899,7 @@ public class JarvisVoiceAuth {
                 }
             }
         }
-        double threshold = Math.max(0.47, getMatchedThreshold(appCtx) - 0.03);
+        double threshold = Math.max(0.42, getMatchedThreshold(appCtx) - 0.06);
         if (bestScore >= threshold) {
             markOwnerVerifiedNow();
             return true;
@@ -2405,7 +2405,7 @@ public class JarvisFaceAuth {
             return;
         }
         long now = System.currentTimeMillis();
-        if ((now - lastAutoScanAttemptMs) < 5500L) return;
+        if ((now - lastAutoScanAttemptMs) < 2200L) return;
         if (!autoScanRunning.compareAndSet(false, true)) return;
         lastAutoScanAttemptMs = now;
 
@@ -6227,7 +6227,7 @@ public class JarvisBackgroundService extends Service {
     private volatile long activeSpeechWindowUntilMs = 0L;
     private volatile long vadGateCooldownUntilMs = 0L;
     private int standbyGateFailCount = 0;
-    private volatile boolean preferMicSourceInVad = false;
+    private volatile boolean preferMicSourceInVad = true;
     private volatile long speechRecognizerFailFallbackUntilMs = 0L;
     private volatile boolean useSystemDefaultRecognizer = true;
     private volatile boolean preferOfflineSpeech = false;
@@ -6583,7 +6583,7 @@ public class JarvisBackgroundService extends Service {
                                     vadGateCooldownUntilMs = 0L;
                                     mainHandler.postDelayed(JarvisBackgroundService.this::announceRecentBusyCallOnWake, 450L);
                                 }
-                                // Real on-device Camera2 Face Unlock on lock screen wake
+                                // Real on-device Camera2 Face Unlock on lock screen wake (fast start + immediate greeting!)
                                 if (JarvisFaceAuth.hasOwnerFace(JarvisBackgroundService.this)
                                         && JarvisFaceAuth.isFaceWakeUnlockEnabled(JarvisBackgroundService.this)) {
                                     mainHandler.postDelayed(() -> {
@@ -6597,9 +6597,35 @@ public class JarvisBackgroundService extends Service {
                                                     JarvisAccessibilityService.armPhoneUnlockAndRun(savedPin != null ? savedPin : "", null);
                                                     JarvisAccessibilityService.triggerImmediateUnlock();
                                                 }
+                                                try {
+                                                    SharedPreferences gPrefs = getSharedPreferences("jarvis_prefs", MODE_PRIVATE);
+                                                    long gNow = System.currentTimeMillis();
+                                                    long lastG = gPrefs.getLong("lastWelcomeGreetedAtMs", 0L);
+                                                    if (lastG == 0L || (gNow - lastG) >= 25000L) {
+                                                        gPrefs.edit().putLong("lastWelcomeGreetedAtMs", gNow).apply();
+                                                        Calendar calF = Calendar.getInstance();
+                                                        int hrF = calF.get(Calendar.HOUR_OF_DAY);
+                                                        boolean hiF = recognitionLang != null && recognitionLang.toLowerCase(Locale.ROOT).startsWith("hi");
+                                                        String fGreet;
+                                                        if (hiF) {
+                                                            if (hrF >= 5 && hrF < 12) fGreet = "सुप्रभात सर, वेलकम बैक!";
+                                                            else if (hrF >= 12 && hrF < 17) fGreet = "गुड आफ्टरनून सर, वेलकम बैक!";
+                                                            else if (hrF >= 17 && hrF < 22) fGreet = "गुड इवनिंग सर, वेलकम बैक!";
+                                                            else fGreet = "वेलकम बैक, सर!";
+                                                        } else {
+                                                            if (hrF >= 5 && hrF < 12) fGreet = "Good morning, Sir. Welcome back!";
+                                                            else if (hrF >= 12 && hrF < 17) fGreet = "Good afternoon, Sir. Welcome back!";
+                                                            else if (hrF >= 17 && hrF < 22) fGreet = "Good evening, Sir. Welcome back!";
+                                                            else fGreet = "Welcome back, Sir!";
+                                                        }
+                                                        showOrbIfChanged(fGreet, true);
+                                                        orbHoldUntilMs = gNow + 4000L;
+                                                        speakInBackground(fGreet, 1.15f, false);
+                                                    }
+                                                } catch (Throwable ignored) {}
                                             });
                                         } catch (Throwable ignored) {}
-                                    }, 360L);
+                                    }, 120L);
                                 }
                             }
                             syncContinuousStandbyWakeLock();
@@ -7871,7 +7897,7 @@ public class JarvisBackgroundService extends Service {
             String todayKey = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.getTime());
             String lastBriefed = prefs.getString("lastMorningBriefingDate", "");
             boolean isFirstMorningBrief = (hour >= 5 && hour <= 11) && !todayKey.equals(lastBriefed);
-            if (!isFirstMorningBrief && lastGreetedAt > 0L && (now - lastGreetedAt) < 20L * 60L * 1000L) {
+            if (!isFirstMorningBrief && lastGreetedAt > 0L && (now - lastGreetedAt) < 45L * 1000L) {
                 return;
             }
             prefs.edit().putLong("lastWelcomeGreetedAtMs", now).apply();
@@ -8222,13 +8248,7 @@ public class JarvisBackgroundService extends Service {
                 }
             } catch (Throwable ignored) {
             }
-            try {
-                if (NoiseSuppressor.isAvailable()) {
-                    nsEffect = NoiseSuppressor.create(localRec.getAudioSessionId());
-                    if (nsEffect != null) nsEffect.setEnabled(true);
-                }
-            } catch (Throwable ignored) {
-            }
+            // Skip extra software NoiseSuppressor on standby VAD — double NS on Samsung Galaxy F15 5G crushes 4-5m far-field voices!
             synchronized (standbyGateLock) {
                 if (!standbyGateRunning) {
                     return;
@@ -8245,14 +8265,14 @@ public class JarvisBackgroundService extends Service {
             vadMicBlockedBySystem = false;
             AudioManager localAm = (AudioManager) getSystemService(AUDIO_SERVICE);
             boolean mediaActiveNow = hasExternalMediaPlaybackActive(localAm);
-            short[] frame = new short[1600]; // 100ms low-CPU chunks @ 16kHz (cuts CPU wake-ups & heat by ~36%)
+            short[] frame = new short[1024]; // 64ms responsive chunks @ 16kHz — catches "Jar-vis" syllables from 4-5m away without dropping!
             short[] ringBuf = new short[VAD_SAMPLE_RATE * 2];
             int ringWritePos = 0;
             int ringTotalCollected = 0;
             double prevIn = 0.0;
             double prevHp = 0.0;
             double prevRawHp = 0.0;
-            double noiseFloor = 0.00022;
+            double noiseFloor = 0.00018;
             double mediaFloor = 0.032;
             int speechStreak = 0;
             int warmupFrames = 2; // 128ms quick settle
@@ -8325,9 +8345,9 @@ public class JarvisBackgroundService extends Service {
                     }
                     prevRawHp = hp;
 
-                    double v = hp * 4.2;
-                    if (v > 0.95) v = 0.95;
-                    else if (v < -0.95) v = -0.95;
+                    double v = hp * 9.0;
+                    if (v > 0.96) v = 0.96;
+                    else if (v < -0.96) v = -0.96;
                     double absV = v < 0 ? -v : v;
                     if (absV > peakAbs) peakAbs = absV;
                     sumSq += v * v;
@@ -8382,14 +8402,14 @@ public class JarvisBackgroundService extends Service {
                         }
                     }
                 } else {
-                    // Balanced far-field standby trigger: ignores steady fan/room hiss so recognizer never thrashes, wakes fast on first "Jarvis"!
-                    double triggerThresh = Math.max(0.00018, Math.min(0.0032, noiseFloor * 1.42));
-                    boolean validSpeechZcr = zcr >= 0.004 && zcr <= 0.65;
-                    if (validSpeechZcr && (rms > triggerThresh * 2.1 || peakAbs > triggerThresh * 2.8)) {
+                    // Far-field 4-5m Samsung Galaxy F15 standby trigger: wakes sharply on first "Jarvis" across a room while ignoring steady fan hiss
+                    double triggerThresh = Math.max(0.00013, Math.min(0.0024, noiseFloor * 1.28));
+                    boolean validSpeechZcr = zcr >= 0.003 && zcr <= 0.68;
+                    if (validSpeechZcr && (rms > triggerThresh * 1.65 || peakAbs > triggerThresh * 2.15)) {
                         JarvisVoiceAuth.feedRollingStandbyAudio(ringBuf, ringWritePos, ringTotalCollected);
                         voiceTriggered = true;
                         break;
-                    } else if (validSpeechZcr && (rms > triggerThresh || peakAbs > triggerThresh * 1.45)) {
+                    } else if (validSpeechZcr && (rms > triggerThresh || peakAbs > triggerThresh * 1.32)) {
                         speechStreak++;
                         if (speechStreak >= 2) {
                             JarvisVoiceAuth.feedRollingStandbyAudio(ringBuf, ringWritePos, ringTotalCollected);
@@ -8398,14 +8418,14 @@ public class JarvisBackgroundService extends Service {
                         }
                     } else {
                         if (speechStreak > 0) speechStreak--;
-                        if (rms > 0.00002 && rms < triggerThresh) {
+                        if (rms > 0.00001 && rms < triggerThresh) {
                             if (rms < noiseFloor) {
                                 noiseFloor = noiseFloor * 0.85 + rms * 0.15;
                             } else {
-                                noiseFloor = noiseFloor * 0.96 + rms * 0.04;
+                                noiseFloor = noiseFloor * 0.97 + rms * 0.03;
                             }
-                            if (noiseFloor < 0.00010) noiseFloor = 0.00010;
-                            if (noiseFloor > 0.0024) noiseFloor = 0.0024;
+                            if (noiseFloor < 0.00008) noiseFloor = 0.00008;
+                            if (noiseFloor > 0.0020) noiseFloor = 0.0020;
                         }
                     }
                 }
@@ -8438,9 +8458,9 @@ public class JarvisBackgroundService extends Service {
             if (openFailed) {
                 standbyGateFailCount = Math.min(standbyGateFailCount + 1, 6);
                 preferMicSourceInVad = !preferMicSourceInVad;
-                // Only show paused state briefly on repeated failures; auto-retry fast so Samsung One UI never gets stuck
-                vadMicBlockedBySystem = standbyGateFailCount >= 2;
-                long backoffMs = standbyGateFailCount <= 1 ? 2500L : (standbyGateFailCount == 2 ? 5000L : 10000L);
+                // Only mark blocked after repeated real failures so MediaTek HAL hiccups never silence Jarvis!
+                vadMicBlockedBySystem = standbyGateFailCount >= 4;
+                long backoffMs = standbyGateFailCount <= 1 ? 1200L : (standbyGateFailCount == 2 ? 2500L : 4000L);
                 vadGateCooldownUntilMs = System.currentTimeMillis() + backoffMs;
             }
             if (voiceTriggered && mainHandler != null && shouldListenNow() && !isVoiceAuthSampling && !isTtsSpeaking) {
@@ -8459,7 +8479,8 @@ public class JarvisBackgroundService extends Service {
                     JarvisCommandHelper.wakeScreenBriefly(this, 10000L);
                 }
                 activeSpeechWindowUntilMs = tNow + (mediaAtTrig ? 3000L : 14000L);
-                mainHandler.post(this::startRecognizerIfNeeded);
+                // Short 80ms handoff delay lets Samsung MediaTek HAL release AudioRecord cleanly before SpeechRecognizer opens
+                mainHandler.postDelayed(this::startRecognizerIfNeeded, 80L);
             }
         }
     }
@@ -9166,8 +9187,8 @@ public class JarvisBackgroundService extends Service {
                     boolean allowOneHotRetry = isTimeoutOrNoMatch
                         && !mediaPlayingOrRecent
                         && !vadWakeMatchedInWindow
-                        && vadHotRetryCount < 1
-                        && (now - vadTriggeredAtMs) < 5000L;
+                        && vadHotRetryCount < 2
+                        && (now - vadTriggeredAtMs) < 6500L;
                     boolean keepHot = inActiveCmdWindow
                         || (isTtsSpeaking && allowBargeInStopDuringTts)
                         || allowOneHotRetry;
@@ -9186,7 +9207,7 @@ public class JarvisBackgroundService extends Service {
                         }
                         if (isTimeoutOrNoMatch || inActiveCmdWindow) {
                             consecutiveErrors = 0;
-                            long restartDelay = isTtsSpeaking ? 480L : (inActiveCmdWindow ? 380L : 520L);
+                            long restartDelay = isTtsSpeaking ? 480L : (inActiveCmdWindow ? 380L : 420L);
                             scheduleRecognizerRestart(restartDelay);
                         } else {
                             consecutiveErrors = Math.min(consecutiveErrors + 1, 6);
@@ -9194,7 +9215,8 @@ public class JarvisBackgroundService extends Service {
                         }
                     } else {
                         silenceRecognizerBeep(false);
-                        long retrySyncMs = isTimeoutOrNoMatch ? 60L : 650L;
+                        // Give Samsung MediaTek HAL 280ms to fully release SpeechRecognizer before reopening AudioRecord
+                        long retrySyncMs = isTimeoutOrNoMatch ? 280L : 850L;
                         if (mediaPlayingOrRecent && !vadWakeMatchedInWindow) {
                             mediaFalseTriggerLevel = Math.min(2, mediaFalseTriggerLevel + 1);
                             long coolMs = 1600L + (mediaFalseTriggerLevel * 500L);
@@ -9258,7 +9280,7 @@ public class JarvisBackgroundService extends Service {
                         scheduleRecognizerRestart(isTtsSpeaking ? 450L : (inActiveCmd ? 380L : 520L));
                     } else {
                         silenceRecognizerBeep(false);
-                        long retrySyncMs = 80L;
+                        long retrySyncMs = 280L;
                         if (mediaPlayingOrRecent && !vadWakeMatchedInWindow) {
                             mediaFalseTriggerLevel = Math.min(2, mediaFalseTriggerLevel + 1);
                             long coolMs = 1600L + (mediaFalseTriggerLevel * 500L);
