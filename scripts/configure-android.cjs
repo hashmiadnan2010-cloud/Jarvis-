@@ -840,10 +840,10 @@ public class JarvisVoiceAuth {
 
     public static double getMatchedThreshold(Context ctx) {
         int cnt = getOwnerProfileSampleCount(ctx);
-        // Balanced Siri-grade threshold: accepts owner even from 4-5m away or soft/sleepy/loud tones while blocking strangers
-        if (cnt >= 4) return 0.48;
-        if (cnt >= 2) return 0.50;
-        return 0.52;
+        // Balanced Siri-grade threshold: accepts owner across all moods (angry, laughing, soft, sleepy, loud) and 4-5m away while blocking strangers
+        if (cnt >= 4) return 0.45;
+        if (cnt >= 2) return 0.47;
+        return 0.49;
     }
 
     public static void feedRollingStandbyAudio(short[] ringBuf, int writePos, int totalCollected) {
@@ -2101,16 +2101,16 @@ public class JarvisVoiceAuth {
             spectralSim = (melSpectralSim * 0.68) + (spectralSim * 0.32);
         }
 
-        // Low pitch weight so low/soft/sleepy/angry/loud emotional shifts never reject the true owner
+        // Low pitch & spectral-tilt sensitivity so angry, laughing, whispering, sleepy, or loud emotional shifts never reject the true owner
         double semitones = 12.0 * Math.abs(Math.log(Math.max(55.0, livePitch) / Math.max(55.0, storedPitch))) / Math.log(2.0);
-        double pitchSim = Math.exp(-semitones / 28.0);
-        double zcrSim = Math.exp(-Math.abs(storedZcr - liveZcr) / 0.22);
-        double brightSim = Math.exp(-Math.abs(storedBright - liveBright) / 0.65);
-        double hnrSim = Math.exp(-Math.abs(storedHnr - liveHnr) / 0.75);
-        // Stronger vocal-tract formant contrast weighting so strangers cannot pass on generic vowel energy alone
-        double score = (contrastSim * 0.64) + (spectralSim * 0.24) + (pitchSim * 0.05) + (brightSim * 0.03) + (zcrSim * 0.02) + (hnrSim * 0.02);
-        if (contrastSim < 0.28) {
-            score *= 0.72;
+        double pitchSim = Math.exp(-semitones / 34.0);
+        double zcrSim = Math.exp(-Math.abs(storedZcr - liveZcr) / 0.28);
+        double brightSim = Math.exp(-Math.abs(storedBright - liveBright) / 0.85);
+        double hnrSim = Math.exp(-Math.abs(storedHnr - liveHnr) / 0.85);
+        // Vocal-tract formant contrast stays dominant so owner emotions match while strangers stay blocked
+        double score = (contrastSim * 0.66) + (spectralSim * 0.24) + (pitchSim * 0.04) + (brightSim * 0.02) + (zcrSim * 0.02) + (hnrSim * 0.02);
+        if (contrastSim < 0.26) {
+            score *= 0.78;
         }
         return score;
     }
@@ -2161,14 +2161,19 @@ public class JarvisFaceAuth {
 
     private static final String PREF_NAME = "jarvis_face_auth";
     private static final String KEY_VECTOR = "owner_face_vector";
+    private static final String KEY_VECTORS = "owner_face_vectors";
     private static final String KEY_ENABLED = "face_wake_unlock_enabled";
-    private static final int GRID_SIZE = 8; // 8x8 luminance + R-G + B-Y + edge = 256 normalized dims
+    private static final int MAX_SAVED_POSES = 5;
+    private static final int GRID_SIZE = 8; // 8x8 oval-weighted luminance + R-G + B-Y + edge = 256 normalized dims
     private static volatile long lastAutoScanAttemptMs = 0L;
     private static final AtomicBoolean autoScanRunning = new AtomicBoolean(false);
 
     public static boolean hasOwnerFace(Context ctx) {
         if (ctx == null) return false;
-        String raw = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).getString(KEY_VECTOR, "");
+        android.content.SharedPreferences sp = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        String multi = sp.getString(KEY_VECTORS, "");
+        if (multi != null && multi.length() > 30) return true;
+        String raw = sp.getString(KEY_VECTOR, "");
         return raw != null && raw.length() > 20;
     }
 
@@ -2185,7 +2190,11 @@ public class JarvisFaceAuth {
 
     public static boolean clearOwnerFace(Context ctx) {
         if (ctx == null) return false;
-        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit().remove(KEY_VECTOR).putBoolean(KEY_ENABLED, false).apply();
+        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+            .remove(KEY_VECTOR)
+            .remove(KEY_VECTORS)
+            .putBoolean(KEY_ENABLED, false)
+            .apply();
         return true;
     }
 
@@ -2217,78 +2226,128 @@ public class JarvisFaceAuth {
         }
     }
 
+    private static Bitmap rotateCopy(Bitmap src, float deg) {
+        Matrix mx = new Matrix();
+        mx.postRotate(deg);
+        Bitmap out = Bitmap.createBitmap(src, 0, 0, src.getWidth(), src.getHeight(), mx, true);
+        if (out.getWidth() % 2 != 0) {
+            Bitmap even = Bitmap.createScaledBitmap(out, Math.max(16, out.getWidth() - 1), out.getHeight(), true);
+            if (even != out && out != src) out.recycle();
+            out = even;
+        }
+        return out;
+    }
+
+    private static Bitmap tryDetectAndCropEyes(Bitmap rgb565, boolean applyLowLightLift, float[] angles) {
+        double avgLum = estimateMeanLuminance(rgb565);
+        boolean shouldLift = applyLowLightLift && avgLum < 0.22 && avgLum > 0.01;
+        float gain = avgLum < 0.12 ? 2.4f : 1.75f;
+        for (float angle : angles) {
+            Bitmap base = (angle == 0f) ? rgb565 : rotateCopy(rgb565, angle);
+            if (base == null) continue;
+            Bitmap detectBmp = shouldLift ? liftLowLightCopy(base, gain) : base;
+            try {
+                FaceDetector detector = new FaceDetector(detectBmp.getWidth(), detectBmp.getHeight(), 1);
+                FaceDetector.Face[] faces = new FaceDetector.Face[1];
+                int n = detector.findFaces(detectBmp, faces);
+                if (n > 0 && faces[0] != null) {
+                    PointF mid = new PointF();
+                    faces[0].getMidPoint(mid);
+                    float eyeDist = faces[0].eyesDistance();
+                    // Tighter eye-centered crop excludes pillows, bedsheets, and walls when lying down
+                    int side = Math.max(32, Math.round(eyeDist * 2.25f));
+                    int left = Math.max(0, Math.round(mid.x - side / 2f));
+                    int top = Math.max(0, Math.round(mid.y - side * 0.42f));
+                    int cw = Math.min(side, base.getWidth() - left);
+                    int ch = Math.min(side, base.getHeight() - top);
+                    if (cw >= 24 && ch >= 24) {
+                        Bitmap crop = Bitmap.createBitmap(base, left, top, cw, ch);
+                        if (detectBmp != base) detectBmp.recycle();
+                        if (base != rgb565) base.recycle();
+                        return crop;
+                    }
+                }
+            } catch (Throwable ignored) {}
+            if (detectBmp != base) detectBmp.recycle();
+            if (base != rgb565) base.recycle();
+        }
+        return null;
+    }
+
     private static float[] extractFaceDescriptor(Bitmap input, boolean[] faceFoundOut) {
         if (input == null) return null;
         Bitmap work = input;
         if (work.getWidth() % 2 != 0) {
             work = Bitmap.createScaledBitmap(work, Math.max(16, work.getWidth() - 1), work.getHeight(), true);
         }
-        Bitmap crop = work;
+        Bitmap crop = null;
         boolean found = false;
+        Bitmap rgb565 = null;
         try {
-            Bitmap rgb565 = work.getConfig() == Bitmap.Config.RGB_565 ? work : work.copy(Bitmap.Config.RGB_565, false);
+            rgb565 = work.getConfig() == Bitmap.Config.RGB_565 ? work : work.copy(Bitmap.Config.RGB_565, false);
             if (rgb565 != null) {
-                Bitmap detectBmp = rgb565;
-                // Gentle brightness lift for dim morning / night rooms so FaceDetector reliably locks on
-                double avgLum = estimateMeanLuminance(rgb565);
-                if (avgLum < 0.22 && avgLum > 0.01) {
-                    detectBmp = liftLowLightCopy(rgb565, avgLum < 0.12 ? 2.4f : 1.75f);
-                }
-                FaceDetector detector = new FaceDetector(detectBmp.getWidth(), detectBmp.getHeight(), 1);
-                FaceDetector.Face[] faces = new FaceDetector.Face[1];
-                int n = detector.findFaces(detectBmp, faces);
-                if (n > 0 && faces[0] != null) {
-                    found = true;
-                    PointF mid = new PointF();
-                    faces[0].getMidPoint(mid);
-                    float eyeDist = faces[0].eyesDistance();
-                    int side = Math.max(32, Math.round(eyeDist * 2.8f));
-                    int left = Math.max(0, Math.round(mid.x - side / 2f));
-                    int top = Math.max(0, Math.round(mid.y - side * 0.44f));
-                    int cw = Math.min(side, rgb565.getWidth() - left);
-                    int ch = Math.min(side, rgb565.getHeight() - top);
-                    if (cw >= 24 && ch >= 24) {
-                        crop = Bitmap.createBitmap(rgb565, left, top, cw, ch);
-                    }
-                }
-                if (detectBmp != rgb565) detectBmp.recycle();
-                if (rgb565 != work && crop != rgb565) rgb565.recycle();
+                // First check upright, then tilted/lying-down angles (-18, +18, 90, -90 deg)
+                crop = tryDetectAndCropEyes(rgb565, true, new float[]{ 0f, -18f, 18f, 90f, -90f });
+                if (crop != null) found = true;
             }
         } catch (Throwable ignored) {}
         if (faceFoundOut != null && faceFoundOut.length > 0) faceFoundOut[0] = found;
-        if (crop == work) {
+        if (crop == null) {
             int minS = Math.min(work.getWidth(), work.getHeight());
             int x = (work.getWidth() - minS) / 2;
             int y = Math.max(0, (work.getHeight() - minS) / 3);
             crop = Bitmap.createBitmap(work, x, Math.min(y, work.getHeight() - minS), minS, minS);
         }
+        if (rgb565 != null && rgb565 != work && crop != rgb565) {
+            try { rgb565.recycle(); } catch (Throwable ignored) {}
+        }
         Bitmap small = Bitmap.createScaledBitmap(crop, GRID_SIZE, GRID_SIZE, true);
+        if (crop != work && crop != small) {
+            try { crop.recycle(); } catch (Throwable ignored) {}
+        }
+        if (work != input && work != small) {
+            try { work.recycle(); } catch (Throwable ignored) {}
+        }
         int dim = GRID_SIZE * GRID_SIZE;
         float[] vec = new float[dim * 4];
+        float[] weights = new float[dim];
         float lumSum = 0f;
+        float weightSum = 0f;
         float[] lum = new float[dim];
+        float center = (GRID_SIZE - 1) / 2f;
         for (int y = 0; y < GRID_SIZE; y++) {
             for (int x = 0; x < GRID_SIZE; x++) {
+                int idx = y * GRID_SIZE + x;
+                // Smooth oval mask weights eyes/brow/nose heavily while ignoring pillow/wall corners
+                float nx = (x - center) / center;
+                float ny = (y - center) / center;
+                float rSq = nx * nx + ny * ny;
+                float w = rSq > 0.90f ? 0.35f : (rSq > 0.55f ? 0.72f : 1.0f);
+                weights[idx] = w;
                 int p = small.getPixel(x, y);
                 float r = ((p >> 16) & 0xff) / 255f;
                 float g = ((p >> 8) & 0xff) / 255f;
                 float b = (p & 0xff) / 255f;
                 float l = 0.299f * r + 0.587f * g + 0.114f * b;
-                int idx = y * GRID_SIZE + x;
                 lum[idx] = l;
-                lumSum += l;
-                vec[dim + idx] = r - g;
-                vec[dim * 2 + idx] = (0.5f * (r + g)) - b;
+                lumSum += l * w;
+                weightSum += w;
+                vec[dim + idx] = (r - g) * w;
+                vec[dim * 2 + idx] = ((0.5f * (r + g)) - b) * w;
             }
         }
-        float meanLum = lumSum / dim;
+        if (small != input) {
+            try { small.recycle(); } catch (Throwable ignored) {}
+        }
+        float meanLum = weightSum > 0f ? (lumSum / weightSum) : 0.5f;
         for (int y = 0; y < GRID_SIZE; y++) {
             for (int x = 0; x < GRID_SIZE; x++) {
                 int idx = y * GRID_SIZE + x;
-                vec[idx] = lum[idx] - meanLum;
+                float w = weights[idx];
+                vec[idx] = (lum[idx] - meanLum) * w;
                 float right = x + 1 < GRID_SIZE ? lum[idx + 1] : lum[idx];
                 float down = y + 1 < GRID_SIZE ? lum[idx + GRID_SIZE] : lum[idx];
-                vec[dim * 3 + idx] = Math.abs(right - lum[idx]) + Math.abs(down - lum[idx]);
+                vec[dim * 3 + idx] = (Math.abs(right - lum[idx]) + Math.abs(down - lum[idx])) * w;
             }
         }
         double normSq = 0.0;
@@ -2338,6 +2397,13 @@ public class JarvisFaceAuth {
         return out;
     }
 
+    private static double dotProduct(float[] live, JSONArray storedArr) {
+        if (live == null || storedArr == null || storedArr.length() != live.length) return -1.0;
+        double dot = 0.0;
+        for (int i = 0; i < live.length; i++) dot += live[i] * storedArr.optDouble(i, 0.0);
+        return dot;
+    }
+
     public static String saveOwnerFaceBase64(Context ctx, String dataUrl) {
         JSONObject out = new JSONObject();
         try {
@@ -2346,12 +2412,38 @@ public class JarvisFaceAuth {
             if (bmp == null) { out.put("ok", false); out.put("reason", "decode_failed"); return out.toString(); }
             boolean[] found = new boolean[1];
             float[] vec = extractFaceDescriptor(bmp, found);
+            try { bmp.recycle(); } catch (Throwable ignored) {}
             if (vec == null) { out.put("ok", false); out.put("reason", "extract_failed"); return out.toString(); }
             JSONArray arr = new JSONArray();
             for (float v : vec) arr.put(Math.round(v * 10000.0) / 10000.0);
-            ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit().putString(KEY_VECTOR, arr.toString()).apply();
+
+            android.content.SharedPreferences sp = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+            JSONArray poses = new JSONArray();
+            try {
+                JSONArray existing = new JSONArray(sp.getString(KEY_VECTORS, "[]"));
+                for (int i = 0; i < existing.length(); i++) {
+                    JSONArray p = existing.optJSONArray(i);
+                    if (p == null || p.length() != vec.length) continue;
+                    // Skip near-duplicate pose so vault keeps diverse angles (upright, lying down, tilted, dim)
+                    if (dotProduct(vec, p) < 0.97) {
+                        poses.put(p);
+                    }
+                }
+            } catch (Throwable ignored) {}
+            poses.put(arr);
+            while (poses.length() > MAX_SAVED_POSES) {
+                JSONArray trimmed = new JSONArray();
+                for (int i = 1; i < poses.length(); i++) trimmed.put(poses.optJSONArray(i));
+                poses = trimmed;
+            }
+
+            sp.edit()
+                .putString(KEY_VECTOR, arr.toString())
+                .putString(KEY_VECTORS, poses.toString())
+                .apply();
             out.put("ok", true);
             out.put("faceDetected", found[0]);
+            out.put("poseCount", poses.length());
         } catch (Throwable e) {
             try { out.put("ok", false); out.put("reason", "error"); } catch (Throwable ignored) {}
         }
@@ -2375,15 +2467,37 @@ public class JarvisFaceAuth {
                 out.put("matched", false); out.put("score", 0); out.put("faceDetected", false); out.put("reason", "no_face_visible");
                 return out;
             }
-            JSONArray storedArr = new JSONArray(ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).getString(KEY_VECTOR, "[]"));
-            if (live == null || storedArr.length() != live.length) {
+            if (live == null) {
+                out.put("matched", false); out.put("score", 0); out.put("reason", "extract_failed");
+                return out;
+            }
+            android.content.SharedPreferences sp = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+            double bestDot = -1.0;
+            boolean anyCompared = false;
+            try {
+                JSONArray poses = new JSONArray(sp.getString(KEY_VECTORS, "[]"));
+                for (int i = 0; i < poses.length(); i++) {
+                    double d = dotProduct(live, poses.optJSONArray(i));
+                    if (d >= 0.0) {
+                        anyCompared = true;
+                        if (d > bestDot) bestDot = d;
+                    }
+                }
+            } catch (Throwable ignored) {}
+            try {
+                JSONArray legacy = new JSONArray(sp.getString(KEY_VECTOR, "[]"));
+                double d = dotProduct(live, legacy);
+                if (d >= 0.0) {
+                    anyCompared = true;
+                    if (d > bestDot) bestDot = d;
+                }
+            } catch (Throwable ignored) {}
+            if (!anyCompared) {
                 out.put("matched", false); out.put("score", 0); out.put("reason", "dimension_mismatch");
                 return out;
             }
-            double dot = 0.0;
-            for (int i = 0; i < live.length; i++) dot += live[i] * storedArr.optDouble(i, 0.0);
-            int pct = (int) Math.max(0, Math.min(100, Math.round(dot * 100.0)));
-            boolean matched = dot >= threshold;
+            int pct = (int) Math.max(0, Math.min(100, Math.round(bestDot * 100.0)));
+            boolean matched = bestDot >= threshold;
             out.put("matched", matched);
             out.put("score", pct);
             out.put("faceDetected", found[0]);
@@ -2395,7 +2509,7 @@ public class JarvisFaceAuth {
     }
 
     public static String verifyFaceBase64(Context ctx, String dataUrl) {
-        return compareBitmapToStored(ctx, decodeDataUrl(dataUrl), 0.65, false).toString();
+        return compareBitmapToStored(ctx, decodeDataUrl(dataUrl), 0.58, false).toString();
     }
 
     public static void tryAutoFaceUnlockAsync(Context ctx, AutoUnlockCallback cb) {
@@ -2503,8 +2617,8 @@ public class JarvisFaceAuth {
                         Bitmap upright = Bitmap.createBitmap(raw, 0, 0, raw.getWidth(), raw.getHeight(), mx, true);
                         if (upright != raw) raw.recycle();
                         scaled = downscaleBitmap(upright, 320);
-                        // Require an actual detected face so dark pockets/ceilings never unlock accidentally
-                        JSONObject res = compareBitmapToStored(appCtx, scaled, 0.62, true);
+                        // Require an actual detected face (eyes locked across upright/tilted/90deg angles) so dark pockets/ceilings never unlock accidentally
+                        JSONObject res = compareBitmapToStored(appCtx, scaled, 0.56, true);
                         reportOnce.report(res, "done");
                     } catch (Throwable err) {
                         reportOnce.report(null, "frame_error");
@@ -7189,8 +7303,13 @@ public class JarvisBackgroundService extends Service {
                         }
                     }
 
-                    boolean canMuteNotif = Build.VERSION.SDK_INT < Build.VERSION_CODES.M;
-                    if (!canMuteNotif) {
+                    boolean inIdleDirectWake = !isActivityVisible
+                        && System.currentTimeMillis() >= bgCommandWindowUntil
+                        && System.currentTimeMillis() >= manualWindowUntilMs
+                        && !isTtsSpeaking
+                        && !isWakePromptSpeaking;
+                    boolean canMuteNotif = !inIdleDirectWake && Build.VERSION.SDK_INT < Build.VERSION_CODES.M;
+                    if (!inIdleDirectWake && !canMuteNotif) {
                         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
                         canMuteNotif = nm != null && nm.isNotificationPolicyAccessGranted();
                     }
@@ -7994,6 +8113,32 @@ public class JarvisBackgroundService extends Service {
             || (isTtsSpeaking && allowBargeInStopDuringTts);
     }
 
+    /**
+     * Hybrid background wake engine for Samsung Galaxy F15 5G:
+     * - Screen ON (home screen, apps, or lock screen awake), no external media playing, cool battery (<39.5C), >=15% charge:
+     *   keep SpeechRecognizer directly ready so the VERY FIRST "Jarvis" is never swallowed during AudioRecord -> SpeechRecognizer handoff!
+     * - Screen OFF (deep sleep), media playing, warm battery, or 3+ consecutive recognizer failures:
+     *   automatically stay on ultra-cool low-power AudioRecord VAD so the phone stays cool all day.
+     */
+    private boolean shouldUseDirectRecognizer() {
+        if (isInActiveSpeechSession()) return true;
+        if (!alwaysOnWakeWord || !listeningDesired || !hasMicPermission()) return false;
+        long now = System.currentTimeMillis();
+        if (speechRecognizerFailFallbackUntilMs > 0L && now < speechRecognizerFailFallbackUntilMs) return false;
+        if (now < postFalseMediaCooldownUntilMs) return false;
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        boolean screenOn = pm == null || pm.isInteractive();
+        if (!screenOn) return false;
+        AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+        if (hasExternalMediaPlaybackActive(am)) return false;
+        if (lastMediaActiveMs > 0L && (now - lastMediaActiveMs) < 4000L) return false;
+        double tempC = JarvisCommandHelper.getBatteryTempCelsius(this);
+        if (tempC >= 39.5) return false;
+        int batPct = JarvisCommandHelper.getBatteryPercent(this);
+        if (batPct >= 0 && batPct < 15) return false;
+        return bgSpeechFailStreak < 3;
+    }
+
     private void triggerProactiveCoachAlert(boolean forcedTest) {
         if (isPhoneCallActive || isTtsSpeaking || isVoiceAuthSampling) return;
         long now = System.currentTimeMillis();
@@ -8122,14 +8267,14 @@ public class JarvisBackgroundService extends Service {
             return;
         }
 
-        if (isInActiveSpeechSession()) {
+        if (isInActiveSpeechSession() || shouldUseDirectRecognizer()) {
             stopStandbyGateSync();
             if (!recognizerActive && !recognizerStarting && pendingRestartRunnable == null) {
                 startRecognizerIfNeeded();
             }
         } else {
             if (recognizerActive || recognizerStarting) {
-                if (!isInActiveSpeechSession()) {
+                if (!isInActiveSpeechSession() && !shouldUseDirectRecognizer()) {
                     pauseRecognizerForMedia();
                 } else {
                     return;
@@ -8145,7 +8290,7 @@ public class JarvisBackgroundService extends Service {
     }
 
     private void startStandbyGateIfNeeded() {
-        if (!shouldListenNow() || isInActiveSpeechSession() || isVoiceAuthSampling || isTtsSpeaking) {
+        if (!shouldListenNow() || isInActiveSpeechSession() || shouldUseDirectRecognizer() || isVoiceAuthSampling || isTtsSpeaking) {
             return;
         }
         long now = System.currentTimeMillis();
@@ -8282,7 +8427,7 @@ public class JarvisBackgroundService extends Service {
             boolean coolDownThrottle = false;
             PowerManager localPm = (PowerManager) getSystemService(POWER_SERVICE);
 
-            while (standbyGateRunning && shouldListenNow() && !isInActiveSpeechSession() && !isVoiceAuthSampling && !isTtsSpeaking) {
+            while (standbyGateRunning && shouldListenNow() && !isInActiveSpeechSession() && !shouldUseDirectRecognizer() && !isVoiceAuthSampling && !isTtsSpeaking) {
                 if (mediaActiveNow && System.currentTimeMillis() < postFalseMediaCooldownUntilMs) {
                     break;
                 }
@@ -9184,12 +9329,14 @@ public class JarvisBackgroundService extends Service {
                     }
                     boolean mediaPlaying = hasExternalMediaPlaybackActive((AudioManager) getSystemService(AUDIO_SERVICE));
                     boolean mediaPlayingOrRecent = mediaPlaying || (lastMediaActiveMs > 0L && (now - lastMediaActiveMs) < 6000L);
+                    boolean directBgMode = !inActiveCmdWindow && shouldUseDirectRecognizer();
                     boolean allowOneHotRetry = isTimeoutOrNoMatch
                         && !mediaPlayingOrRecent
                         && !vadWakeMatchedInWindow
-                        && vadHotRetryCount < 2
-                        && (now - vadTriggeredAtMs) < 6500L;
+                        && vadHotRetryCount < 3
+                        && (now - vadTriggeredAtMs) < 14000L;
                     boolean keepHot = inActiveCmdWindow
+                        || directBgMode
                         || (isTtsSpeaking && allowBargeInStopDuringTts)
                         || allowOneHotRetry;
                     if (keepHot) {
@@ -9197,7 +9344,7 @@ public class JarvisBackgroundService extends Service {
                             vadHotRetryCount++;
                         }
                         if (!isTtsSpeaking && !mediaPlayingOrRecent && (now - manualWindowSetAtMs) > 2000L) {
-                            silenceBeepTemporarily(360L);
+                            silenceBeepTemporarily(directBgMode ? 480L : 360L);
                         } else {
                             silenceRecognizerBeep(false);
                         }
@@ -9207,7 +9354,7 @@ public class JarvisBackgroundService extends Service {
                         }
                         if (isTimeoutOrNoMatch || inActiveCmdWindow) {
                             consecutiveErrors = 0;
-                            long restartDelay = isTtsSpeaking ? 480L : (inActiveCmdWindow ? 380L : 420L);
+                            long restartDelay = isTtsSpeaking ? 480L : (inActiveCmdWindow ? 380L : (directBgMode ? 520L : 420L));
                             scheduleRecognizerRestart(restartDelay);
                         } else {
                             consecutiveErrors = Math.min(consecutiveErrors + 1, 6);
@@ -9261,9 +9408,10 @@ public class JarvisBackgroundService extends Service {
                     long now = System.currentTimeMillis();
                     boolean mediaPlaying = hasExternalMediaPlaybackActive((AudioManager) getSystemService(AUDIO_SERVICE));
                     boolean mediaPlayingOrRecent = mediaPlaying || (lastMediaActiveMs > 0L && (now - lastMediaActiveMs) < 6000L);
-                    boolean keepHot = isActivityVisible
-                        || (now < manualWindowUntilMs)
-                        || (now < bgCommandWindowUntil)
+                    boolean inActiveCmd = isActivityVisible || (now < bgCommandWindowUntil) || (now < manualWindowUntilMs);
+                    boolean directBgMode = !inActiveCmd && shouldUseDirectRecognizer();
+                    boolean keepHot = inActiveCmd
+                        || directBgMode
                         || (isTtsSpeaking && allowBargeInStopDuringTts);
                     if (keepHot) {
                         if (isTtsSpeaking && !allowBargeInStopDuringTts) {
@@ -9272,11 +9420,10 @@ public class JarvisBackgroundService extends Service {
                             return;
                         }
                         if (!isTtsSpeaking && !mediaPlayingOrRecent && (now - manualWindowSetAtMs) > 2000L) {
-                            silenceBeepTemporarily(360L);
+                            silenceBeepTemporarily(directBgMode ? 480L : 360L);
                         } else {
                             silenceRecognizerBeep(false);
                         }
-                        boolean inActiveCmd = isActivityVisible || (now < bgCommandWindowUntil) || (now < manualWindowUntilMs);
                         scheduleRecognizerRestart(isTtsSpeaking ? 450L : (inActiveCmd ? 380L : 520L));
                     } else {
                         silenceRecognizerBeep(false);

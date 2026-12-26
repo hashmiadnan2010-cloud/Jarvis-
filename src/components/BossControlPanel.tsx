@@ -207,7 +207,7 @@ export const BossControlPanel: React.FC<BossControlPanelProps> = ({
         setFaceStatus({
           status: 'ok',
           message: res.faceDetected
-            ? 'Owner Face Scan saved on-device!'
+            ? `Owner Face Scan saved${res.poseCount ? ` (${res.poseCount}/5 angles)` : ''}! Add a lying-down or dim-light pose too for best unlock accuracy.`
             : 'Photo saved on-device (use a brighter front-facing photo for best accuracy).',
         });
       } else {

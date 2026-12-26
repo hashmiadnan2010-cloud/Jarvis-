@@ -1927,7 +1927,7 @@ export function getSavedOwnerFaceThumb(): string {
 
 export async function saveOwnerFaceProfile(
   dataUrl: string
-): Promise<{ ok: boolean; faceDetected?: boolean; reason?: string }> {
+): Promise<{ ok: boolean; faceDetected?: boolean; poseCount?: number; reason?: string }> {
   try {
     localStorage.setItem(WEB_FACE_THUMB_KEY, dataUrl.slice(0, 120000));
   } catch {}
@@ -1937,7 +1937,12 @@ export async function saveOwnerFaceProfile(
       if (parsed.ok) {
         try { localStorage.setItem(WEB_FACE_VEC_KEY, 'native'); } catch {}
       }
-      return { ok: Boolean(parsed.ok), faceDetected: Boolean(parsed.faceDetected), reason: parsed.reason };
+      return {
+        ok: Boolean(parsed.ok),
+        faceDetected: Boolean(parsed.faceDetected),
+        poseCount: typeof parsed.poseCount === 'number' ? parsed.poseCount : undefined,
+        reason: parsed.reason,
+      };
     } catch {
       return { ok: false, reason: 'native_error' };
     }
