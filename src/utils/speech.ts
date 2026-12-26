@@ -54,6 +54,8 @@ export class JarvisSpeechEngine {
   private webTtsKeepAliveTimer: any = null;
   private externalMicPaused: boolean = false;
   private lastNativeStartKickAt: number = 0;
+  private activeCloudAudio: HTMLAudioElement | null = null;
+  private activeCloudAudioAbort: AbortController | null = null;
 
   constructor() {
     this.initRecognition();
@@ -996,8 +998,8 @@ export class JarvisSpeechEngine {
 
     const langCode = options.langCode || 'en-IN';
     const langPrefix = langCode.split('-')[0].toLowerCase();
-    const rate = options.rate ?? 1.02;
-    const pitch = options.pitch ?? 1.0;
+    const rate = options.rate ?? 0.98;
+    const pitch = options.pitch ?? 1.02;
     const isWakeAck = /^(?:yes[\s,]*sir!?|जी\s*सर!?)$/i.test(cleanText);
     const disableBargeIn = Boolean(options.disableBargeIn);
 
@@ -1084,9 +1086,102 @@ export class JarvisSpeechEngine {
       } catch {}
     }
 
+    // Clean up any previous cloud audio clip
+    try {
+      this.activeCloudAudioAbort?.abort();
+      this.activeCloudAudioAbort = null;
+      if (this.activeCloudAudio) {
+        this.activeCloudAudio.pause();
+        this.activeCloudAudio.src = '';
+        this.activeCloudAudio = null;
+      }
+    } catch {}
+
     this.isSpeaking = true;
     this.onSpeechStart?.();
     options.onStart?.();
+
+    // Try sweet, calm Gemini 3.8 Flash Lite neural voice for browser preview (skips tiny wake acks for 0ms speed)
+    if (!isWakeAck && !this.useNativeAndroidSpeech && cleanText.length <= 280 && typeof fetch === 'function') {
+      const controller = new AbortController();
+      this.activeCloudAudioAbort = controller;
+      const abortTimer = setTimeout(() => controller.abort(), 4500);
+      fetch('/api/jarvis/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          text: cleanText,
+          language: langCode,
+          voice: 'Zephyr',
+        }),
+      })
+        .then(async (res) => {
+          clearTimeout(abortTimer);
+          if (!res.ok || sessionId !== this.ttsSessionId || !this.isSpeaking) {
+            throw new Error('tts_skip');
+          }
+          const data = await res.json();
+          if (!data?.audioBase64 || sessionId !== this.ttsSessionId || !this.isSpeaking) {
+            throw new Error('tts_empty');
+          }
+          const audio = new Audio(`data:${data.mimeType || 'audio/wav'};base64,${data.audioBase64}`);
+          audio.playbackRate = Math.max(0.88, Math.min(1.15, rate));
+          this.activeCloudAudio = audio;
+          const finishCloud = () => {
+            if (sessionId !== this.ttsSessionId) return;
+            this.activeCloudAudio = null;
+            this.activeCloudAudioAbort = null;
+            this.isSpeaking = false;
+            this.isWakeAckSpeaking = false;
+            this.disableBargeInActive = false;
+            this.lastTtsEndAt = Date.now();
+            this.lastProcessedTranscript = '';
+            this.lastProcessedTime = 0;
+            this.onSpeechEnd?.();
+            options.onEnd?.();
+            if (this.wakeWordActiveUntil > 0) {
+              this.scheduleSilenceClose(6500, true);
+            }
+            if (this.isListeningDesired && !this.useNativeAndroidSpeech && !this.externalMicPaused) {
+              this.ensureRecognitionRestart(80, 0);
+            }
+          };
+          audio.onended = finishCloud;
+          audio.onerror = () => {
+            if (sessionId !== this.ttsSessionId) return;
+            this.activeCloudAudio = null;
+            speakFallbackSynth();
+          };
+          await audio.play();
+        })
+        .catch(() => {
+          clearTimeout(abortTimer);
+          if (sessionId !== this.ttsSessionId || !this.isSpeaking) return;
+          speakFallbackSynth();
+        });
+
+      const speakFallbackSynth = () => {
+        if (sessionId !== this.ttsSessionId || !this.isSpeaking) return;
+        this.speakWithBrowserSynthesis(cleanText, sessionId, langCode, langPrefix, rate, pitch, options, hadMicRunning, wasSynthBusy);
+      };
+      return;
+    }
+
+    this.speakWithBrowserSynthesis(cleanText, sessionId, langCode, langPrefix, rate, pitch, options, hadMicRunning, wasSynthBusy);
+  }
+
+  private speakWithBrowserSynthesis(
+    cleanText: string,
+    sessionId: number,
+    langCode: string,
+    langPrefix: string,
+    rate: number,
+    pitch: number,
+    options: { preferredVoiceName?: string; onEnd?: () => void },
+    _hadMicRunning: boolean,
+    wasSynthBusy: boolean
+  ): void {
 
     const voices = window.speechSynthesis.getVoices();
     let selectedVoice: SpeechSynthesisVoice | undefined;
@@ -1275,6 +1370,15 @@ export class JarvisSpeechEngine {
       clearInterval(this.webTtsKeepAliveTimer);
       clearTimeout(this.interimCommitTimer);
       clearTimeout(this.wakeAckTimer);
+      try {
+        this.activeCloudAudioAbort?.abort();
+        this.activeCloudAudioAbort = null;
+        if (this.activeCloudAudio) {
+          this.activeCloudAudio.pause();
+          this.activeCloudAudio.src = '';
+          this.activeCloudAudio = null;
+        }
+      } catch {}
       if (!skipNativeCall && typeof window !== 'undefined' && window.JarvisAndroid?.stopNativeSpeaking) {
         window.JarvisAndroid.stopNativeSpeaking();
       }

@@ -152,9 +152,11 @@ function extractBusyCallModeClient(command: string): { enabled: boolean; reason:
   const lower = trimmed.toLowerCase();
 
   const turnsOff =
-    /\b(?:turn\s+off|stop|disable|band\s+karo|hatado|cancel)\s+(?:the\s+)?(?:busy|bath|auto\s*call|auto\s*answer)\s*(?:mode|handler)?\b/i.test(lower) ||
+    /\b(?:turn\s+off|stop|disable|band\s+karo|hatado|hatao|cancel|close|end|khatam)\s+(?:the\s+|ye\s+|wo\s+)?(?:busy|bath|auto\s*call|auto\s*answer)\s*(?:mode|handler)?\b/i.test(lower) ||
+    (/\b(?:busy|bath|auto\s*call|auto\s*answer)\b/i.test(lower) && /\b(?:off|disable|stop|band|hatao|hatado|cancel|close|end|khatam)\b/i.test(lower)) ||
     /\b(?:i\s*am\s+back|main\s+aa\s+gaya|naha\s+liya|free\s+ho\s+gaya)\b/i.test(lower) ||
-    /(?:मैं\s*आ\s*गया|नहा\s*लिया|बिजी\s*मोड\s*बंद|कॉल\s*मोड\s*बंद)/.test(trimmed);
+    /(?:मैं\s*आ\s*गया|नहा\s*लिया|बिजी\s*मोड\s*बंद|कॉल\s*मोड\s*बंद)/.test(trimmed) ||
+    (/(?:बिजी|ऑटो\s*कॉल|कॉल\s*मोड)/.test(trimmed) && /(?:बंद|ऑफ|हटाओ|हटा|रोको|खत्म)/.test(trimmed));
   if (turnsOff) {
     return { enabled: false, reason: '' };
   }

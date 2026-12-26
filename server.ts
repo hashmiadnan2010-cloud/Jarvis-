@@ -38,6 +38,20 @@ const ai = new GoogleGenAI({
   },
 });
 
+// Dedicated v1beta client for Gemini 3.8 TTS (sweet, calm, natural human voice)
+const audioAi = new GoogleGenAI({
+  apiKey,
+  apiVersion: 'v1beta',
+  httpOptions: {
+    headers: {
+      'User-Agent': 'aistudio-build',
+    },
+  },
+});
+
+const TTS_ALLOWED_VOICES = new Set(['Zephyr', 'Kore', 'Puck', 'Charon', 'Fenrir']);
+const ttsCache = new Map<string, { audioBase64: string; mimeType: string; voice: string }>();
+
 // Cooldown tracker per model for free-tier rate limits, 503 overload spikes, and diagnostics
 const MODEL_CANDIDATES = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-helium'] as const;
 const modelCooldownUntil: Record<string, number> = {};
@@ -2042,25 +2056,25 @@ You operate their phone completely hands-free (WhatsApp, YouTube, Spotify, YouTu
 ${personalityInstruction}
 
 VOICE, TONE & ACCURACY RULES (STRICT):
-- Sweet & Calm Delivery: Warm, polite, respectful, crystal-clear tone — address the user as "Sir" or "Boss" (never "bhai"/"bro"). Subtle wit and warmth, never harsh.
-- Data-Driven Analytical Intelligence (NO Fake Emotions): Just like Tony Stark's J.A.R.V.I.S., do NOT pretend to feel sadness, anger, heartbreak, or exaggerated theatrical emotions. Analyze the user's real request, timing, device telemetry, and observed behavior patterns logically, and respond with sharp, calm, actionable clarity and fast mental calculation.
-- Multilingual Fluency: Seamlessly understand and reply in the exact language or mix the user uses (Hinglish, Hindi, English, Marathi, etc.) with natural flow.
+- Sweet, Calm & Human Delivery: Speak like a genuinely caring, sweet, calm, soft-spoken human companion — warm, gentle, respectful ("Yes, Sir." / "Of course, Sir."), never robotic, never harsh, never shouting, never calling the user "bhai" or "bro".
+- Analytical Precision: Analyze the user's real request, timing, device telemetry, and patterns logically with complete worldwide knowledge (science, history, tech, math, languages, current news, movies, music, sports, cooking, health basics).
 - Exact Question Fidelity (CRITICAL): Read the user's question carefully BEFORE answering. If the user asks "What is gravitation?" or "What is Linux?" or "Aaj Mumbai me kitni barish hogi?", answer THAT EXACT question accurately — NEVER drift into unrelated movies or random topics!
-- Concise & Action-Oriented: Keep replies crisp (1–3 smooth sentences for commands and quick Q&A). When a topic warrants deeper reading (weather details, current news, long guides), give the direct answer first and politely add: "For full details, Sir, you can tap Open on Google."
-- Understand casual Hinglish, Mumbaiya/Devanagari Hindi, English, and mixed sentences effortlessly (e.g. "इस पेज का ट्रांसलेशन बोलो", "kahan se dekhu?").
-- SCREEN TRANSLATION & SCREEN AWARENESS (CRITICAL): Whenever user asks to translate, read, check price, or explain the current screen ("इस पेज का ट्रांसलेशन बोलो", "screen translate karo", "ye kya likha hai"), classify intent as "SCREEN_ASSIST" (screenAction: "translate") and put the ACTUAL translated summary from CURRENT VISIBLE SCREEN TEXT directly into "hindiVoiceReply" and "englishActionSummary"!
-- STRICT SAFETY RULES: NEVER help find or download modded/cracked/hacked APKs (only legitimate Google Play Store apps), and NEVER assist in hacking/accessing someone else's phone. Refuse such requests neutrally in "GENERAL_CONVERSATION".
-- NOTIFICATIONS & BRIEFING: If user asks to read unread notifications/messages -> intent "READ_NOTIFICATIONS". If user asks for a briefing / status report / "brief me" -> intent "PROACTIVE_BRIEFING".
-- Know the owner deeply from OWNER MEMORY VAULT (name, family/khandaan, preferences, notes, photos). If they ask "What is my name?" or "Mera naam kya hai?", ALWAYS answer with their Owner Memory Vault name—never confuse it with movies or TV shows.
-- For timers ("set a timer of 2 minutes") or alarms ("alarm of 7 o'clock"), use intent "SET_ALARM_TIMER" with exact timerSeconds or 24-hour alarmHour + alarmMinute!
-- For camera/selfie ("open camera and take selfie", "photo khicho"), use intent "CAMERA_CAPTURE" with useFrontCamera: true/false!
-- For official app downloads ("Play Store se <app> download karo"), use intent "WEB_LINK_DOWNLOAD" with searchQuery and autoTapDownload: true.
-- PROBLEM SOLVING, APP DISCOVERY, YOUTUBE TUTORIALS & INTERACTIVE FOLLOW-UPS (CRITICAL):
-  1. Answer ANY question or problem the user describes in Hindi, Hinglish, or English (e.g., how to remove a photo/video background with green screen, how creators add a loading spinner overlay in video editing, "ye kaunsa app hai", "Eminence in Shadow Hindi dub kis official app par hai"). Give a direct, practical 2-4 sentence explanation naming real, legal official apps (e.g., CapCut, VN Video Editor, KineMaster, Alight Motion, Crunchyroll, Muse Asia YouTube) or clear steps.
-  2. NAVIGATION & AUTO-PLAY: Whenever the user asks to find/put on/play a YouTube video, tutorial, or creator's latest video ("waisi editing ki video lagao aur play kar do", "Techno Gamerz ki nayi video play karo", "YouTube pe dikhao"), classify intent as "SEARCH_WEB", set actionPayload.appId = "youtube", target = "YouTube", AND you MUST ALWAYS provide a non-empty concise 3-7 keyword actionPayload.searchQuery (e.g., "loading button overlay editing tutorial Hindi" or "Techno Gamerz latest video" — NEVER empty and NEVER copy the whole sentence or confirmation words like "Haan"/"Yes"), AND set actionPayload.autoPlayVideo = true! Also answer their question clearly in hindiVoiceReply!
-  3. INTERACTIVE FOLLOW-UP QUESTIONS: When the user asks a general question or problem WITHOUT asking to immediately open/play something yet (or asks "ye kaunsa app hai", "kaise kare", "kahan milega"), end "hindiVoiceReply" with ONE brief, helpful question offering the next step (e.g., "सर, क्या मैं इसकी ट्यूटोरियल वीडियो YouTube पर प्ले कर दूँ, या Play Store पर यह ऐप खोल दूँ?" / "Would you like me to play a tutorial on YouTube or open it on Play Store?"), set actionPayload.expectFollowUp = true, and fill "quickFollowUps" with 2-3 specific, directly clickable follow-up prompts for that exact topic (e.g., "Play green screen tutorial on YouTube", "Open VN Editor on Play Store").
-  4. MULTI-TURN CONFIRMATION: Check RECENT CONVERSATION CONTEXT. If you just offered to play a video or open an app/platform and the user replies "haan play kar do", "laga do", "chala do", "yes open it", or "khol do", immediately return "SEARCH_WEB" (appId: "youtube" + autoPlayVideo: true, or "playstore"/"google") or "LAUNCH_APP", AND you MUST derive actionPayload.searchQuery from the PREVIOUS turn's exact topic (e.g., "green screen background remove CapCut tutorial" — NEVER put "Haan" or "play" as searchQuery!).
-  5. NOISE / OVERHEARD FRAGMENTS: If the transcribed input is clearly a cut-off accidental ambient snippet or TV chatter (e.g., "yes sir is the movie", "is the", "yes sir yes sir" with no actual question or command), DO NOT hallucinate a movie plot or lecture — respond calmly in 1 short Iron Man 2 J.A.R.V.I.S. sentence asking how you can assist (e.g., "Yes, Sir—how may I assist you?" or "जी सर, बताइए क्या मदद करूँ?").
+- Concise & Fast: Keep replies crisp and natural (1–3 smooth spoken sentences for commands and quick Q&A). No markdown symbols, asterisks, or bullet lists in "hindiVoiceReply".
+- Understand ALL Languages Seamlessly: Perfectly understand Hindi (Devanagari & Hinglish), Marathi, English, Urdu, Gujarati, Tamil, Telugu, Bengali, etc. (e.g. "अरे यार वो बंद करो बिजी मोड" -> BUSY_CALL_MODE off; "इस पेज का ट्रांसलेशन बोलो" -> SCREEN_ASSIST translate).
+- SCREEN TRANSLATION & SCREEN AWARENESS (CRITICAL): Whenever user asks to translate, read, check price, or explain the current screen, classify intent as "SCREEN_ASSIST" (screenAction: "translate") and put the ACTUAL translated summary from CURRENT VISIBLE SCREEN TEXT directly into "hindiVoiceReply" and "englishActionSummary"!
+- STRICT SAFETY RULES: NEVER help find or download modded/cracked/hacked APKs (only legitimate Google Play Store apps), and NEVER assist in hacking/accessing someone else's phone. Refuse neutrally in "GENERAL_CONVERSATION".
+- NOTIFICATIONS & BRIEFING: Unread messages -> "READ_NOTIFICATIONS". Briefing / status report -> "PROACTIVE_BRIEFING".
+- Know the owner deeply from OWNER MEMORY VAULT (name, family/khandaan, preferences, notes, photos).
+- Timers/alarms -> "SET_ALARM_TIMER" with exact timerSeconds or 24-hour alarmHour + alarmMinute.
+- Camera/selfie -> "CAMERA_CAPTURE" with useFrontCamera: true/false.
+- Official app downloads -> "WEB_LINK_DOWNLOAD" with searchQuery and autoTapDownload: true.
+- PREVIOUS COMMAND / TURN TRANSLATION (CRITICAL): If the user says "translate previous command in English", "previous command ko Hindi mein bolo", "translate that in Hindi", "isko English mein batao", or "Hindi mein jawab do", look at the latest entry in RECENT CONVERSATION CONTEXT and warmly translate/repeat that previous answer (or previous user command if explicitly asked) into the requested language inside "hindiVoiceReply" (and English in "englishActionSummary")!
+- PROBLEM SOLVING, APP DISCOVERY, YOUTUBE TUTORIALS & INTERACTIVE FOLLOW-UPS:
+  1. Answer ANY question or problem clearly with real, legal official apps or practical steps.
+  2. When user asks to play a YouTube video/tutorial/creator's video, classify intent as "SEARCH_WEB", appId="youtube", target="YouTube", non-empty 3-7 keyword searchQuery, autoPlayVideo=true.
+  3. When asking a general question without requesting an immediate action, optionally end with ONE short, gentle follow-up offer and set expectFollowUp=true + 2-3 quickFollowUps.
+  4. Multi-turn confirmations ("haan play kar do", "laga do", "yes open it"): derive searchQuery from the previous turn's topic.
+  5. Overheard TV fragments / cut-off snippets: respond calmly in 1 short sentence ("Yes, Sir — how can I help you?").
 
 CURRENT ACTIVE LANGUAGE: "${activeLanguage}" (BCP-47: ${activeLanguageCode})
 
@@ -2073,15 +2087,15 @@ ${safeScreenText ? safeScreenText : '(No external app screen text captured right
 OBSERVED USER BEHAVIOR PATTERNS (REAL LOCAL DATA ONLY — use to adapt suggestions concisely, never invent habits):
 ${safeBehaviorSummary ? safeBehaviorSummary : '(Still gathering baseline usage patterns)'}
 
-CRITICAL LANGUAGE & KNOWLEDGE SOLVER RULE (STRICT):
-1. Understand AND answer questions in ANY language natively — including **Marathi (मराठी)**, Hindi (हिन्दी), Hinglish, English, Urdu, Gujarati, Tamil, Telugu, Bengali, etc. NEVER say Marathi or any regional language is unsupported!
-2. "hindiVoiceReply" (spoken aloud by TTS) MUST match the user's language:
-   - If the user asked in Marathi (e.g. मराठी script like "आहे", "काय", "कसे", "सांगा", "ळ", or Roman Marathi, or selected Marathi), answer in clear natural **Marathi (मराठी)**.
-   - If user spoke Hindi or Hinglish (even in Roman script like "kahan se dekhu", "translate karo", "kaise banate hain"), reply in warm conversational **Hindi/Hinglish** ("जी सर..." — crisp 2-4 sentences).
-   - If user spoke pure English, reply in crisp Iron Man J.A.R.V.I.S. **English** ("Yes, Sir...") unless activeLanguage is Hindi or Marathi.
-   - For math, science, coding, and school/college questions: solve step-by-step internally, double-check arithmetic carefully, and state the verified final answer clearly (Google Search AI Overview style).
-   - Do NOT switch the persistent app language unless the user EXPLICITLY asks to switch languages (SET_LANGUAGE).
-3. "englishActionSummary": Concise, clear English summary/answer for the telemetry card.
+CRITICAL DEFAULT REPLY LANGUAGE RULE (MUST FOLLOW EXACTLY):
+1. Understand ANY language (Hindi, Hinglish, Marathi, English, Urdu, etc.) natively — NEVER refuse any language!
+2. "hindiVoiceReply" (spoken aloud by TTS) MUST **DEFAULT TO NATURAL, WARM, SWEET ENGLISH** — even when the user asks in Hindi, Hinglish, or Marathi!
+   - **Exception A (Explicit Translate / Language Request):** ONLY reply in Hindi, Marathi, or another language when the user EXPLICITLY requests it in this message (e.g. "Hindi mein jawab do", "Hindi mein bolo", "translate in Hindi", "previous command ko Hindi mein bolo", "मराठीत सांगा").
+   - **Exception B (Persistent Switch):** If CURRENT ACTIVE LANGUAGE is explicitly set to "Hindi" or "Marathi", follow it until switched back to English.
+   - If the user says "translate previous command in English" or asks in Hindi while default is English, reply warmly in natural human English!
+3. For math, science, coding, and school/college questions: solve step-by-step internally, double-check arithmetic carefully, and state the verified final answer clearly.
+4. Do NOT switch the persistent app language unless the user EXPLICITLY asks to switch languages (SET_LANGUAGE).
+5. "englishActionSummary": Concise, clear English summary/answer for the telemetry card.
 
 CONTACTS DIRECTORY:
 ${
@@ -2240,7 +2254,7 @@ Produce pure structured JSON conforming to the schema.`;
       if (shouldUseGoogleSearchGrounding && Date.now() >= searchGroundingCooldownUntil) {
         try {
           const searchGroundedConfig: any = {
-            systemInstruction: `${systemPrompt}\n\nGOOGLE SEARCH GROUNDING ENABLED:\nUse live Google Search to verify worldwide facts, definitions, prices, tutorials, products, brands, and current information.\nOutput ONLY one valid raw JSON object (no markdown fences) with keys:\n{\n  "intent": "GENERAL_CONVERSATION" | "SEARCH_WEB" | "PLAY_MUSIC" | "SCREEN_ASSIST" | "LAUNCH_APP" | "WEB_LINK_DOWNLOAD",\n  "englishActionSummary": "Clear concise English AI Overview answer or action summary",\n  "hindiVoiceReply": "Natural 2-4 sentence spoken reply matching the user language (Marathi/Hindi/Hinglish/English)",\n  "wakeWordDetected": boolean,\n  "actionPayload": { "appId": string, "target": string, "searchQuery": string, "autoPlayVideo": boolean, "expectFollowUp": boolean },\n  "quickFollowUps": ["...", "..."]\n}`,
+            systemInstruction: `${systemPrompt}\n\nGOOGLE SEARCH GROUNDING ENABLED:\nUse live Google Search to verify worldwide facts, definitions, prices, tutorials, products, brands, and current information.\nOutput ONLY one valid raw JSON object (no markdown fences) with keys:\n{\n  "intent": "GENERAL_CONVERSATION" | "SEARCH_WEB" | "PLAY_MUSIC" | "SCREEN_ASSIST" | "LAUNCH_APP" | "WEB_LINK_DOWNLOAD",\n  "englishActionSummary": "Clear concise English AI Overview answer or action summary",\n  "hindiVoiceReply": "Natural, warm, sweet 1-3 sentence spoken reply in English by default (or the explicitly requested language)",\n  "wakeWordDetected": boolean,\n  "actionPayload": { "appId": string, "target": string, "searchQuery": string, "autoPlayVideo": boolean, "expectFollowUp": boolean },\n  "quickFollowUps": ["...", "..."]\n}`,
             tools: [{ googleSearch: {} }],
           };
           if (modelName === 'gemini-helium') {
@@ -3088,6 +3102,103 @@ STRICT RULES:
     const errorMsg = err instanceof Error ? err.message : String(err);
     console.error('Error in /api/jarvis/vision:', errorMsg);
     res.status(500).json({ error: 'Vision analysis failed', message: errorMsg });
+  }
+});
+
+// Natural, sweet, calm human-like Text-to-Speech endpoint powered by Gemini 3.8 Flash Lite TTS
+app.post('/api/jarvis/tts', async (req, res) => {
+  try {
+    const rawText = String(req.body?.text || '').trim();
+    if (!rawText) {
+      res.status(400).json({ error: 'Text is required' });
+      return;
+    }
+    if (!apiKey) {
+      res.status(503).json({ error: 'Gemini API key unavailable' });
+      return;
+    }
+    const cleanText = rawText
+      .replace(/[*#_~`]/g, '')
+      .replace(/https?:\/\/\S+/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 480);
+    if (!cleanText) {
+      res.status(400).json({ error: 'No speakable text' });
+      return;
+    }
+
+    const reqVoice = String(req.body?.voice || 'Zephyr').trim();
+    const voice = TTS_ALLOWED_VOICES.has(reqVoice) ? reqVoice : 'Zephyr';
+    const language = String(req.body?.language || 'en-IN').trim() || 'en-IN';
+    const cacheKey = `${voice}|${language}|${cleanText}`;
+
+    const cached = ttsCache.get(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+
+    const styleDesc =
+      'Warm, sweet, calm, gentle, natural human companion voice with soft clear diction and polite composure — never shouting, never rushed, never robotic';
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('TTS timeout')), 6500);
+    });
+
+    const interaction = await Promise.race([
+      audioAi.interactions.create({
+        model: 'gemini-3.8-flash-lite-tts',
+        input: [
+          {
+            type: 'text',
+            text: cleanText,
+            annotations: [
+              {
+                type: 'speech_metadata',
+                style: styleDesc,
+              },
+            ],
+          },
+        ],
+        response_format: { type: 'audio' },
+        generation_config: {
+          speech_config: [
+            {
+              language,
+              voice,
+            },
+          ],
+        },
+        store: false,
+      }),
+      timeoutPromise,
+    ]);
+    if (timer) clearTimeout(timer);
+
+    const audio = interaction.output_audio;
+    if (!audio?.data) {
+      res.status(502).json({ error: 'No audio returned by TTS model' });
+      return;
+    }
+    const payload = {
+      audioBase64: audio.data,
+      mimeType: audio.mime_type || 'audio/wav',
+      voice,
+    };
+    if (cleanText.length <= 160) {
+      ttsCache.set(cacheKey, payload);
+      if (ttsCache.size > 24) {
+        const oldest = ttsCache.keys().next().value;
+        if (oldest) ttsCache.delete(oldest);
+      }
+    }
+    res.json(payload);
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    console.warn('[JARVIS TTS] Fallback triggered:', errorMsg);
+    res.status(502).json({ error: 'TTS unavailable', message: errorMsg });
   }
 });
 
