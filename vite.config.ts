@@ -1,5 +1,6 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
@@ -9,6 +10,15 @@ export default defineConfig(() => {
     plugins: [
       react(),
       tailwindcss(),
+      {
+        name: 'exclude-aistudio-attachments',
+        closeBundle() {
+          const bloatDir = path.resolve(import.meta.dirname, 'dist', 'assets', 'aistudio');
+          if (fs.existsSync(bloatDir)) {
+            fs.rmSync(bloatDir, { recursive: true, force: true });
+          }
+        },
+      },
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: ['favicon.png', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],

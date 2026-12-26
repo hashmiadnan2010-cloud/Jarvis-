@@ -1,6 +1,17 @@
 const fs = require('fs');
 const path = require('path');
 
+// 0. Strip unused chat attachments (public/assets/aistudio ~90MB of videos/screenshots) so APK stays tiny & installs reliably
+for (const bloatDir of [
+  path.join('dist', 'assets', 'aistudio'),
+  path.join('android', 'app', 'src', 'main', 'assets', 'public', 'assets', 'aistudio'),
+]) {
+  if (fs.existsSync(bloatDir)) {
+    fs.rmSync(bloatDir, { recursive: true, force: true });
+    console.log(`Removed unused attachment bloat from ${bloatDir}`);
+  }
+}
+
 // 1. Update AndroidManifest.xml with Mic, Call, Contacts, Camera, Overlay, Battery Exemption, Boot, Assist & Foreground Service
 const manifestPath = path.join('android', 'app', 'src', 'main', 'AndroidManifest.xml');
 let manifest = fs.readFileSync(manifestPath, 'utf8');

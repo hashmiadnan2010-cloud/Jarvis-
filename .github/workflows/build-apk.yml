@@ -40,7 +40,10 @@ jobs:
         run: npm install --legacy-peer-deps
 
       - name: Build Web Bundle
-        run: npx vite build
+        run: |
+          npx vite build
+          rm -rf dist/assets/aistudio
+          du -sh dist
 
       - name: Install Capacitor & Add Android Platform
         env:
@@ -56,7 +59,10 @@ jobs:
       - name: Sync Web Assets to Android
         env:
           CAPACITOR_TELEMETRY: 'off'
-        run: npx cap sync android
+        run: |
+          rm -rf dist/assets/aistudio
+          npx cap sync android
+          rm -rf android/app/src/main/assets/public/assets/aistudio
 
       - name: Build Debug APK
         working-directory: android
@@ -64,7 +70,7 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon --stacktrace
 
-      - name: Rename APK Artifact
+      - name: Verify & Rename APK Artifact
         run: |
           mkdir -p apk-output
           APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
@@ -73,7 +79,15 @@ jobs:
           fi
           test -n "$APK_PATH" && test -f "$APK_PATH"
           cp "$APK_PATH" apk-output/JARVIS-AI.apk
+          echo "=== APK SIZE ==="
           ls -lh apk-output/JARVIS-AI.apk
+          echo "=== ZIP INTEGRITY CHECK ==="
+          unzip -t apk-output/JARVIS-AI.apk | tail -n 5
+          echo "=== APKSIGNER SIGNATURE CHECK ==="
+          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose apk-output/JARVIS-AI.apk
+          echo "=== MANIFEST BADGING CHECK ==="
+          "$BUILD_TOOLS_DIR/aapt" dump badging apk-output/JARVIS-AI.apk | head -n 15
 
       - name: Upload JARVIS APK Artifact
         uses: actions/upload-artifact@v7
