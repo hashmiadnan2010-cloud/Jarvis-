@@ -6344,6 +6344,9 @@ public class JarvisBackgroundService extends Service {
     private volatile boolean preferMicSourceInVad = true;
     private volatile long speechRecognizerFailFallbackUntilMs = 0L;
     private volatile boolean useSystemDefaultRecognizer = true;
+    private volatile boolean lastWorkingRecognizerWasDefault = true;
+    private volatile boolean userExplicitlyStopped = false;
+    private volatile long lastStandbyWakeAcquireMs = 0L;
     private volatile boolean preferOfflineSpeech = false;
     private int bgSpeechFailStreak = 0;
     private Runnable mediaCheckDebounceRunnable = null;
@@ -6536,12 +6539,15 @@ public class JarvisBackgroundService extends Service {
                     standbyWakeLock = pmCheck.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Jarvis::AlwaysOnStandbyCPU");
                     standbyWakeLock.setReferenceCounted(false);
                 }
-                if (standbyWakeLock != null && !standbyWakeLock.isHeld()) {
-                    // Gentle 5-min lease keeps sleep-mode wake alive without baking CPU 24/7
-                    standbyWakeLock.acquire(5L * 60L * 1000L);
+                long nowWake = System.currentTimeMillis();
+                if (standbyWakeLock != null && (!standbyWakeLock.isHeld() || (nowWake - lastStandbyWakeAcquireMs) >= 4L * 60L * 1000L)) {
+                    // Refreshed 10-min lease keeps screen-OFF Doze sleep wake alive without holding CPU when screen is ON
+                    standbyWakeLock.acquire(10L * 60L * 1000L);
+                    lastStandbyWakeAcquireMs = nowWake;
                 }
             } else if (standbyWakeLock != null && standbyWakeLock.isHeld()) {
                 standbyWakeLock.release();
+                lastStandbyWakeAcquireMs = 0L;
             }
         } catch (Throwable ignored) {}
     }
@@ -6665,7 +6671,12 @@ public class JarvisBackgroundService extends Service {
                                 }
                             } else {
                                 syncContinuousStandbyWakeLock();
-                                syncListeningPipeline();
+                                if (recognizerActive || recognizerStarting) {
+                                    pauseRecognizerForMedia();
+                                }
+                                // Give Samsung MediaTek HAL 280ms to release SpeechRecognizer mic before opening standby AudioRecord
+                                vadGateCooldownUntilMs = Math.max(vadGateCooldownUntilMs, System.currentTimeMillis() + 280L);
+                                mainHandler.postDelayed(JarvisBackgroundService.this::syncListeningPipeline, 280L);
                             }
                             promoteForegroundNotification();
                         });
@@ -8136,7 +8147,7 @@ public class JarvisBackgroundService extends Service {
         if (tempC >= 39.5) return false;
         int batPct = JarvisCommandHelper.getBatteryPercent(this);
         if (batPct >= 0 && batPct < 15) return false;
-        return bgSpeechFailStreak < 3;
+        return bgSpeechFailStreak < 4;
     }
 
     private void triggerProactiveCoachAlert(boolean forcedTest) {
@@ -8273,9 +8284,11 @@ public class JarvisBackgroundService extends Service {
                 startRecognizerIfNeeded();
             }
         } else {
+            boolean releasedRecognizer = false;
             if (recognizerActive || recognizerStarting) {
                 if (!isInActiveSpeechSession() && !shouldUseDirectRecognizer()) {
                     pauseRecognizerForMedia();
+                    releasedRecognizer = true;
                 } else {
                     return;
                 }
@@ -8285,7 +8298,13 @@ public class JarvisBackgroundService extends Service {
                 pendingRestartRunnable = null;
             }
             ensureSpeechRecognizer();
-            startStandbyGateIfNeeded();
+            if (releasedRecognizer) {
+                long delayUntil = System.currentTimeMillis() + 260L;
+                vadGateCooldownUntilMs = Math.max(vadGateCooldownUntilMs, delayUntil);
+                mainHandler.postDelayed(this::startStandbyGateIfNeeded, 260L);
+            } else {
+                startStandbyGateIfNeeded();
+            }
         }
     }
 
@@ -8353,11 +8372,24 @@ public class JarvisBackgroundService extends Service {
             if (minBuf <= 0) minBuf = 3200;
             int bufBytes = Math.max(minBuf, 4096);
 
-            // Prefer VOICE_RECOGNITION first (official Android far-field assistant input — avoids Samsung CAMCORDER conflicts during Reels/screen-off)
+            // Try all 3 audio sources inside the same loop so silent zero-frames on one source never sleep or lock out standby mic
             int[] sources = preferMicSourceInVad
                 ? new int[]{ MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.CAMCORDER }
                 : new int[]{ MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.CAMCORDER };
-            for (int src : sources) {
+            boolean anySourceWorked = false;
+            AudioManager localAm = (AudioManager) getSystemService(AUDIO_SERVICE);
+            PowerManager localPm = (PowerManager) getSystemService(POWER_SERVICE);
+            short[] frame = new short[1024]; // 64ms responsive chunks @ 16kHz — catches "Jar-vis" syllables from 4-5m away without dropping!
+            short[] ringBuf = new short[VAD_SAMPLE_RATE * 2];
+
+            for (int srcIdx = 0; srcIdx < sources.length && standbyGateRunning && shouldListenNow() && !isInActiveSpeechSession() && !shouldUseDirectRecognizer() && !isVoiceAuthSampling && !isTtsSpeaking; srcIdx++) {
+                int src = sources[srcIdx];
+                localRec = null;
+                aecEffect = null;
+                agcEffect = null;
+                nsEffect = null;
+                boolean sourceReturnedZeros = false;
+                boolean sourceReadFailed = false;
                 try {
                     AudioRecord candidate = new AudioRecord(
                         src,
@@ -8366,214 +8398,244 @@ public class JarvisBackgroundService extends Service {
                         AudioFormat.ENCODING_PCM_16BIT,
                         bufBytes
                     );
-                    if (candidate.getState() == AudioRecord.STATE_INITIALIZED) {
-                        localRec = candidate;
-                        break;
+                    if (candidate.getState() != AudioRecord.STATE_INITIALIZED) {
+                        try { candidate.release(); } catch (Throwable ignored) {}
+                        continue;
+                    }
+                    localRec = candidate;
+                    try {
+                        if (AcousticEchoCanceler.isAvailable()) {
+                            aecEffect = AcousticEchoCanceler.create(localRec.getAudioSessionId());
+                            if (aecEffect != null) aecEffect.setEnabled(true);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    try {
+                        if (AutomaticGainControl.isAvailable()) {
+                            agcEffect = AutomaticGainControl.create(localRec.getAudioSessionId());
+                            if (agcEffect != null) agcEffect.setEnabled(true);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    // Skip extra software NoiseSuppressor on standby VAD — double NS on Samsung Galaxy F15 5G crushes 4-5m far-field voices!
+                    synchronized (standbyGateLock) {
+                        if (!standbyGateRunning) {
+                            return;
+                        }
+                        standbyRecorder = localRec;
+                    }
+
+                    localRec.startRecording();
+                    if (localRec.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
+                        sourceReadFailed = true;
                     } else {
-                        candidate.release();
+                        anySourceWorked = true;
+                        standbyGateFailCount = 0;
+                        vadMicBlockedBySystem = false;
+                        boolean mediaActiveNow = hasExternalMediaPlaybackActive(localAm);
+                        int ringWritePos = 0;
+                        int ringTotalCollected = 0;
+                        double prevIn = 0.0;
+                        double prevHp = 0.0;
+                        double prevRawHp = 0.0;
+                        double noiseFloor = 0.00018;
+                        double mediaFloor = 0.032;
+                        int speechStreak = 0;
+                        int warmupFrames = 2; // 128ms quick settle
+                        int mediaPollCounter = 0;
+                        int thermalPollCounter = 0;
+                        int zeroFrames = 0;
+                        boolean coolDownThrottle = false;
+
+                        while (standbyGateRunning && shouldListenNow() && !isInActiveSpeechSession() && !shouldUseDirectRecognizer() && !isVoiceAuthSampling && !isTtsSpeaking) {
+                            if (mediaActiveNow && System.currentTimeMillis() < postFalseMediaCooldownUntilMs) {
+                                break;
+                            }
+                            int read = localRec.read(frame, 0, frame.length);
+                            if (read <= 0) {
+                                if (read < 0) {
+                                    sourceReadFailed = true;
+                                    break;
+                                }
+                                try { Thread.sleep(10L); } catch (InterruptedException ignored) {}
+                                continue;
+                            }
+
+                            // Fast native System.arraycopy into ring buffer (eliminates 1024 modulo ops per frame -> lower CPU & heat)
+                            int copyLen = Math.min(read, ringBuf.length);
+                            int firstPart = Math.min(copyLen, ringBuf.length - ringWritePos);
+                            System.arraycopy(frame, 0, ringBuf, ringWritePos, firstPart);
+                            if (firstPart < copyLen) {
+                                System.arraycopy(frame, firstPart, ringBuf, 0, copyLen - firstPart);
+                            }
+                            ringWritePos = (ringWritePos + copyLen) % ringBuf.length;
+                            ringTotalCollected += copyLen;
+
+                            if (warmupFrames > 0) {
+                                warmupFrames--;
+                                continue;
+                            }
+
+                            if ((++mediaPollCounter % 4) == 0) {
+                                mediaActiveNow = hasExternalMediaPlaybackActive(localAm);
+                            }
+                            // Throttle sampling when screen is OFF and device is warm or battery is low
+                            if ((++thermalPollCounter % 20) == 0) {
+                                double battTemp = JarvisCommandHelper.getBatteryTempCelsius(this);
+                                int battPct = JarvisCommandHelper.getBatteryPercent(this);
+                                boolean screenInteractive = localPm == null || localPm.isInteractive();
+                                coolDownThrottle = (!screenInteractive) && (battTemp >= 40.0 || (battPct >= 0 && battPct < 15));
+                            }
+
+                            double sumSq = 0.0;
+                            double rawSumSq = 0.0;
+                            double diffSumSq = 0.0;
+                            double peakAbs = 0.0;
+                            int zc = 0;
+                            int rawZc = 0;
+                            double prevClarity = 0.0;
+                            int processedCount = 0;
+                            int sampleStep = coolDownThrottle ? 4 : 2;
+                            for (int i = 0; i < read; i += sampleStep) {
+                                processedCount++;
+                                double x = frame[i] / 32768.0;
+                                double hp = 0.96 * (prevHp + x - prevIn);
+                                prevIn = x;
+                                prevHp = hp;
+                                rawSumSq += hp * hp;
+                                double diff = hp - prevRawHp;
+                                diffSumSq += diff * diff;
+                                if (i > 0 && ((hp >= 0 && prevRawHp < 0) || (hp < 0 && prevRawHp >= 0))) {
+                                    rawZc++;
+                                }
+                                prevRawHp = hp;
+
+                                double v = hp * 9.0;
+                                if (v > 0.96) v = 0.96;
+                                else if (v < -0.96) v = -0.96;
+                                double absV = v < 0 ? -v : v;
+                                if (absV > peakAbs) peakAbs = absV;
+                                sumSq += v * v;
+                                if (i > 0 && ((v >= 0 && prevClarity < 0) || (v < 0 && prevClarity >= 0))) {
+                                    zc++;
+                                }
+                                prevClarity = v;
+                            }
+                            if (processedCount <= 0) continue;
+                            double rms = Math.sqrt(sumSq / processedCount);
+                            double rawRms = Math.sqrt(rawSumSq / processedCount);
+                            double diffRms = Math.sqrt(diffSumSq / processedCount);
+                            if (peakAbs == 0.0) {
+                                zeroFrames++;
+                                if (zeroFrames >= 24) {
+                                    sourceReturnedZeros = true;
+                                    break;
+                                }
+                                continue;
+                            }
+                            zeroFrames = 0;
+                            if (vadMicBlockedBySystem) {
+                                vadMicBlockedBySystem = false;
+                                standbyGateFailCount = 0;
+                            }
+
+                            double zcr = (double) zc / processedCount;
+                            double rawZcr = (double) rawZc / processedCount;
+
+                            if (mediaActiveNow) {
+                                // Balanced YouTube / Reels / Spotify gate: ignores steady music, wakes fast on deliberate "Hey Jarvis"!
+                                double mediaMult = 1.95 + (Math.min(2, mediaFalseTriggerLevel) * 0.25);
+                                double mediaTrig = Math.max(0.036, Math.min(0.22, mediaFloor * mediaMult));
+                                boolean validMediaSpeech = rawRms > mediaTrig
+                                    && rawZcr >= 0.014
+                                    && rawZcr <= 0.58
+                                    && diffRms > (rawRms * 0.13);
+                                if (validMediaSpeech) {
+                                    speechStreak++;
+                                    if (speechStreak >= 3) {
+                                        JarvisVoiceAuth.feedRollingStandbyAudio(ringBuf, ringWritePos, ringTotalCollected);
+                                        voiceTriggered = true;
+                                        break;
+                                    }
+                                } else {
+                                    if (speechStreak > 0) speechStreak--;
+                                    if (rawRms > 0.0005) {
+                                        mediaFloor = mediaFloor * 0.92 + rawRms * 0.08;
+                                        if (mediaFloor < 0.0070) mediaFloor = 0.0070;
+                                        if (mediaFloor > 0.22) mediaFloor = 0.22;
+                                    }
+                                }
+                            } else {
+                                // Far-field 4-5m Samsung Galaxy F15 standby trigger: wakes sharply on first "Jarvis" across a room while ignoring steady fan hiss
+                                double triggerThresh = Math.max(0.00013, Math.min(0.0024, noiseFloor * 1.28));
+                                boolean validSpeechZcr = zcr >= 0.003 && zcr <= 0.68;
+                                if (validSpeechZcr && (rms > triggerThresh * 1.65 || peakAbs > triggerThresh * 2.15)) {
+                                    JarvisVoiceAuth.feedRollingStandbyAudio(ringBuf, ringWritePos, ringTotalCollected);
+                                    voiceTriggered = true;
+                                    break;
+                                } else if (validSpeechZcr && (rms > triggerThresh || peakAbs > triggerThresh * 1.32)) {
+                                    speechStreak++;
+                                    if (speechStreak >= 2) {
+                                        JarvisVoiceAuth.feedRollingStandbyAudio(ringBuf, ringWritePos, ringTotalCollected);
+                                        voiceTriggered = true;
+                                        break;
+                                    }
+                                } else {
+                                    if (speechStreak > 0) speechStreak--;
+                                    if (rms > 0.00001 && rms < triggerThresh) {
+                                        if (rms < noiseFloor) {
+                                            noiseFloor = noiseFloor * 0.85 + rms * 0.15;
+                                        } else {
+                                            noiseFloor = noiseFloor * 0.97 + rms * 0.03;
+                                        }
+                                        if (noiseFloor < 0.00008) noiseFloor = 0.00008;
+                                        if (noiseFloor > 0.0020) noiseFloor = 0.0020;
+                                    }
+                                }
+                            }
+                        }
                     }
                 } catch (Throwable ignored) {
+                    sourceReadFailed = true;
+                } finally {
+                    if (sourceReturnedZeros || sourceReadFailed || voiceTriggered || !standbyGateRunning) {
+                        if (aecEffect != null) {
+                            try { aecEffect.release(); } catch (Throwable ignored) {}
+                            aecEffect = null;
+                        }
+                        if (agcEffect != null) {
+                            try { agcEffect.release(); } catch (Throwable ignored) {}
+                            agcEffect = null;
+                        }
+                        if (nsEffect != null) {
+                            try { nsEffect.release(); } catch (Throwable ignored) {}
+                            nsEffect = null;
+                        }
+                        synchronized (standbyGateLock) {
+                            if (standbyRecorder == localRec) {
+                                standbyRecorder = null;
+                            }
+                        }
+                        if (localRec != null) {
+                            try { localRec.stop(); } catch (Throwable ignored) {}
+                            try { localRec.release(); } catch (Throwable ignored) {}
+                            localRec = null;
+                        }
+                    }
                 }
-            }
-            if (localRec == null || localRec.getState() != AudioRecord.STATE_INITIALIZED) {
-                openFailed = true;
-                return;
-            }
-            try {
-                if (AcousticEchoCanceler.isAvailable()) {
-                    aecEffect = AcousticEchoCanceler.create(localRec.getAudioSessionId());
-                    if (aecEffect != null) aecEffect.setEnabled(true);
-                }
-            } catch (Throwable ignored) {
-            }
-            try {
-                if (AutomaticGainControl.isAvailable()) {
-                    agcEffect = AutomaticGainControl.create(localRec.getAudioSessionId());
-                    if (agcEffect != null) agcEffect.setEnabled(true);
-                }
-            } catch (Throwable ignored) {
-            }
-            // Skip extra software NoiseSuppressor on standby VAD — double NS on Samsung Galaxy F15 5G crushes 4-5m far-field voices!
-            synchronized (standbyGateLock) {
-                if (!standbyGateRunning) {
-                    return;
-                }
-                standbyRecorder = localRec;
-            }
-
-            localRec.startRecording();
-            if (localRec.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
-                openFailed = true;
-                return;
-            }
-            standbyGateFailCount = 0;
-            vadMicBlockedBySystem = false;
-            AudioManager localAm = (AudioManager) getSystemService(AUDIO_SERVICE);
-            boolean mediaActiveNow = hasExternalMediaPlaybackActive(localAm);
-            short[] frame = new short[1024]; // 64ms responsive chunks @ 16kHz — catches "Jar-vis" syllables from 4-5m away without dropping!
-            short[] ringBuf = new short[VAD_SAMPLE_RATE * 2];
-            int ringWritePos = 0;
-            int ringTotalCollected = 0;
-            double prevIn = 0.0;
-            double prevHp = 0.0;
-            double prevRawHp = 0.0;
-            double noiseFloor = 0.00018;
-            double mediaFloor = 0.032;
-            int speechStreak = 0;
-            int warmupFrames = 2; // 128ms quick settle
-            int mediaPollCounter = 0;
-            int thermalPollCounter = 0;
-            int zeroFrames = 0;
-            boolean coolDownThrottle = false;
-            PowerManager localPm = (PowerManager) getSystemService(POWER_SERVICE);
-
-            while (standbyGateRunning && shouldListenNow() && !isInActiveSpeechSession() && !shouldUseDirectRecognizer() && !isVoiceAuthSampling && !isTtsSpeaking) {
-                if (mediaActiveNow && System.currentTimeMillis() < postFalseMediaCooldownUntilMs) {
+                if (voiceTriggered) {
                     break;
                 }
-                int read = localRec.read(frame, 0, frame.length);
-                if (read <= 0) {
-                    if (read < 0) {
-                        openFailed = true;
-                        break;
-                    }
-                    try { Thread.sleep(10L); } catch (InterruptedException ignored) {}
+                if (sourceReturnedZeros || sourceReadFailed) {
+                    anySourceWorked = false;
+                    // Short 90ms breather lets Samsung MediaTek HAL release failed source before next source opens
+                    try { Thread.sleep(90L); } catch (InterruptedException ignored) {}
                     continue;
                 }
-
-                // Fast native System.arraycopy into ring buffer (eliminates 1024 modulo ops per frame -> lower CPU & heat)
-                int copyLen = Math.min(read, ringBuf.length);
-                int firstPart = Math.min(copyLen, ringBuf.length - ringWritePos);
-                System.arraycopy(frame, 0, ringBuf, ringWritePos, firstPart);
-                if (firstPart < copyLen) {
-                    System.arraycopy(frame, firstPart, ringBuf, 0, copyLen - firstPart);
-                }
-                ringWritePos = (ringWritePos + copyLen) % ringBuf.length;
-                ringTotalCollected += copyLen;
-
-                if (warmupFrames > 0) {
-                    warmupFrames--;
-                    continue;
-                }
-
-                if ((++mediaPollCounter % 4) == 0) {
-                    mediaActiveNow = hasExternalMediaPlaybackActive(localAm);
-                }
-                // Throttle sampling when screen is OFF and device is warm or battery is low
-                if ((++thermalPollCounter % 20) == 0) {
-                    double battTemp = JarvisCommandHelper.getBatteryTempCelsius(this);
-                    int battPct = JarvisCommandHelper.getBatteryPercent(this);
-                    boolean screenInteractive = localPm == null || localPm.isInteractive();
-                    coolDownThrottle = (!screenInteractive) && (battTemp >= 40.0 || (battPct >= 0 && battPct < 15));
-                }
-
-                double sumSq = 0.0;
-                double rawSumSq = 0.0;
-                double diffSumSq = 0.0;
-                double peakAbs = 0.0;
-                int zc = 0;
-                int rawZc = 0;
-                double prevClarity = 0.0;
-                int processedCount = 0;
-                int sampleStep = coolDownThrottle ? 4 : 2;
-                for (int i = 0; i < read; i += sampleStep) {
-                    processedCount++;
-                    double x = frame[i] / 32768.0;
-                    double hp = 0.96 * (prevHp + x - prevIn);
-                    prevIn = x;
-                    prevHp = hp;
-                    rawSumSq += hp * hp;
-                    double diff = hp - prevRawHp;
-                    diffSumSq += diff * diff;
-                    if (i > 0 && ((hp >= 0 && prevRawHp < 0) || (hp < 0 && prevRawHp >= 0))) {
-                        rawZc++;
-                    }
-                    prevRawHp = hp;
-
-                    double v = hp * 9.0;
-                    if (v > 0.96) v = 0.96;
-                    else if (v < -0.96) v = -0.96;
-                    double absV = v < 0 ? -v : v;
-                    if (absV > peakAbs) peakAbs = absV;
-                    sumSq += v * v;
-                    if (i > 0 && ((v >= 0 && prevClarity < 0) || (v < 0 && prevClarity >= 0))) {
-                        zc++;
-                    }
-                    prevClarity = v;
-                }
-                if (processedCount <= 0) continue;
-                double rms = Math.sqrt(sumSq / processedCount);
-                double rawRms = Math.sqrt(rawSumSq / processedCount);
-                double diffRms = Math.sqrt(diffSumSq / processedCount);
-                if (peakAbs == 0.0) {
-                    zeroFrames++;
-                    if (zeroFrames >= 80) {
-                        preferMicSourceInVad = !preferMicSourceInVad;
-                        openFailed = true;
-                        break;
-                    }
-                    continue;
-                }
-                zeroFrames = 0;
-                if (vadMicBlockedBySystem) {
-                    vadMicBlockedBySystem = false;
-                    standbyGateFailCount = 0;
-                }
-
-                double zcr = (double) zc / processedCount;
-                double rawZcr = (double) rawZc / processedCount;
-
-                if (mediaActiveNow) {
-                    // Balanced YouTube / Reels / Spotify gate: ignores steady music, wakes fast on deliberate "Hey Jarvis"!
-                    double mediaMult = 1.95 + (Math.min(2, mediaFalseTriggerLevel) * 0.25);
-                    double mediaTrig = Math.max(0.036, Math.min(0.22, mediaFloor * mediaMult));
-                    boolean validMediaSpeech = rawRms > mediaTrig
-                        && rawZcr >= 0.014
-                        && rawZcr <= 0.58
-                        && diffRms > (rawRms * 0.13);
-                    if (validMediaSpeech) {
-                        speechStreak++;
-                        if (speechStreak >= 3) {
-                            JarvisVoiceAuth.feedRollingStandbyAudio(ringBuf, ringWritePos, ringTotalCollected);
-                            voiceTriggered = true;
-                            break;
-                        }
-                    } else {
-                        if (speechStreak > 0) speechStreak--;
-                        if (rawRms > 0.0005) {
-                            mediaFloor = mediaFloor * 0.92 + rawRms * 0.08;
-                            if (mediaFloor < 0.0070) mediaFloor = 0.0070;
-                            if (mediaFloor > 0.22) mediaFloor = 0.22;
-                        }
-                    }
-                } else {
-                    // Far-field 4-5m Samsung Galaxy F15 standby trigger: wakes sharply on first "Jarvis" across a room while ignoring steady fan hiss
-                    double triggerThresh = Math.max(0.00013, Math.min(0.0024, noiseFloor * 1.28));
-                    boolean validSpeechZcr = zcr >= 0.003 && zcr <= 0.68;
-                    if (validSpeechZcr && (rms > triggerThresh * 1.65 || peakAbs > triggerThresh * 2.15)) {
-                        JarvisVoiceAuth.feedRollingStandbyAudio(ringBuf, ringWritePos, ringTotalCollected);
-                        voiceTriggered = true;
-                        break;
-                    } else if (validSpeechZcr && (rms > triggerThresh || peakAbs > triggerThresh * 1.32)) {
-                        speechStreak++;
-                        if (speechStreak >= 2) {
-                            JarvisVoiceAuth.feedRollingStandbyAudio(ringBuf, ringWritePos, ringTotalCollected);
-                            voiceTriggered = true;
-                            break;
-                        }
-                    } else {
-                        if (speechStreak > 0) speechStreak--;
-                        if (rms > 0.00001 && rms < triggerThresh) {
-                            if (rms < noiseFloor) {
-                                noiseFloor = noiseFloor * 0.85 + rms * 0.15;
-                            } else {
-                                noiseFloor = noiseFloor * 0.97 + rms * 0.03;
-                            }
-                            if (noiseFloor < 0.00008) noiseFloor = 0.00008;
-                            if (noiseFloor > 0.0020) noiseFloor = 0.0020;
-                        }
-                    }
-                }
+                break;
+            }
+            if (!anySourceWorked && !voiceTriggered) {
+                openFailed = true;
             }
         } catch (Throwable ignored) {
             openFailed = true;
@@ -8603,13 +8665,15 @@ public class JarvisBackgroundService extends Service {
             if (openFailed) {
                 standbyGateFailCount = Math.min(standbyGateFailCount + 1, 6);
                 preferMicSourceInVad = !preferMicSourceInVad;
-                // Only mark blocked after repeated real failures so MediaTek HAL hiccups never silence Jarvis!
+                // Only mark blocked after repeated real failures across all 3 sources so MediaTek HAL hiccups never silence Jarvis!
                 vadMicBlockedBySystem = standbyGateFailCount >= 4;
                 long backoffMs = standbyGateFailCount <= 1 ? 1200L : (standbyGateFailCount == 2 ? 2500L : 4000L);
                 vadGateCooldownUntilMs = System.currentTimeMillis() + backoffMs;
             }
             if (voiceTriggered && mainHandler != null && shouldListenNow() && !isVoiceAuthSampling && !isTtsSpeaking) {
                 long tNow = System.currentTimeMillis();
+                // Hold a temp CPU wake lock immediately so Deep Doze cannot freeze the AudioRecord -> SpeechRecognizer handoff
+                acquireTempWakeLock(16000L);
                 AudioManager triggerAm = (AudioManager) getSystemService(AUDIO_SERVICE);
                 boolean mediaAtTrig = hasExternalMediaPlaybackActive(triggerAm);
                 if (mediaAtTrig && tNow < postFalseMediaCooldownUntilMs) {
@@ -8623,9 +8687,9 @@ public class JarvisBackgroundService extends Service {
                     // Wake phone out of sleep mode onto the Lock Screen so Jarvis Orb & reply show immediately
                     JarvisCommandHelper.wakeScreenBriefly(this, 10000L);
                 }
-                activeSpeechWindowUntilMs = tNow + (mediaAtTrig ? 3000L : 14000L);
-                // Short 80ms handoff delay lets Samsung MediaTek HAL release AudioRecord cleanly before SpeechRecognizer opens
-                mainHandler.postDelayed(this::startRecognizerIfNeeded, 80L);
+                activeSpeechWindowUntilMs = tNow + (mediaAtTrig ? 3000L : 16000L);
+                // 140ms handoff delay lets Samsung MediaTek HAL cleanly release AudioRecord before SpeechRecognizer opens
+                mainHandler.postDelayed(this::startRecognizerIfNeeded, 140L);
             }
         }
     }
@@ -8645,13 +8709,15 @@ public class JarvisBackgroundService extends Service {
                 }
                 if (recognizerStarting && !recognizerActive && (now - lastStartAttemptMs > 4000L)) {
                     preferOfflineSpeech = false;
-                    useSystemDefaultRecognizer = true;
+                    // Alternate recognizer provider so we escape a hung Samsung or Google speech service
+                    useSystemDefaultRecognizer = !useSystemDefaultRecognizer;
                     resetRecognizerInstance();
                 }
                 if (speechRecognizerFailFallbackUntilMs > 0L && now >= speechRecognizerFailFallbackUntilMs) {
                     speechRecognizerFailFallbackUntilMs = 0L;
                     bgSpeechFailStreak = 0;
                     preferOfflineSpeech = false;
+                    useSystemDefaultRecognizer = !useSystemDefaultRecognizer;
                 }
                 if (vadMicBlockedBySystem && now >= vadGateCooldownUntilMs) {
                     vadMicBlockedBySystem = false;
@@ -8736,7 +8802,13 @@ public class JarvisBackgroundService extends Service {
         wakeWord = wakeAliases.get(0);
         recognitionLang = prefs.getString("langCode", "en-US");
         alwaysOnWakeWord = prefs.getBoolean("alwaysOnWakeWord", true);
+        userExplicitlyStopped = prefs.getBoolean("userExplicitlyStopped", false);
         listeningDesired = prefs.getBoolean("listeningDesired", true);
+        // Auto-heal accidental stale listeningDesired=false when Always-On Wake is enabled and user did not tap Stop
+        if (alwaysOnWakeWord && !userExplicitlyStopped && !listeningDesired) {
+            listeningDesired = true;
+            prefs.edit().putBoolean("listeningDesired", true).apply();
+        }
     }
 
     @Override
@@ -8769,21 +8841,29 @@ public class JarvisBackgroundService extends Service {
             reopenFollowUpAfterTts = false;
         } else if (ACTION_STOP_LISTENING.equals(action)) {
             listeningDesired = false;
+            userExplicitlyStopped = true;
             manualWindowUntilMs = 0L;
             activeSpeechWindowUntilMs = 0L;
             isFollowUpWindow = false;
             reopenFollowUpAfterTts = false;
-            getSharedPreferences("jarvis_prefs", MODE_PRIVATE).edit().putBoolean("listeningDesired", false).apply();
+            getSharedPreferences("jarvis_prefs", MODE_PRIVATE).edit()
+                .putBoolean("listeningDesired", false)
+                .putBoolean("userExplicitlyStopped", true)
+                .apply();
             stopStandbyGateSync();
             mainHandler.post(this::stopRecognizerInternal);
             hideOrbIfShown();
         } else if (ACTION_START_LISTENING.equals(action) || intent == null) {
             listeningDesired = true;
+            userExplicitlyStopped = false;
             consecutiveErrors = 0;
             vadMicBlockedBySystem = false;
             standbyGateFailCount = 0;
             vadGateCooldownUntilMs = 0L;
-            getSharedPreferences("jarvis_prefs", MODE_PRIVATE).edit().putBoolean("listeningDesired", true).apply();
+            getSharedPreferences("jarvis_prefs", MODE_PRIVATE).edit()
+                .putBoolean("listeningDesired", true)
+                .putBoolean("userExplicitlyStopped", false)
+                .apply();
             mainHandler.removeCallbacks(watchdogRunnable);
             mainHandler.postDelayed(watchdogRunnable, 1600L);
             if (isActivityVisible) {
@@ -8797,9 +8877,14 @@ public class JarvisBackgroundService extends Service {
             speechRecognizerFailFallbackUntilMs = 0L;
             bgSpeechFailStreak = 0;
             consecutiveErrors = 0;
+            useSystemDefaultRecognizer = lastWorkingRecognizerWasDefault;
             lastForegroundWithMicType = false;
             isFollowUpWindow = false;
             reopenFollowUpAfterTts = false;
+            if (alwaysOnWakeWord && !userExplicitlyStopped && !listeningDesired) {
+                listeningDesired = true;
+                getSharedPreferences("jarvis_prefs", MODE_PRIVATE).edit().putBoolean("listeningDesired", true).apply();
+            }
             hideOrbIfShown();
             broadcastState(hasMicPermission() && listeningDesired);
         } else if (ACTION_APP_PAUSED.equals(action)) {
@@ -8885,6 +8970,10 @@ public class JarvisBackgroundService extends Service {
             mainHandler.post(() -> triggerProactiveCoachAlert(true));
         } else if (ACTION_RELOAD_CONFIG.equals(action)) {
             lastNotificationText = "";
+            if (alwaysOnWakeWord && !userExplicitlyStopped && !listeningDesired) {
+                listeningDesired = true;
+                getSharedPreferences("jarvis_prefs", MODE_PRIVATE).edit().putBoolean("listeningDesired", true).apply();
+            }
             if (recognizerIntent != null) {
                 String recLocale = resolveRecognizerLocale();
                 recognizerIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, recLocale);
@@ -9103,15 +9192,23 @@ public class JarvisBackgroundService extends Service {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasMicNow) {
                 startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
                 lastForegroundWithMicType = true;
-            } else {
+            } else if (Build.VERSION.SDK_INT < 34) {
                 startForeground(NOTIFICATION_ID, notification);
+                lastForegroundWithMicType = false;
+            } else {
+                // On Android 14+ (API 34+), untyped startForeground throws MissingForegroundServiceTypeException
+                NotificationManager nmFg = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                if (nmFg != null) nmFg.notify(NOTIFICATION_ID, notification);
                 lastForegroundWithMicType = false;
             }
         } catch (Throwable e) {
-            try {
-                startForeground(NOTIFICATION_ID, notification);
-            } catch (Throwable ignored) {
+            if (Build.VERSION.SDK_INT < 34) {
+                try {
+                    startForeground(NOTIFICATION_ID, notification);
+                } catch (Throwable ignored) {
+                }
             }
+            lastForegroundWithMicType = false;
         }
     }
 
@@ -9200,6 +9297,7 @@ public class JarvisBackgroundService extends Service {
                 recognizerActive = true;
                 consecutiveErrors = 0;
                 bgSpeechFailStreak = 0;
+                lastWorkingRecognizerWasDefault = useSystemDefaultRecognizer;
                 if (JarvisCommandHelper.isNetworkAvailable(JarvisBackgroundService.this)) {
                     preferOfflineSpeech = false;
                 }
@@ -9303,22 +9401,22 @@ public class JarvisBackgroundService extends Service {
                         error == 12 ||
                         error == 11;
                     if (needsReset) {
-                        // Always escape a broken on-device recognizer immediately so mic never goes permanently deaf
-                        if (error == 13 || error == 12 || error == 11 || error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
+                        // Always alternate between Samsung default & Google App recognizer so a broken provider never deaf-locks Jarvis
+                        if (error == 13 || error == 12 || error == 11 || error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_SERVER) {
                             preferOfflineSpeech = false;
-                            useSystemDefaultRecognizer = true;
+                            useSystemDefaultRecognizer = !useSystemDefaultRecognizer;
                         } else if (!isNetworkSpeechErr && !inActiveCmdWindow) {
                             useSystemDefaultRecognizer = !useSystemDefaultRecognizer;
                         }
                         resetRecognizerInstance();
                         if (!isActivityVisible && !isNetworkSpeechErr && !inActiveCmdWindow) {
                             bgSpeechFailStreak++;
-                            if (bgSpeechFailStreak >= 3) {
+                            if (bgSpeechFailStreak >= 4) {
                                 preferOfflineSpeech = false;
-                                useSystemDefaultRecognizer = true;
+                                useSystemDefaultRecognizer = !useSystemDefaultRecognizer;
                                 speechRecognizerFailFallbackUntilMs = System.currentTimeMillis() + 5000L;
                                 silenceRecognizerBeep(false);
-                                mainHandler.postDelayed(() -> syncListeningPipeline(), 180L);
+                                mainHandler.postDelayed(() -> syncListeningPipeline(), 260L);
                                 return;
                             }
                         } else {
@@ -16110,13 +16208,16 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public boolean configureAssistant(String wakeWord, String langCode, boolean backgroundEnabled, boolean alwaysOnWakeWord) {
             backgroundModeEnabled = backgroundEnabled;
-            getSharedPreferences("jarvis_prefs", MODE_PRIVATE)
+            SharedPreferences.Editor cfgEd = getSharedPreferences("jarvis_prefs", MODE_PRIVATE)
                 .edit()
                 .putString("wakeWord", wakeWord != null && !wakeWord.trim().isEmpty() ? wakeWord.trim() : "Jarvis")
                 .putString("langCode", langCode != null && !langCode.trim().isEmpty() ? langCode.trim() : "en-US")
                 .putBoolean("backgroundMode", backgroundEnabled)
-                .putBoolean("alwaysOnWakeWord", alwaysOnWakeWord)
-                .apply();
+                .putBoolean("alwaysOnWakeWord", alwaysOnWakeWord);
+            if (alwaysOnWakeWord) {
+                cfgEd.putBoolean("listeningDesired", true).putBoolean("userExplicitlyStopped", false);
+            }
+            cfgEd.apply();
             try {
                 boolean hasMic = ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
                 if (!hasMic && !JarvisBackgroundService.isServiceRunning) {

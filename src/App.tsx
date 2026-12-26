@@ -2233,7 +2233,9 @@ export default function App() {
       window.removeEventListener('keydown', kickMicOnGesture);
       window.removeEventListener('jarvis-voice-lock-result', onVoiceLockResult);
       window.removeEventListener('jarvis-launch-action', onNativeLaunchAction);
-      jarvisSpeech.stopListening();
+      if (!isAndroidNativeApp()) {
+        jarvisSpeech.stopListening();
+      }
     };
   }, []);
 
